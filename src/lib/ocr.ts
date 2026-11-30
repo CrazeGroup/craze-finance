@@ -296,11 +296,13 @@ const MONTHS: Record<string, string> = {
   aug: '08', ago: '08', sep: '09', oct: '10', okt: '10', nov: '11', dec: '12', dez: '12', dic: '12',
 };
 // Fechas: 2026-10-24, 24.10.2026, 24/10/26, 24-OCT-26, 24 Aug 2026, Aug 24, 2026
-const DATE_RE = /\d{4}-\d{2}-\d{2}|\d{1,2}[./]\d{1,2}[./]\d{2,4}|\d{1,2}[ -][A-Za-zä]{3,9}\.?[ -]\d{2,4}|[A-Za-z]{3,9}\.? \d{1,2},? \d{4}/g;
+const DATE_RE = /\d{4}-\d{2}-\d{2}|\d{1,2}[./]\d{1,2}[./]\d{2,4}|\d{1,2}-\d{1,2}-\d{4}|\d{1,2}[ -][A-Za-zä]{3,9}\.?[ -]\d{2,4}|[A-Za-z]{3,9}\.? \d{1,2},? \d{4}/g;
 function parseDate(s: string) {
   let m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (m) return `${m[1]}-${m[2]}-${m[3]}`;
-  m = s.match(/^(\d{1,2})[./](\d{1,2})[./](\d{2,4})$/);
+  // "28-11-2026" (Amazon Ads UK): con guiones solo con el año de 4 cifras
+  m = s.match(/^(\d{1,2})[./](\d{1,2})[./](\d{2,4})$/) || s.match(/^(\d{1,2})-(\d{1,2})-(\d{4})$/);
+  if (m && s.includes('-') && (+m[2] > 12 || +m[1] > 31)) m = null;
   if (m) return `${m[3].length === 2 ? '20' + m[3] : m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
   m = s.match(/^(\d{1,2})[ -]([A-Za-zä]{3})[A-Za-zä]*\.?[ -](\d{2,4})$/);
   if (m && MONTHS[m[2].toLowerCase()]) return `${m[3].length === 2 ? '20' + m[3] : m[3]}-${MONTHS[m[2].toLowerCase()]}-${m[1].padStart(2, '0')}`;
@@ -412,8 +414,11 @@ export function totals(t: string, model: HistoryInvoice | undefined, rate?: numb
   const set = [...new Set(list)].filter(v => v > 0).sort((a, b) => b - a);
   const near = (v: number) => set.find(x => Math.abs(x - v) <= Math.max(0.02, v * 0.0002));
   const split = model ? modelSplit(model) : null;
-  const taxFree = rate != null ? rate === 0 : split?.rate === 0 || /tax ?free|steuerfrei|exento|reverse charge|nicht steuerbar|0[.,]00 ?%/i.test(t);
-  const rates = rate != null ? (rate ? [rate] : []) : [...new Set([...(split?.rate ? [split.rate] : []), ...RATES])];
+  const zeroInPdf = /tax ?free|steuerfrei|exento|reverse charge|nicht steuerbar|0[.,]00 ?%|\b(?:VAT|MwSt|USt|IVA|TVA)\s*:?\s*0 ?%/i.test(t);
+  const taxFree = rate != null ? rate === 0 : split?.rate === 0 || zeroInPdf;
+  // Modelo sin IVA y el PDF dice IVA 0 % ("Tax Rate - VAT 0%", Amazon Ads UK): no se prueban otros tipos (con 19 %
+  // salían 0,41 + 0,08 = 0,48 de los importes de las campañas)
+  const rates = rate != null ? (rate ? [rate] : []) : split?.rate === 0 && zeroInPdf ? [] : [...new Set([...(split?.rate ? [split.rate] : []), ...RATES])];
   // Sin parte exenta primero; luego con una parte exenta que también aparezca ("MwSt frei")
   for (const withFree of [false, true]) {
     for (const r of rates) {
@@ -737,7 +742,7 @@ export function amazonReturn(text: string) {
   const total = Math.max(0, ...amounts(t));
   return { rma: rma?.[1] || '', total };
 }
-function amazonRules(s: OcrSuggestion, text: string, vendorName: string, warnings: string[]) {
+function amazonRules(s: OcrSuggestion, text: string, vendorName: string, warnings: string[], company = '') {
   if (!/amazon/i.test(vendorName)) return false;
   const ret = amazonReturn(text);
   if (ret && ret.total > 0) {
@@ -753,7 +758,8 @@ function amazonRules(s: OcrSuggestion, text: string, vendorName: string, warning
     Object.assign(items[0], { lineType: 'Item', ...AMZ_FLEXIBLE });
     s.comment += ' · Amazon: the PDF mentions Rebate/Flexible → AA-00069.';
   }
-  if (items.some(l => l.number === 'AA-00015')) {
+  // (solo en las empresas de la UE: en Craze UK, Amazon Online UK Limited factura Ads con VAT0, como el modelo)
+  if (companyCurrency(company) !== 'GBP' && items.some(l => l.number === 'AA-00015')) {
     for (const l of items) if (l.number === 'AA-00015') l.taxCode = '19% SERVICES';
     s.vatBusPostingGroup = 'UE';
   }
@@ -841,7 +847,7 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
       if (suggestion) suggestion.comment += ` · The PDF shows ${pdfItem.number} where the agreement invoices show their item (${pdfItem.model}), and it is not a BC item: if it is a new agreement, create item ${pdfItem.number}.`;
     }
   }
-  const amazonReturnDoc = !!suggestion && !!vendor && amazonRules(suggestion, text, vendor.name, warnings);
+  const amazonReturnDoc = !!suggestion && !!vendor && amazonRules(suggestion, text, vendor.name, warnings, ctx.companyName);
   if (suggestion && vendor) uberRules(suggestion, text, vendor.name);
   // Importes con el % de IVA de los grupos de IVA propuestos (y los % para recalcular en la página al cambiar de grupo)
   const rates = vendor ? await vatRates(ctx, vendor.number, suggestion?.vatBusPostingGroup).catch(() => ({} as Record<string, number>)) : {};
