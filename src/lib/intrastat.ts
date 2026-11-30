@@ -20,6 +20,15 @@ const n = (v: any) => (typeof v === 'number' ? v : parseFloat(v) || 0);
 
 export const FIRST_YEAR = 2023;
 
+// USt-IdNr. del Handelspartner tal como la pide Destatis: sin espacios, puntos ni guiones; si no es un NIF de la UE
+// (p. ej. un cliente suizo CHE… que recibe la mercancía en Francia, o sin NIF), QV999999999999
+const EU_VAT = /^(AT|BE|BG|CY|CZ|DK|EE|EL|ES|FI|FR|HR|HU|IE|IT|LT|LU|LV|MT|NL|PL|PT|RO|SE|SI|SK|XI)[0-9A-Z]{2,13}$/;
+export const UNKNOWN_VAT = 'QV999999999999';
+export function intrastatVat(v: string) {
+  const c = v.toUpperCase().replace(/[^0-9A-Z]/g, '').replace(/^GR/, 'EL');
+  return EU_VAT.test(c) ? c : UNKNOWN_VAT;
+}
+
 // Columnas fijas de la tabla "Intrastat" del Power BI (Versendung de CRAZE GmbH, Bayern)
 // Valores de las declaraciones que presenta finanzas (05–07/2026)
 export const INTRASTAT_CONSTANTS = {
@@ -77,7 +86,7 @@ export async function intrastatReport(year: number, month: number | null, force 
   const to = month ? `${year}-${mm}-${lastDay}` : `${year}-12-31`;
   // Periodos cerrados hace más de 2 meses: casi no cambian, se renuevan una vez al día
   const old = new Date(`${to}T00:00:00Z`).getTime() < Date.now() - 60 * 24 * HOUR;
-  const sales = await cached(`intrastat:lm5:${from}:${to}`, old ? 24 * HOUR : HOUR, async () => {
+  const sales = await cached(`intrastat:lm6:${from}:${to}`, old ? 24 * HOUR : HOUR, async () => {
     const ctx = await getBcContext('CRAZE');
     const lm = await bcFetchAll(odataUrl(`${ctx.customApiBase}/documentsLMComponents`, {
       $filter: `postingDate ge ${from} and postingDate le ${to} and component eq false`,
@@ -90,9 +99,10 @@ export async function intrastatReport(year: number, month: number | null, force 
       // BC), aunque el cliente tenga NIF de otro país o no tenga NIF (p. ej. Penny). El Power BI las dejaba pasar.
       if (['', 'DE'].includes(s(l.shipToCountryRegionCode))) continue;
       const m = Number(s(l.postingDate).substring(5, 7));
-      const key = `${m}|${s(l.shipToCountryRegionCode)}|${s(l.billToVATRegistrationNo)}|${s(l.no)}`;
+      const vat = intrastatVat(s(l.billToVATRegistrationNo));
+      const key = `${m}|${s(l.shipToCountryRegionCode)}|${vat}|${s(l.no)}`;
       let r = agg.get(key);
-      if (!r) { r = [m, s(l.shipToCountryRegionCode), s(l.billToVATRegistrationNo), s(l.no), 0, 0]; agg.set(key, r); }
+      if (!r) { r = [m, s(l.shipToCountryRegionCode), vat, s(l.no), 0, 0]; agg.set(key, r); }
       r[4] += n(l.quantity); r[5] += n(l.lineAmountEUR);
     }
     return { rows: [...agg.values()], computedAt: new Date().toISOString() };
