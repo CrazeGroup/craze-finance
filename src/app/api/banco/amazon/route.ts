@@ -127,7 +127,8 @@ export async function POST(req: Request) {
         const c = custByDoc.get(i.invoiceNumber);
         const v = vendByDoc.get(i.invoiceNumber);
         const o = c && (!v || amount > 0) ? c : v;
-        const description = (i.description || i.invoiceNumber || 'AMAZON VENDOR').substring(0, 100);
+        // Nº de factura primero y luego la descripción de Amazon (p. ej. "5801993443 SPA-111711130-5801993443")
+        const description = ([i.invoiceNumber, i.description].filter(Boolean).join(' ') || 'AMAZON VENDOR').substring(0, 100);
         if (o) {
           applied++;
           return {
@@ -138,7 +139,7 @@ export async function POST(req: Request) {
         const side = amount >= 0 ? 'Customer' : 'Vendor';
         const no = usual(r.country, side);
         if (no) byCountry++; else empty++;
-        return { accountType: no ? side : '', accountNo: no, accountName: nameOf.get(`${side}|${no}`) || '', description: `${description} ${i.invoiceNumber}`.trim().substring(0, 100), amount };
+        return { accountType: no ? side : '', accountNo: no, accountName: nameOf.get(`${side}|${no}`) || '', description, amount };
       });
       const diff = r2(r.amount - lines.reduce((t, l) => t + l.amount, 0));
       if (Math.abs(diff) >= 0.01) {
