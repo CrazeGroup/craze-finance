@@ -213,8 +213,7 @@ export default function IntrastatPage() {
                       <tr><td colSpan={16} className="py-6 text-center text-sm text-gray-500">{t('No intra-EU sales in this period.')}</td></tr>
                     )}
                     {view.rows.map((l, i) => (
-                      <tr key={i} className={`border-t border-gray-100 hover:bg-blue-50/40 ${l.ship === 'DE' || !l.ship ? 'bg-amber-50' : 'odd:bg-white even:bg-gray-50/60'}`}
-                        title={l.ship === 'DE' || !l.ship ? t('Ship-to country {c} in BC: a dispatch needs the EU country of destination, check it before filing.', { c: l.ship || '–' }) : undefined}>
+                      <tr key={i} className="border-t border-gray-100 hover:bg-blue-50/40 odd:bg-white even:bg-gray-50/60">
                         <td className={`${td} text-center`}>{c.direction}</td>
                         <td className={`${td} text-center`}>{mm(l.month)}</td>
                         <td className={`${td} text-center`}>{c.transaction}</td>
@@ -246,7 +245,7 @@ export default function IntrastatPage() {
                 </table>
               </div>
               <p className="text-xs text-gray-500">
-                {t('Source: BC Documents LM Components of CRAZE GmbH (posted sales invoices and credit memos), without component lines, VAT Bus. Posting Group other than NO UE and a customer VAT No. not starting with DE, as in the Power BI, and without domestic sales (group NAC delivered in Germany). Credit memos are deducted from the invoices. Eigenmasse = quantity × Gross Weight of the item card; Warennummer = first 8 digits of the Tariff No.; Rechnungsbetrag = line amount in EUR; both rounded to whole numbers per row. Tariff No., origin and description come from the item card as it is today.')}
+                {t('Source: BC Documents LM Components of CRAZE GmbH (posted sales invoices and credit memos), without component lines, VAT Bus. Posting Group other than NO UE and a customer VAT No. not starting with DE, as in the Power BI, and only deliveries leaving Germany (ship-to country other than DE). Credit memos are deducted from the invoices. Eigenmasse = quantity × Gross Weight of the item card; Warennummer = first 8 digits of the Tariff No.; Rechnungsbetrag = line amount in EUR; both rounded to whole numbers per row. Tariff No., origin and description come from the item card as it is today.')}
               </p>
               {view.out.n > 0 && (
                 <p className="text-xs text-gray-500">
