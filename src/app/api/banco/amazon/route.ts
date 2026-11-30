@@ -127,8 +127,8 @@ export async function POST(req: Request) {
         const c = custByDoc.get(i.invoiceNumber);
         const v = vendByDoc.get(i.invoiceNumber);
         const o = c && (!v || amount > 0) ? c : v;
-        // Nº de factura primero y luego la descripción de Amazon (p. ej. "5801993443 SPA-111711130-5801993443")
-        const description = ([i.invoiceNumber, i.description].filter(Boolean).join(' ') || 'AMAZON VENDOR').substring(0, 100);
+        // Nº de factura primero y luego la descripción de Amazon (p. ej. "5801993443 - SPA-111711130-5801993443")
+        const description = ([i.invoiceNumber, i.description].filter(Boolean).join(' - ') || 'AMAZON VENDOR').substring(0, 100);
         if (o) {
           applied++;
           return {
