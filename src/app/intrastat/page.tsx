@@ -88,10 +88,12 @@ export default function IntrastatPage() {
     }
     // La declaración va en kg y € enteros, redondeados por fila
     for (const l of lines.values()) { l.kg = Math.round(l.kg); l.amount = Math.round(l.amount); }
-    const rows = [...lines.values()].filter(l => l.amount !== 0)
+    // Una declaración no lleva importes negativos: las filas que los abonos dejan a 0 o en negativo no salen (se indican abajo)
+    const out = [...lines.values()].filter(l => l.amount <= 0);
+    const rows = [...lines.values()].filter(l => l.amount > 0)
       .sort((a, b) => a.month - b.month || a.ship.localeCompare(b.ship) || a.vat.localeCompare(b.vat) || a.tariff.localeCompare(b.tariff) || a.desc.localeCompare(b.desc));
     const total = rows.reduce((s, l) => ({ kg: s.kg + l.kg, amount: s.amount + l.amount }), { kg: 0, amount: 0 });
-    return { rows, total };
+    return { rows, total, out: { n: out.length, amount: out.reduce((a, l) => a + l.amount, 0) } };
   }, [data, ship, line, royalty]);
 
   const clearFilters = () => { setShip(ALL); setLine(ALL); setRoyalty(ALL); };
@@ -244,8 +246,13 @@ export default function IntrastatPage() {
                 </table>
               </div>
               <p className="text-xs text-gray-500">
-                {t('Source: BC Documents LM Components of CRAZE GmbH (posted sales invoices and credit memos), without component lines, VAT Bus. Posting Group other than NO UE and a customer VAT No. not starting with DE, as in the Power BI. Only invoices (credit memos are not deducted, as in the Power BI). Eigenmasse = quantity × Gross Weight of the item card; Warennummer = first 8 digits of the Tariff No.; Rechnungsbetrag = line amount in EUR; both rounded to whole numbers per row. Tariff No., origin and description come from the item card as it is today.')}
+                {t('Source: BC Documents LM Components of CRAZE GmbH (posted sales invoices and credit memos), without component lines, VAT Bus. Posting Group other than NO UE and a customer VAT No. not starting with DE, as in the Power BI. Credit memos are deducted from the invoices. Eigenmasse = quantity × Gross Weight of the item card; Warennummer = first 8 digits of the Tariff No.; Rechnungsbetrag = line amount in EUR; both rounded to whole numbers per row. Tariff No., origin and description come from the item card as it is today.')}
               </p>
+              {view.out.n > 0 && (
+                <p className="text-xs text-gray-500">
+                  {t('{n} rows are left out because the credit memos leave them at zero or negative ({amount}).', { n: fmt.num(view.out.n), amount: fmt.eur(view.out.amount) })}
+                </p>
+              )}
               {!!data.services?.items.length && (
                 <p className="text-xs text-gray-500">
                   {t('Left out because the item has no Tariff No. (services, not goods): {items} · {amount}', { items: data.services.items.join(', '), amount: fmt.eur(data.services.amount) })}

@@ -6,7 +6,7 @@ import { royaltyCodesByItem } from '@/lib/royalties';
 // Intrastat (/intrastat, CRAZE GmbH): recreación del Power BI "Intrastat Report" (declaración de Versendung).
 // Ventas = custom documentsLMComponents de CRAZE (LM_GmbH del Power BI) con los filtros del informe: sin componentes
 // (component = false), VAT Bus. Posting Group <> 'NO UE' y USt-IdNr. (billToVATRegistrationNo) que no empiece por DE.
-// Solo facturas: el Rechnungsbetrag del Power BI no resta los abonos (comprobado con las declaraciones de 05–07/2026).
+// Facturas y abonos (los abonos restan; decidido con finanzas el 30/11/2026, aunque el Power BI solo sumaba facturas).
 // Artículo (Item_Card_Excel del Power BI, aquí custom items de CRAZE): descripción (las líneas sin ficha no salen, filtro
 // "Description no está en blanco"), Warennummer = 8 primeros dígitos del Tariff No., Ursprungsland, Product Line,
 // Royalty Code (de la ficha, como Royalties). Eigenmasse = cantidad × Gross Weight; Rechnungsbetrag = lineAmountEUR
@@ -53,7 +53,7 @@ export async function intrastatReport(year: number, month: number | null, force 
   const to = month ? `${year}-${mm}-${lastDay}` : `${year}-12-31`;
   // Periodos cerrados hace más de 2 meses: casi no cambian, se renuevan una vez al día
   const old = new Date(`${to}T00:00:00Z`).getTime() < Date.now() - 60 * 24 * HOUR;
-  const sales = await cached(`intrastat:lm2:${from}:${to}`, old ? 24 * HOUR : HOUR, async () => {
+  const sales = await cached(`intrastat:lm3:${from}:${to}`, old ? 24 * HOUR : HOUR, async () => {
     const ctx = await getBcContext('CRAZE');
     const lm = await bcFetchAll(odataUrl(`${ctx.customApiBase}/documentsLMComponents`, {
       $filter: `postingDate ge ${from} and postingDate le ${to} and component eq false`,
@@ -61,7 +61,7 @@ export async function intrastatReport(year: number, month: number | null, force 
     }), ctx.token, 55_000);
     const agg = new Map<string, [number, string, string, string, number, number]>();
     for (const l of lm) {
-      if (/credit/i.test(s(l.documentType)) || s(l.vatBusPostingGroup) === 'NO UE' || s(l.billToVATRegistrationNo).startsWith('DE')) continue;
+      if (s(l.vatBusPostingGroup) === 'NO UE' || s(l.billToVATRegistrationNo).startsWith('DE')) continue;
       const m = Number(s(l.postingDate).substring(5, 7));
       const key = `${m}|${s(l.shipToCountryRegionCode)}|${s(l.billToVATRegistrationNo)}|${s(l.no)}`;
       let r = agg.get(key);
