@@ -1,0 +1,15 @@
+// Castellano: texto inglés del código → castellano (Intrastat)
+const es: Record<string, string> = {
+  "Intrastat (CRAZE GmbH)": "Intrastat (CRAZE GmbH)",
+  "Dispatches (Versendung)": "Expediciones (Versendung)",
+  "(blank)": "(en blanco)",
+  "Clear all filters": "Quitar todos los filtros",
+  "Intrastat is only available for CRAZE GmbH: select it in the menu.": "Intrastat solo está disponible para CRAZE GmbH: selecciónala en el menú.",
+  "Intrastat is only available for CRAZE GmbH.": "Intrastat solo está disponible para CRAZE GmbH.",
+  "Reading the sales of the period from BC…": "Leyendo de BC las ventas del periodo…",
+  "No intra-EU sales in this period.": "No hay ventas intracomunitarias en este periodo.",
+  "Source: BC Documents LM Components of CRAZE GmbH (posted sales invoices and credit memos), without component lines, VAT Bus. Posting Group other than NO UE and a customer VAT No. not starting with DE, as in the Power BI. Eigenmasse = quantity × Net Weight of the item card; Warennummer = first 8 digits of the Tariff No.; Rechnungsbetrag = line amount in EUR (credit memos negative).":
+    "Origen: Documents LM Components de BC de CRAZE GmbH (facturas y abonos de venta registrados), sin líneas de componente, con VAT Bus. Posting Group distinto de NO UE y NIF del cliente que no empieza por DE, como en el Power BI. Eigenmasse = cantidad × Net Weight de la ficha del artículo; Warennummer = 8 primeros dígitos del Tariff No.; Rechnungsbetrag = importe de la línea en EUR (abonos en negativo).",
+  "{n} sales lines ({amount}) are left out because their item has no item card in CRAZE GmbH: {items}": "{n} líneas de venta ({amount}) no salen porque su artículo no tiene ficha en CRAZE GmbH: {items}",
+};
+export default es;

@@ -26,6 +26,7 @@ const MODULES = [
   { id: 'edeka_edi', label: 'EDEKA EDI (invoices to EDEKA via Transus)' },
   { id: 'logistic_cost', label: 'Logistic Cost (CRAZE GmbH)' },
   { id: 'customer_margin', label: 'Customer Margin (CRAZE GmbH)' },
+  { id: 'intrastat', label: 'Intrastat (CRAZE GmbH)' },
   { id: 'intercompany', label: 'Intercompany' },
   { id: 'payment_proposal', label: 'Payment Proposal' },
   { id: 'china_payments', label: 'China Payments (CHINA TRF forecast)' },

@@ -63,6 +63,8 @@ jobs:
           # Logistic Cost (CRAZE GmbH): año en curso (y el anterior, de su caché)
           out.append(('CRAZE', f'logistic-cost?year={y}'))
           out.append(('CRAZE', f'customer-margin?year={y}'))
+          # Intrastat (CRAZE GmbH): mes anterior, el que abre la página
+          out.append(('CRAZE', f'intrastat?year={prev_month_end.year}&month={prev_month_end.month}'))
           # MAGAZINES › Magazine Analysis (Craze Entertainment)
           out.append(('Craze Entertainment', 'magazines/analysis'))
           for c, p in out: print(f'{c}|{p}')
