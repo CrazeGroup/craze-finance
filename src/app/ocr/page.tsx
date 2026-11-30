@@ -20,7 +20,10 @@ type Doc = {
   file: string; error?: string; loading?: boolean; reading?: boolean; scanned: boolean; ocr?: boolean; currency: string; ids: string[]; vatRates?: Record<string, number>;
   candidates: Candidate[]; vendor: Candidate | null; history: HistoryInvoice[]; suggestion: Suggestion | null;
   existing: { no: string; status: string }[]; warnings: string[]; einvoice?: EInvoice | null;
+  // Nº / fecha dudosos: opciones leídas en el PDF (valor + texto de alrededor) y valores propuestos aunque no haya modelo
+  fieldHelp?: { invoiceNo?: FieldOption[]; invoiceDate?: FieldOption[] }; fieldValues?: { invoiceNo: string; invoiceDate: string };
 };
+type FieldOption = { value: string; context: string };
 // Factura electrónica leída del XML (ZUGFeRD / Factur-X dentro del PDF, o XRechnung)
 type EInvoice = {
   format: string; profile: string; file: string; number: string; typeCode: string; seller: string; sellerVat: string; iban: string; orderRef: string; buyerReference: string;
@@ -51,7 +54,7 @@ const emptyRow = (): Row => ({ id: Date.now() + Math.random(), invoice: null, at
 function formChanges(detected: string | undefined, d: Doc, sent: Form): string[] {
   const out: string[] = [];
   if (detected !== undefined && detected !== (d.vendor?.number || '')) out.push(`Proveedor: propuesto ${detected || '(ninguno)'} → enviado ${d.vendor?.number} ${d.vendor?.name}`);
-  const p = toForm(d.suggestion);
+  const p = toForm(d.suggestion, d.fieldValues);
   const fields: [keyof Form, string][] = [['documentType', 'Tipo de documento'], ['invoiceNo', 'Nº factura'], ['invoiceDate', 'Fecha factura'], ['dueDate', 'Vencimiento'], ['vatBusPostingGroup', 'VAT Bus. Posting Group'], ['currency', 'Divisa']];
   for (const [k, label] of fields) if (String(p[k] || '').trim() !== String(sent[k] || '').trim()) out.push(`${label}: propuesto "${p[k] || ''}" → enviado "${sent[k] || ''}"`);
   const fmtLine = (l: FormLine) => `${l.lineType} ${l.number || '—'} · ${toNum(l.quantity)} × ${toNum(l.unitCost)} · ${l.taxCode || '—'}`;
@@ -65,9 +68,9 @@ function formChanges(detected: string | undefined, d: Doc, sent: Form): string[]
   return out;
 }
 
-const toForm = (s: Suggestion | null): Form => ({
+const toForm = (s: Suggestion | null, fv?: Doc['fieldValues']): Form => ({
   documentType: s?.documentType === 'credit_note' ? 'credit_note' : 'invoice',
-  invoiceNo: s?.invoiceNo || '', invoiceDate: s?.invoiceDate || '', postingDate: s?.postingDate || '', dueDate: s?.dueDate || '',
+  invoiceNo: s?.invoiceNo || fv?.invoiceNo || '', invoiceDate: s?.invoiceDate || fv?.invoiceDate || '', postingDate: s?.postingDate || fv?.invoiceDate || '', dueDate: s?.dueDate || '',
   postingDescription: s?.postingDescription || '', vatBusPostingGroup: s?.vatBusPostingGroup || '', currency: s?.currency || '',
   lines: (s?.lines || []).map(l => ({ ...l, quantity: toText(l.quantity), unitCost: toText(l.unitCost) })),
 });
@@ -117,7 +120,7 @@ export default function OcrPage() {
       }
       if (!vendor && detected.current[file.name] == null) detected.current[file.name] = json.vendor?.number || '';
       setDocs(l => l.map(d => (d.file === file.name ? { ...json, file: file.name, loading: false } : d)));
-      setForms(f => ({ ...f, [file.name]: toForm(json.suggestion) }));
+      setForms(f => ({ ...f, [file.name]: toForm(json.suggestion, json.fieldValues) }));
       setStatus(s => ({ ...s, [file.name]: {} }));
       if (json.vendor) setSelected(prev => new Set(prev).add(file.name));
     } catch (e: any) {
@@ -230,6 +233,8 @@ export default function OcrPage() {
       }));
       const pdf = files.find(x => x.name === d.file);
       if (pdf) form.append('pdf', pdf);
+      // Texto leído con OCR (PDF escaneado): para aprender dónde estaban el nº y la fecha
+      if (ocrTexts.current[d.file]) form.append('text', ocrTexts.current[d.file]);
       const res = await fetch('/api/ocr/create', { method: 'POST', body: form });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || t('Error creating the invoice'));
@@ -450,10 +455,12 @@ function DocCard({ d, f, attachments, onAttachNow, st, selected, onToggle, onRem
             </select>
           </label>
           <label className="text-xs font-semibold text-gray-500">{f.documentType === 'credit_note' ? t('Vendor Cr. Memo No.') : t('Vendor Invoice No.')}
-            <input value={f.invoiceNo} onChange={e => setField('invoiceNo', e.target.value)} className={`${input} block mt-1 w-64 font-mono`} />
+            <input value={f.invoiceNo} onChange={e => setField('invoiceNo', e.target.value)} className={`${input} block mt-1 w-64 font-mono ${d.fieldHelp?.invoiceNo ? 'border-amber-400 bg-amber-50' : ''}`} />
+            {d.fieldHelp?.invoiceNo && <FieldChoices options={d.fieldHelp.invoiceNo} value={f.invoiceNo} onPick={v => setField('invoiceNo', v)} />}
           </label>
           <label className="text-xs font-semibold text-gray-500">{t('Invoice date')}
-            <input type="date" value={f.invoiceDate} onChange={e => setField('invoiceDate', e.target.value)} className={`${input} block mt-1`} />
+            <input type="date" value={f.invoiceDate} onChange={e => setField('invoiceDate', e.target.value)} className={`${input} block mt-1 ${d.fieldHelp?.invoiceDate ? 'border-amber-400 bg-amber-50' : ''}`} />
+            {d.fieldHelp?.invoiceDate && <FieldChoices options={d.fieldHelp.invoiceDate} value={f.invoiceDate} date onPick={v => setField('invoiceDate', v)} />}
           </label>
           <label className="text-xs font-semibold text-gray-500">{t('Posting date')}
             <input type="date" value={f.postingDate} onChange={e => setField('postingDate', e.target.value)} className={`${input} block mt-1`} />
@@ -687,6 +694,23 @@ function EInvoiceLines({ e, fmt }: { e: EInvoice; fmt: (v: number | null | undef
           </table>
         </div>
       )}
+    </div>
+  );
+}
+
+// Opciones del nº / la fecha cuando el OCR duda: cada una con el texto del PDF donde está; al enviar se aprende la elegida
+function FieldChoices({ options, value, date, onPick }: { options: FieldOption[]; value: string; date?: boolean; onPick: (v: string) => void }) {
+  const { t } = useT();
+  const show = (v: string) => (date ? v.split('-').reverse().join('.') : v);
+  return (
+    <div className="mt-1 max-w-xs space-y-0.5 font-normal">
+      <p className="text-[11px] text-amber-800">{t('Not sure: which one is it?')}</p>
+      {options.map(o => (
+        <button key={o.value} type="button" onClick={() => onPick(o.value)} title={o.context}
+          className={`block w-full text-left text-[11px] px-1.5 py-0.5 rounded border truncate ${o.value === value ? 'border-indigo-400 bg-indigo-50 text-indigo-900' : 'border-gray-200 text-gray-700 hover:bg-gray-50'}`}>
+          <b className="font-mono">{show(o.value)}</b>{o.context && <span className="text-gray-500"> · {o.context}</span>}
+        </button>
+      ))}
     </div>
   );
 }

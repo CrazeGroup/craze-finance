@@ -27,11 +27,20 @@ export type OcrSuggestion = {
   documentType: 'invoice' | 'credit_note'; invoiceNo: string; invoiceDate: string; postingDate: string; dueDate: string; postingDescription: string;
   currency: string; net: number | null; vat: number | null; total: number | null; lines: OcrLine[]; comment: string;
   itemFromPdf?: { number: string; model: string; modelDescription: string }; vatBusPostingGroup?: string;
+  // De dónde sale el nº / la fecha: rule (regla o e-factura), model (sitio del PDF modelo), learned (etiqueta confirmada
+  // antes para el proveedor), label (etiqueta genérica concreta), guess (adivinado o vacío)
+  source?: { invoiceNo: FieldSource; invoiceDate: FieldSource };
 };
+export type FieldSource = 'rule' | 'model' | 'learned' | 'label' | 'guess';
+// Opciones leídas en el PDF para un campo dudoso: el valor y la etiqueta que lo precede
+export type FieldOption = { value: string; context: string };
+export type FieldHelp = { invoiceNo?: FieldOption[]; invoiceDate?: FieldOption[] };
 export type OcrResult = {
   file: string; scanned: boolean; ocr: boolean; currency: string; ids: string[]; vatRates: Record<string, number>;
   candidates: VendorCandidate[]; vendor: VendorCandidate | null; history: HistoryInvoice[];
   suggestion: OcrSuggestion | null; existing: { no: string; status: string }[]; warnings: string[];
+  // Nº / fecha dudosos: valor propuesto y opciones para elegir (solo los campos con dudas)
+  fieldHelp?: FieldHelp; fieldValues?: { invoiceNo: string; invoiceDate: string };
   einvoice?: EInvoiceSummary | null;
 };
 
@@ -357,21 +366,22 @@ const token = (v: string) => new RegExp(`(?<![A-Za-z\\d])${v.replace(/[.*+?^${}(
 
 // Etiquetas genéricas, si no hay PDF modelo o no se encuentra su etiqueta
 export function guessHeader(t: string) {
-  const invoiceNo = (t.match(/(?:Invoice|Rechnungs?|Debit Note|Credit Note|Gutschrift|Factura|Facture|Beleg)[ -]?(?:Number|No\.?|Nr\.?|nummer|n[º°o]\.?)\s*:?\s*([A-Z0-9][A-Z0-9\-\/.]{3,})/i)
+  // (el nº lleva alguna cifra: "Bitte Rechnungsnummer angeben:" no es un nº)
+  const invoiceNo = (t.match(/(?:Invoice|Rechnungs?|Debit Note|Credit Note|Gutschrift|Factura|Facture|Beleg)[ -]?(?:Number|No\.?|Nr\.?|nummer|n[º°o]\.?)\s*:?\s*((?=[A-Z\-\/.]*\d)[A-Z0-9][A-Z0-9\-\/.]{3,})/i)
     // Notas de débito de Amazon: "Numéro Note de Débit:", "Número de Nota de Débito:", "Numero Nota di Debito:"
-    || t.match(/N[uú]m[eé]ro (?:de (?:la )?)?Not[ae] (?:de |di )D[eéè]bit[oa]?\s*:?\s*([A-Z0-9][A-Z0-9\-\/.]{3,})/i)
+    || t.match(/N[uú]m[eé]ro (?:de (?:la )?)?Not[ae] (?:de |di )D[eéè]bit[oa]?\s*:?\s*((?=[A-Z\-\/.]*\d)[A-Z0-9][A-Z0-9\-\/.]{3,})/i)
     // Italiano: "Numero Fattura: 2222652428" (Amazon EU SARL, Succursale Italiana), "Fattura n. 123"
-    || t.match(/(?:Numero (?:della )?Fattura|N\. ?Fattura|Fattura (?:n\.?|nr\.?|numero))\s*:?\s*([A-Z0-9][A-Z0-9\-\/.]{3,})/i))?.[1]?.replace(/\.$/, '') || '';
-  let invoiceDate = '';
+    || t.match(/(?:Numero (?:della )?Fattura|N\. ?Fattura|Fattura (?:n\.?|nr\.?|numero))\s*:?\s*((?=[A-Z\-\/.]*\d)[A-Z0-9][A-Z0-9\-\/.]{3,})/i))?.[1]?.replace(/\.$/, '') || '';
+  let invoiceDate = '', dateSpecific = false;
   // Las etiquetas concretas, en todas sus apariciones (la primera puede ser texto: "der Monat des Rechnungsdatums");
   // la genérica, solo la primera
   const specific = /(?:Invoice Date|Debit Note Date|Rechnungsdatum|Belegdatum|Fecha(?: de)? (?:la )?factura|Date de (?:la )?facture|Date (?:de la )?Note de D[ée]bit|Fecha (?:de (?:la )?)?Nota de D[ée]bito|Data (?:della )?Nota di Debito|Data (?:della )?fattura)(?![A-Za-zäöü])\s*[:;]?\s*/gi;
   for (const m of [...t.matchAll(specific), ...[t.match(/(?:Datum|Date|Fecha)\s*:?\s*/i)].filter(x => x)]) {
     const end = m!.index! + m![0].length;
     invoiceDate = columnDate(t, m!.index!, end) || dates(t.slice(end, end + 25))[0]?.iso || '';
-    if (invoiceDate) break;
+    if (invoiceDate) { dateSpecific = !/^(?:Datum|Date|Fecha)\s*:?\s*$/i.test(m![0]); break; }
   }
-  return { invoiceNo, invoiceDate };
+  return { invoiceNo, invoiceDate, dateSpecific };
 }
 
 // Importes con 2 decimales ("1,454.67", "1.454,67", "4150.00"); los separadores de miles no pueden ser espacios
@@ -542,7 +552,9 @@ export function propose(text: string, history: HistoryInvoice[], examples: Examp
     const d = dates(oldDates).find(x => x.iso === iso);
     return d ? sameSpot(tDates, before(oldDates, d.index), rest => { const m = dates(rest.slice(0, 30))[0]; return m && m.index === 0 ? m.iso : null; }) || '' : '';
   };
-  const invoiceDate = dateAt(model.invoiceDate) || generic.invoiceDate || (ocr ? dates(t).pop()?.iso || '' : '');
+  const modelDate = dateAt(model.invoiceDate);
+  const invoiceDate = modelDate || generic.invoiceDate || (ocr ? dates(t).pop()?.iso || '' : '');
+  const dateSource: FieldSource = modelDate ? 'model' : generic.invoiceDate && generic.dateSpecific ? 'label' : 'guess';
   // Vencimiento solo si el PDF del modelo lo traía; si no, BC lo calcula con los términos de pago
   const dueDate = dateAt(model.dueDate);
   // Fecha de registro: la del sitio del PDF donde estaba la del modelo (p. ej. Meyer's Sohn GmbH: ETS/ATS), si no la
@@ -605,7 +617,9 @@ export function propose(text: string, history: HistoryInvoice[], examples: Examp
   if (!oldText && model.lines.some(l => /\d{3,}/.test(l.description2)) ) warnings.push('The model invoice has no PDF attached: check the Description 2 / Posting Description references.');
 
   const creditNote = isCreditNote(t);
-  let docNo = invoiceNo || generic.invoiceNo || (invoiceDate ? numberFromDate(model, invoiceDate) : '');
+  const fromDate = !invoiceNo && !generic.invoiceNo && invoiceDate ? numberFromDate(model, invoiceDate) : '';
+  let docNo = invoiceNo || generic.invoiceNo || fromDate;
+  const noSource: FieldSource = invoiceNo ? 'model' : generic.invoiceNo ? 'label' : fromDate ? 'rule' : 'guess';
   // Abono: el nº lleva a menudo un sufijo que la forma del nº de las facturas no recoge ("400209-1020.S")
   if (creditNote && docNo) {
     const m = t.match(new RegExp(`${docNo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([.\\-/][A-Z0-9]{1,4})(?![A-Z0-9])`, 'i'));
@@ -614,7 +628,7 @@ export function propose(text: string, history: HistoryInvoice[], examples: Examp
   return {
     documentType: creditNote ? 'credit_note' : 'invoice',
     invoiceNo: docNo, invoiceDate, postingDate, dueDate, postingDescription,
-    currency: model.currency, net, vat, total, lines, itemFromPdf,
+    currency: model.currency, net, vat, total, lines, itemFromPdf, source: { invoiceNo: noSource, invoiceDate: dateSource },
     comment: [`Model: invoice ${model.number} (${model.postingDate})${best && oldText ? `, the closest to the PDF (${Math.round(best.s * 100)} %)` : ', the most recent'}.`, ...warnings].join(' · '),
   };
 }
@@ -630,6 +644,7 @@ function uberRules(s: OcrSuggestion, text: string, vendorName: string) {
   if (iso) {
     s.invoiceDate = s.postingDate = s.dueDate = iso;
     s.invoiceNo = `${m![1]} ${m![2]}`;
+    s.source = { invoiceNo: 'rule', invoiceDate: 'rule' };
   }
   for (const l of s.lines) if (l.lineType !== 'Comment') l.taxCode = 'OHNE MWST';
 }
@@ -652,7 +667,7 @@ async function sparkasseLoanRules(ctx: BcContext, s: OcrSuggestion, text: string
   const principal = amountAfter('Tilgung'), interest = amountAfter('Zinsen'), vat = amountAfter('UST');
   const end = t.match(/F\s*ü\s*r\s+\d{1,2}\.\d{1,2}\.\d{4}\s*-\s*(\d{1,2})\.(\d{1,2})\.(\d{4})/i);
   const [mm, yy] = end ? [end[2].padStart(2, '0'), end[3].slice(2)] : [s.invoiceDate.slice(5, 7), s.invoiceDate.slice(2, 4)];
-  if (mm && yy) s.invoiceNo = `${loan}_${mm}/${yy}`;
+  if (mm && yy) { s.invoiceNo = `${loan}_${mm}/${yy}`; s.source = { invoiceNo: 'rule', invoiceDate: s.source?.invoiceDate || 'guess' }; }
 
   const all = history.flatMap(h => h.lines);
   const interestLine = all.find(l => l.lineType === 'Item' && /loan interest|zins/i.test(l.description))
@@ -870,9 +885,212 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
   } else if (vendor && currency && currency !== vendor.currency && !known) {
     warnings.push(`The invoice is in ${currency} and vendor ${vendor.number} in ${vendor.currency}: is it another vendor (e.g. the card in ${currency})?`);
   }
-  const existing = vendor && suggestion?.invoiceNo ? await existingFor(ctx, vendor.number, suggestion.invoiceNo, suggestion.documentType === 'credit_note') : [];
+  // Nº y fecha: nunca vacíos; si hay dudas, opciones leídas en el PDF para elegir (y lo elegido se aprende al enviar)
+  let fieldHelp: FieldHelp | undefined, fieldValues: OcrResult['fieldValues'];
+  if (text) {
+    const learned = vendor ? (await readSetting<LearnedFields>(fieldsKey(ctx.companyName), {}).catch(() => ({} as LearnedFields)))[vendor.number] : undefined;
+    const h = fieldHelpFor(suggestion, text, history, ids, learned);
+    fieldValues = h.values;
+    if (h.help.invoiceNo || h.help.invoiceDate) fieldHelp = h.help;
+    if (suggestion) {
+      if (suggestion.postingDate === suggestion.invoiceDate || !suggestion.postingDate) suggestion.postingDate = h.values.invoiceDate;
+      suggestion.invoiceNo = h.values.invoiceNo; suggestion.invoiceDate = h.values.invoiceDate;
+    }
+    if (h.help.invoiceNo) warnings.push(h.values.invoiceNo ? 'Unsure of the invoice no.: check it or pick one of the options read in the PDF.' : 'No invoice no. found in the PDF: enter it.');
+    if (h.help.invoiceDate) warnings.push(h.values.invoiceDate ? 'Unsure of the invoice date: check it or pick one of the options read in the PDF.' : 'No invoice date found in the PDF: enter it.');
+  }
+  const checkNo = suggestion?.invoiceNo || fieldValues?.invoiceNo || '';
+  const existing = vendor && checkNo ? await existingFor(ctx, vendor.number, checkNo, suggestion?.documentType === 'credit_note') : [];
   const einvoice = einv ? eInvoiceSummary(einv.invoice, einv.file) : null;
-  return { file, scanned, ocr, currency, ids, vatRates: rates, candidates, vendor, history, suggestion, existing, warnings, einvoice };
+  return { file, scanned, ocr, currency, ids, vatRates: rates, candidates, vendor, history, suggestion, existing, warnings, einvoice, fieldHelp, fieldValues };
+}
+
+// ---------- Nº y fecha de factura: opciones cuando hay dudas y etiquetas aprendidas ----------
+// Al enviar a BC se busca en el PDF dónde estaban el nº y la fecha enviados y se guarda la etiqueta que los precede
+// ("Invoice Number:", "Belegnr.") para el proveedor (ApiConfig ocr:fields:<empresa>, las 3 últimas por campo). La
+// siguiente factura del proveedor lee primero ahí. Si nada es seguro, se proponen las opciones más probables del PDF
+type LearnedFields = Record<string, { invoiceNo?: string[]; invoiceDate?: string[] }>;
+const fieldsKey = (company: string) => `ocr:fields:${company}`;
+const SEP = '[\\s:.#º°ª\\-]*';
+const NO_TOKEN = /(?<![\p{L}\d])[A-Z0-9][A-Z0-9\-\/._]{2,30}(?![\p{L}\d])/giu;
+const escapeRe = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// Etiqueta pegada delante de la posición i: hasta 3 palabras seguidas (sin cifras) justo antes del valor
+function labelAt(t: string, i: number) {
+  const m = t.slice(Math.max(0, i - 50), i).match(/((?:\p{L}[\p{L}'’]*\.?[\s:.#º°ª\-]*){1,3})$/u);
+  const label = (m?.[1] || '').replace(/[\s:.#º°ª\-]+$/, '').trim();
+  return (label.match(/\p{L}/gu) || []).length >= 2 ? label : '';
+}
+const contextAt = (t: string, i: number, len: number) => `${t.slice(Math.max(0, i - 35), i).replace(/^\S*\s/, '')}[${t.slice(i, i + len)}]${t.slice(i + len, i + len + 15).replace(/\s\S*$/, '')}`.trim();
+function labelRe(label: string) {
+  return new RegExp(`(?<![\\p{L}])${label.split(/[\s:.#º°ª\-]+/).filter(Boolean).map(escapeRe).join(SEP)}${SEP}`, 'giu');
+}
+function readLearned(t: string, labels: string[] | undefined, kind: 'no' | 'date') {
+  for (const label of labels || []) {
+    if (label.startsWith('col:')) {
+      const c = columnPairs(t).find(p => p.label.toLowerCase() === label.slice(4).toLowerCase());
+      const v = c && (kind === 'date' ? dates(c.value)[0]?.iso : /\d/.test(c.value) ? c.value.replace(/[._\-\/]+$/, '') : '');
+      if (v) return v;
+      continue;
+    }
+    for (const m of t.matchAll(labelRe(label))) {
+      const rest = t.slice(m.index! + m[0].length, m.index! + m[0].length + 40);
+      if (kind === 'date') { const d = dates(rest)[0]; if (d && d.index <= 2) return d.iso; continue; }
+      const v = rest.match(/^(?:n[º°o.]\s*)?([A-Z0-9][A-Z0-9\-\/._]{2,30})(?![\p{L}\d])/iu)?.[1]?.replace(/[._\-\/]+$/, '');
+      if (v && /\d/.test(v)) return v;
+    }
+  }
+  return '';
+}
+const NO_GOOD = /(invoice|rechnung|factura|facture|fattura|beleg|document|dokument|nota|note|gutschrift|credit|bill|receipt|recibo|quittung|ticket|abono|avoir|n[º°o]\.?$|nr\.?$|number|nummer|numero|número|#)/i;
+const NO_INVOICE_WORD = /(invoice|rechnung|factura|facture|fattura|beleg|gutschrift|credit note|debit note|nota)/i;
+const NO_BAD = /(eori|p\.?\s?iva|fisc|cif|nif|capital|r\.?c\.?s|rea\b|id-nr|steuernr|steuernummer|st\.-nr|handelsreg|order|bestell|auftrag|pedido|ordine|commande|customer|kunde|cliente|client|vat|ust|mwst|tax|steuer|iban|bic|swift|tel|phone|fax|mobil|konto|account|cuenta|lieferschein|delivery|albar|asin|ean|plz|zip|hrb|registr|amtsgericht|blz|contract|vertrag|mandat|sepa|gläubiger|creditor id|page|seite|página)/i;
+const DATE_GOOD = /(invoice ?date|rechnungsdatum|belegdatum|fecha(?: de)?(?: la)? factura|date de (?:la )?facture|data (?:della )?fattura|debit note date|credit note date|gutschriftsdatum|issue date|date of issue|ausstellungsdatum)/i;
+const DATE_WEAK = /(datum|date|fecha|data|vom|del|du|dated)\s*:?\s*$/i;
+const DATE_BAD = /(due|fällig|faellig|zahlbar|vencim|payable|period|zeitraum|leistung|liefer|delivery|lieferdatum|order|bestell|pedido|auftrag|from|bis|von|desde|hasta|print|druck|erstellt|valid|gültig|birth|seit|since|to$|al$|until|bezahlt|paid|payment)/i;
+
+// Etiquetas en columna seguidas de sus valores en el mismo orden (WIRmachenDRUCK: "Rechnungsnummer: Bestellnummer:
+// Kundennummer: Bestelldatum: Rechnungsdatum: Referenz: 400209-1028.S 400209.2026.84 400209 28.10.2026 27.11.2026 …").
+// Las "etiquetas" en minúscula del principio son texto ("bitte Rechnungsnummer angeben:")
+function columnPairs(t: string) {
+  const out: { label: string; value: string; index: number }[] = [];
+  for (const m of t.matchAll(new RegExp(`${LABELS}{3,}`, 'g'))) {
+    const labels = m[0].split(/:\s+/).map(x => x.trim()).filter(Boolean);
+    while (labels.length && /^[a-zäöü]/.test(labels[0])) labels.shift();
+    if (labels.length < 3) continue;
+    const start = m.index! + m[0].length;
+    const vals = [...t.slice(start, start + 400).matchAll(/\S+/g)].slice(0, labels.length);
+    labels.forEach((label, k) => { if (vals[k]) out.push({ label, value: vals[k][0].replace(/[,;]+$/, ''), index: start + vals[k].index! }); });
+  }
+  return out;
+}
+const sameShape = (x: string, v: string, exact = false) => shapeOf(x, exact).exec(v)?.[0] === v && Math.abs(x.length - v.length) <= 2;
+
+function noOptions(t: string, history: HistoryInvoice[], ids: string[]) {
+  const idSet = new Set(ids.map(squash));
+  const shapes = [...new Set(history.slice(0, 10).map(h => h.vendorInvoiceNumber).filter(Boolean))];
+  const best = new Map<string, { value: string; score: number; context: string }>();
+  for (const m of t.matchAll(NO_TOKEN)) {
+    const v = m[0].replace(/[._\-\/]+$/, '');
+    if (v.length < 4 || !/\d/.test(v) || idSet.has(squash(v))) continue;
+    // Importes ("1.234,50" → "1.234") y miles sueltos no son nº
+    if (/^\d{1,3}(?:[.,]\d{3})+$/.test(v) || /^[.,]\d{2}(?!\d)/.test(t.slice(m.index! + m[0].length))) continue;
+    if (new RegExp(`^(?:${DATE_RE.source})$`).test(v) || /^\d{1,3}(?:[.,]\d{3})*[.,]\d{2}$/.test(v) || /^\d{4,5}$/.test(v) && !shapes.some(x => sameShape(x, v, true))) continue;
+    const label = labelAt(t, m.index!);
+    let score = 0;
+    if (NO_GOOD.test(label)) score += 3;
+    if (NO_INVOICE_WORD.test(label)) score += 2;
+    if (NO_BAD.test(label)) score -= 5;
+    if (shapes.some(x => sameShape(x, v, true))) score += 4;
+    else if (shapes.some(x => sameShape(x, v))) score += 2;
+    if (/(?:^|\s)(doc|ref|referen|referencia|riferimento|beleg)/i.test(label)) score += 1;
+    if (shapes.includes(v)) score -= 2;
+    // Sin etiqueta mala, también los neutros (0): mejor una opción que el campo vacío
+    if (score < 0 || score === 0 && NO_BAD.test(label)) continue;
+    const prev = best.get(v);
+    if (!prev || score > prev.score) best.set(v, { value: v, score, context: contextAt(t, m.index!, m[0].length) });
+  }
+  for (const c of columnPairs(t)) {
+    const v = c.value.replace(/[._\-\/]+$/, '');
+    if (!/\d/.test(v) || dates(v).length || !NO_INVOICE_WORD.test(c.label) || !/(nummer|nr\.?$|no\.?$|n[º°]|number|numero|número|#)/i.test(c.label) || NO_BAD.test(c.label)) continue;
+    const score = 8 + (shapes.some(x => sameShape(x, v)) ? 2 : 0);
+    const prev = best.get(v);
+    if (!prev || score > prev.score) best.set(v, { value: v, score, context: `${c.label}: [${v}]` });
+  }
+  return [...best.values()].sort((a, b) => b.score - a.score);
+}
+function dateOptions(t: string) {
+  const today = Date.now(), best = new Map<string, { value: string; score: number; context: string }>();
+  dates(t).forEach((d, k) => {
+    const ms = Date.parse(d.iso);
+    if (!isFinite(ms) || ms < today - 450 * 86400000 || ms > today + 45 * 86400000) return;
+    // La etiqueta pegada a la fecha manda; las palabras de antes solo suman un poco
+    const adj = labelAt(t, d.index), win = t.slice(Math.max(0, d.index - 40), d.index);
+    let score = 1 + (k < 3 ? 1 : 0);
+    if (DATE_GOOD.test(adj)) score += 6;
+    else if (DATE_WEAK.test(adj)) score += 2;
+    else if (DATE_GOOD.test(win)) score += 2;
+    if (DATE_BAD.test(adj)) score -= 4;
+    const prev = best.get(d.iso);
+    if (!prev || score > prev.score) best.set(d.iso, { value: d.iso, score, context: contextAt(t, d.index, d.raw.length) });
+  });
+  for (const c of columnPairs(t)) {
+    const d = dates(c.value)[0];
+    if (!d || !best.has(d.iso)) continue;
+    const prev = best.get(d.iso)!;
+    if (DATE_GOOD.test(c.label)) best.set(d.iso, { value: d.iso, score: Math.max(prev.score, 8), context: `${c.label}: [${c.value}]` });
+    else if (DATE_BAD.test(c.label) && prev.score < 5) prev.score -= 4;
+  }
+  return [...best.values()].filter(o => o.score > -2).sort((a, b) => b.score - a.score);
+}
+
+// Valor final de cada campo y opciones si hay dudas. Seguro: regla / e-factura, el sitio del modelo o una etiqueta
+// aprendida (si las dos coinciden o solo hay una), o una etiqueta concreta con la forma de los nº anteriores. Dudoso:
+// lo demás, también cuando el modelo y lo aprendido no coinciden
+export function fieldHelpFor(s: OcrSuggestion | null, text: string, history: HistoryInvoice[], ids: string[], learned?: { invoiceNo?: string[]; invoiceDate?: string[] }) {
+  const t = flat(text);
+  const help: FieldHelp = {};
+  const values = { invoiceNo: s?.invoiceNo || '', invoiceDate: s?.invoiceDate || '' };
+  const src = s?.source || { invoiceNo: (values.invoiceNo ? 'label' : 'guess') as FieldSource, invoiceDate: (values.invoiceDate ? 'label' : 'guess') as FieldSource };
+  const shapes = history.slice(0, 10).map(h => h.vendorInvoiceNumber).filter(Boolean);
+
+  const field = (key: 'invoiceNo' | 'invoiceDate', opts: { value: string; score: number; context: string }[], learnedValue: string, fits: (v: string) => boolean) => {
+    let value = values[key], source = src[key];
+    if (source === 'rule') return;
+    let sure = false;
+    if (learnedValue) {
+      if (source === 'model' && value && value !== learnedValue) sure = false;
+      else { value = learnedValue; sure = true; }
+    } else if (source === 'model' && value) sure = true;
+    else if (source === 'label' && value) sure = fits(value);
+    if (!value && opts.length) value = opts[0].value;
+    // Un candidato claro también es seguro: el único (una sola fecha posible en el PDF) o muy por delante del segundo
+    const top = opts[0];
+    if (!sure && value && top?.value === value && (opts.length === 1 ? top.score >= (key === 'invoiceDate' ? 1 : 5) : top.score >= 7 && opts[1].score <= top.score - 4)) sure = true;
+    values[key] = value;
+    if (sure) return;
+    const list: FieldOption[] = [];
+    const add = (v: string, context: string) => { if (v && !list.some(o => o.value === v) && list.length < 4) list.push({ value: v, context }); };
+    if (value) add(value, opts.find(o => o.value === value)?.context || '');
+    if (learnedValue) add(learnedValue, opts.find(o => o.value === learnedValue)?.context || '');
+    for (const o of opts) add(o.value, o.context);
+    help[key] = list;
+  };
+  field('invoiceNo', noOptions(t, history, ids), readLearned(t, learned?.invoiceNo, 'no'),
+    v => !shapes.length || shapes.some(x => shapeOf(x).test(v)));
+  field('invoiceDate', dateOptions(t), readLearned(t, learned?.invoiceDate, 'date'), () => true);
+  return { values, help };
+}
+
+// Aprende del envío: la etiqueta delante del nº y de la fecha enviados (si están en el PDF)
+export async function learnFields(company: string, vendor: string, text: string, invoiceNo: string, invoiceDate: string) {
+  const t = flat(text || '');
+  if (!t || !vendor) return;
+  const found: { invoiceNo?: string; invoiceDate?: string } = {};
+  // Etiquetas en columna: se aprende la etiqueta del mismo puesto
+  const cols = columnPairs(t);
+  const colNo = invoiceNo && cols.find(c => c.value.replace(/[._\-\/]+$/, '') === invoiceNo);
+  const colDate = invoiceDate && cols.find(c => dates(c.value)[0]?.iso === invoiceDate && !DATE_BAD.test(c.label));
+  if (colNo) found.invoiceNo = `col:${colNo.label}`;
+  if (colDate) found.invoiceDate = `col:${colDate.label}`;
+  if (invoiceNo && !colNo) {
+    for (const m of t.matchAll(new RegExp(`(?<![\\p{L}\\d])${escapeRe(invoiceNo)}(?![\\p{L}\\d])`, 'giu'))) {
+      const label = labelAt(t, m.index!);
+      if (label && !NO_BAD.test(label)) { found.invoiceNo = label; if (NO_GOOD.test(label)) break; }
+    }
+  }
+  if (invoiceDate && !colDate) {
+    const hits = dates(t).filter(d => d.iso === invoiceDate).map(d => ({ label: labelAt(t, d.index) })).filter(h => h.label && !DATE_BAD.test(h.label));
+    found.invoiceDate = (hits.find(h => DATE_GOOD.test(h.label)) || hits.find(h => DATE_WEAK.test(h.label)) || hits[0])?.label;
+  }
+  if (!found.invoiceNo && !found.invoiceDate) return;
+  const all = await readSetting<LearnedFields>(fieldsKey(company), {});
+  const cur = all[vendor] || {};
+  for (const k of ['invoiceNo', 'invoiceDate'] as const) {
+    const l = found[k];
+    if (l) cur[k] = [l, ...(cur[k] || []).filter(x => x.toLowerCase() !== l.toLowerCase())].slice(0, 3);
+  }
+  all[vendor] = cur;
+  await writeSetting(fieldsKey(company), all);
 }
 
 // ---------- Factura electrónica (ZUGFeRD / XRechnung) ----------
@@ -892,6 +1110,8 @@ function fromEInvoiceLines(e: EInvoice): OcrSuggestion {
 function applyEInvoice(s: OcrSuggestion, e: EInvoice, rates: Record<string, number>, warnings: string[]) {
   const sign = e.creditNote && (e.total ?? 0) < 0 ? -1 : 1;
   if (e.number) s.invoiceNo = e.number;
+  // La factura electrónica manda: nº y fecha exactos
+  s.source = { invoiceNo: e.number ? 'rule' : s.source?.invoiceNo || 'guess', invoiceDate: e.issueDate ? 'rule' : s.source?.invoiceDate || 'guess' };
   if (e.issueDate) {
     // La fecha de registro solo se queda si el modelo la toma de otro sitio (ETS/ATS…)
     if (!s.postingDate || s.postingDate === s.invoiceDate) s.postingDate = e.issueDate;

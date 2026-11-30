@@ -1,6 +1,7 @@
 // Castellano: texto inglés del código → castellano
 const es: Record<string, string> = {
   "Error reading the PDF": "Error al leer el PDF",
+  "Not sure: which one is it?": "No estoy seguro: ¿cuál es?",
   "Already in the list and not processed again: {files}": "Ya están en la lista y no se procesan otra vez: {files}",
   "No file received{received}. If dragging from Outlook does not work, save the PDF to the desktop and drag it from there.": "No ha llegado ningún fichero{received}. Si arrastras desde Outlook y no funciona, guarda el PDF en el escritorio y arrástralo desde ahí.",
   " (the browser received: {types})": " (el navegador ha recibido: {types})",

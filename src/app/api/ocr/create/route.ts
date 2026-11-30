@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { getBcContext } from '@/lib/bcClient';
-import { createOcrInvoice, existingFor, learnVendor, type OcrCreateInput } from '@/lib/ocr';
+import { createOcrInvoice, existingFor, learnFields, learnVendor, pdfText, type OcrCreateInput } from '@/lib/ocr';
 import { logAction } from '@/lib/logger';
 
 export const dynamic = 'force-dynamic';
@@ -33,6 +33,10 @@ export async function POST(req: Request) {
 
     const result = await createOcrInvoice(ctx, { ...body, invoiceNo }, pdf);
     await learnVendor(ctx.companyName, body.ids || [], body.vendor).catch(() => {});
+    // Dónde estaban en el PDF el nº y la fecha enviados (confirmados por el usuario): la próxima vez se leen ahí
+    const sentText = form.get('text');
+    const text = typeof sentText === 'string' && sentText ? sentText : pdf && /\.pdf$/i.test(pdf.name) ? await pdfText(pdf.data).catch(() => '') : '';
+    await learnFields(ctx.companyName, body.vendor, text, invoiceNo, body.invoiceDate).catch(() => {});
     await logAction(credit ? 'OCR: purchase credit memo created in BC' : 'OCR: purchase invoice created in BC', `${result.no} · vendor ${body.vendor}, ${credit ? 'credit memo' : 'invoice'} ${invoiceNo} · ${result.net ?? ''} ${result.currency}${body.force ? ' (already existed)' : ''}`);
     return NextResponse.json(result);
   } catch (error: any) {
