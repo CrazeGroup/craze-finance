@@ -53,7 +53,7 @@ export async function intrastatReport(year: number, month: number | null, force 
   const to = month ? `${year}-${mm}-${lastDay}` : `${year}-12-31`;
   // Periodos cerrados hace más de 2 meses: casi no cambian, se renuevan una vez al día
   const old = new Date(`${to}T00:00:00Z`).getTime() < Date.now() - 60 * 24 * HOUR;
-  const sales = await cached(`intrastat:lm3:${from}:${to}`, old ? 24 * HOUR : HOUR, async () => {
+  const sales = await cached(`intrastat:lm4:${from}:${to}`, old ? 24 * HOUR : HOUR, async () => {
     const ctx = await getBcContext('CRAZE');
     const lm = await bcFetchAll(odataUrl(`${ctx.customApiBase}/documentsLMComponents`, {
       $filter: `postingDate ge ${from} and postingDate le ${to} and component eq false`,
@@ -62,6 +62,9 @@ export async function intrastatReport(year: number, month: number | null, force 
     const agg = new Map<string, [number, string, string, string, number, number]>();
     for (const l of lm) {
       if (s(l.vatBusPostingGroup) === 'NO UE' || s(l.billToVATRegistrationNo).startsWith('DE')) continue;
+      // Venta nacional entregada en Alemania (grupo NAC, país de envío DE o vacío = DE en BC; p. ej. Penny sin NIF): no es
+      // una expedición. El filtro del Power BI la dejaba pasar porque el cliente no tiene NIF.
+      if (/^NAC/i.test(s(l.vatBusPostingGroup)) && ['', 'DE'].includes(s(l.shipToCountryRegionCode))) continue;
       const m = Number(s(l.postingDate).substring(5, 7));
       const key = `${m}|${s(l.shipToCountryRegionCode)}|${s(l.billToVATRegistrationNo)}|${s(l.no)}`;
       let r = agg.get(key);
