@@ -629,6 +629,52 @@ function uberRules(s: OcrSuggestion, text: string, vendorName: string) {
   for (const l of s.lines) if (l.lineType !== 'Comment') l.taxCode = 'OHNE MWST';
 }
 
+// Recibos de préstamo de Sparkasse ("Rechnung Darl.-Leistung 6138949455 Für 01.11.2026 - 30.11.2026 … Tilgung 2.066,30
+// Zinsen 460,37 … UST: 87,47"): el PDF se parece al de cualquier otro préstamo, así que no se copia el modelo:
+// - Vendor Invoice No. = "<nº préstamo>_<MM>/<AA>" del final del periodo (6138949455_11/26)
+// - Tilgung → cuenta del préstamo (la de sus recibos anteriores: 3150 06 para 6138949455), OHNE MWST; sin Tilgung, sin línea
+// - Zinsen → artículo de intereses del historial (AA-00104 FINANCIAL - Bank Loan Interest) con su grupo de IVA
+const LOAN_PRINCIPAL = /^(spk\s+)?darlehen\b/i;
+async function sparkasseLoanRules(ctx: BcContext, s: OcrSuggestion, text: string, vendorName: string, history: HistoryInvoice[], warnings: string[]) {
+  if (!/sparkasse/i.test(vendorName)) return;
+  const t = text.replace(/\s+/g, ' ');
+  const loan = t.match(/Darl\.?\s*-?\s*Leistung\s+(\d{8,12})/i)?.[1];
+  if (!loan) return;
+  const amountAfter = (label: string) => {
+    const m = t.match(new RegExp(`\\b${label}\\b:?\\s*(-?[\\d.]+,\\d{2})`, 'i'));
+    return m ? r2(parseFloat(m[1].replace(/\./g, '').replace(',', '.'))) : 0;
+  };
+  const principal = amountAfter('Tilgung'), interest = amountAfter('Zinsen'), vat = amountAfter('UST');
+  const end = t.match(/F\s*ü\s*r\s+\d{1,2}\.\d{1,2}\.\d{4}\s*-\s*(\d{1,2})\.(\d{1,2})\.(\d{4})/i);
+  const [mm, yy] = end ? [end[2].padStart(2, '0'), end[3].slice(2)] : [s.invoiceDate.slice(5, 7), s.invoiceDate.slice(2, 4)];
+  if (mm && yy) s.invoiceNo = `${loan}_${mm}/${yy}`;
+
+  const all = history.flatMap(h => h.lines);
+  const interestLine = all.find(l => l.lineType === 'Item' && /loan interest|zins/i.test(l.description))
+    || s.lines.find(l => l.lineType === 'Item' && /interest|zins/i.test(l.description));
+  // Cuenta del préstamo: líneas de cuenta con su nº en la descripción, en el historial o en todas las facturas registradas
+  let account = all.find(l => l.lineType === 'Account' && l.description.includes(loan));
+  if (!account && principal) {
+    const found = await bcFetchAll(odataUrl(`${ctx.customApiBase}/purchInvLines`, {
+      $filter: `contains(description,'${loan}')`, $select: 'documentNo,lineNo,type,no,description,description2,quantity,directUnitCost,vatProdPostingGroup',
+    }), ctx.token).catch(() => [] as any[]);
+    account = found.map(toLine).filter((l: OcrLine) => l.lineType === 'Account').pop();
+  }
+  const lines: OcrLine[] = [];
+  if (principal) {
+    const tpl = account || all.find(l => l.lineType === 'Account' && LOAN_PRINCIPAL.test(l.description));
+    lines.push({ lineType: 'Account', number: account?.number || '', description: `Spk Darlehen Nr. ${loan}`, description2: '', quantity: 1, unitCost: principal, taxCode: tpl?.taxCode || 'OHNE MWST' });
+    if (!account) warnings.push(`Loan ${loan}: no earlier repayment (Tilgung) booked for this loan, choose its G/L account (3150 xx).`);
+  }
+  if (interest) {
+    lines.push({ lineType: 'Item', number: interestLine?.number || 'AA-00104', description: interestLine?.description || 'FINANCIAL - Bank Loan Interest', description2: '', quantity: 1, unitCost: interest, taxCode: interestLine?.taxCode || '19% SERVICES' });
+  }
+  if (!lines.length) return;
+  s.lines = lines;
+  s.net = r2(principal + interest); s.vat = vat; s.total = r2(principal + interest + vat);
+  s.comment = `Sparkasse loan ${loan}: ${principal ? `repayment ${principal.toFixed(2)} + ` : 'no repayment, '}interest ${interest.toFixed(2)} (rule for "Darl.-Leistung" statements).`;
+}
+
 // % de IVA de cada VAT Prod. Posting Group con el VAT Bus. Posting Group de la factura (VAT Posting Setup): el IVA que
 // cobra el proveedor; inversión del sujeto pasivo = 0. Sin la combinación (o Full VAT…), no se sabe
 async function vatRates(ctx: BcContext, vendorNo: string, busGroup?: string) {
@@ -805,6 +851,7 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
     if (!suggestion) suggestion = fromEInvoiceLines(einv.invoice);
     applyEInvoice(suggestion, einv.invoice, rates, warnings);
   } else if (suggestion && text && !amazonReturnDoc) applyVatRates(suggestion, text, rates);
+  if (suggestion && vendor && text) await sparkasseLoanRules(ctx, suggestion, text, vendor.name, history, warnings);
   if (suggestion?.documentType === 'credit_note') warnings.push('This is a credit note: it will be created as a Purchase Credit Memo (change the document type if it is an invoice).');
   // La divisa del PDF manda aunque el proveedor no tenga facturas en ella (Uber en Macao: MOP; el modelo puede estar en
   // CHF); la local va vacía al crearla. Se avisa si no existe en BC
