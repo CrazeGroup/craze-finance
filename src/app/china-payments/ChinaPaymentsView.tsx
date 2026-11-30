@@ -255,13 +255,13 @@ export default function ChinaPaymentsView() {
                             <td className="p-3">
                               <span className="inline-flex flex-wrap items-center gap-2">
                                 {renderDateEditor(p.list, p.date, pk)}
-                                {journalBadge(p.list) || (
+                                {journalBadge(p.list) || (p.date !== TBC && (
                                   <button disabled={saving !== null} onClick={ev => { ev.stopPropagation(); sendToJournal(p.list, p.date, `j${pk}`); }}
                                     title={t('Create the payment in the Payment Journal (batch CHINA) with these invoices marked in Apply Entries')}
                                     className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-xs font-semibold ${saving === `j${pk}` ? 'opacity-50' : 'hover:bg-emerald-50 border-emerald-300 text-emerald-800'}`}>
                                     <Send size={12} /> {saving === `j${pk}` ? t('Sending…') : t('Payment Journal')}
                                   </button>
-                                )}
+                                ))}
                               </span>
                             </td>
                           </tr>
