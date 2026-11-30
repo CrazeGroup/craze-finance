@@ -233,16 +233,22 @@ export async function buildEdekaInvoice(company: string, no: string, opts: { tes
   ];
   for (const d of discounts) out.push('  <InvoiceDiscount>', el('DiscountAmount', d.amount.toFixed(2), 4), el('DiscountCode', d.code, 4),
     el('DiscountPercentage', d.pct, 4), el('VATPercentage', vatPct, 4), el('IsDutyFree', 'N', 4), '  </InvoiceDiscount>');
+  // Displays como indica Transus (27/11/2026) y como sale el EDIFACT real de CRZ-SI26-04038 (FSDU Bluey):
+  // display = IsInvoiceUnit Y, IsPacking Y, IsDisplay Y, IsConsumerUnit N, PackagingType SG (IMD+C++IN / SG), con cantidad y precio;
+  // contenido = sublínea (LIN …+1:1) con ParentGTIN, IsInvoiceUnit N, IsPacking N, IsDisplay Y, IsConsumerUnit Y y
+  // ConsumerUnitQuantity = unidades totales (displays × cantidad por display → QTY+45E), sin cantidad facturada ni precio.
   for (const a of articles) {
-    const inv = a.kind !== 'component';
+    const isComp = a.kind === 'component', isDisp = a.kind === 'display';
     out.push('  <Article>', el('LineNumber', a.line, 4), el('GTIN', a.gtin, 4), el('ArticleCodeSupplier', a.code, 4), el('ArticleDescription', a.description, 4),
-      el('IsInvoiceUnit', inv ? 'Y' : 'N', 4), el('IsConsumerUnit', a.kind === 'component' ? 'Y' : a.kind === 'display' ? 'N' : undefined, 4),
-      el('DeliveredQuantity', a.qty, 4), el('InvoicedQuantity', a.qty, 4), el('NetLineAmount', a.amount.toFixed(2), 4),
-      el('ConsumerUnitQuantity', a.consumerUnits, 4),
-      el('ArticleNetPrice', a.grossPrice.toFixed(2), 4), el('ArticleNetPriceUnitCode', 'PCS', 4),
-      inv ? el('ArticleGrossPrice', a.grossPrice.toFixed(2), 4) : null, inv ? el('ArticleGrossPriceUnitCode', 'PCS', 4) : null,
-      el('DespatchAdviceNumber', despatchNo, 4), el('OrderNumberBuyer', h.externalDocumentNumber, 4),
-      el('VATPercentage', vatPct, 4), el('IsDutyFree', 'N', 4), el('ParentGTIN', a.parentGtin, 4), el('IsDisplay', a.kind === 'display' ? 'Y' : undefined, 4),
+      el('IsInvoiceUnit', isComp ? 'N' : 'Y', 4), el('IsConsumerUnit', isComp ? 'Y' : isDisp ? 'N' : undefined, 4),
+      isComp ? null : el('DeliveredQuantity', a.qty, 4),
+      el('IsPacking', isDisp ? 'Y' : isComp ? 'N' : undefined, 4),
+      isComp ? null : el('InvoicedQuantity', a.qty, 4), isComp ? null : el('NetLineAmount', a.amount.toFixed(2), 4),
+      isComp ? el('ConsumerUnitQuantity', a.qty, 4) : null,
+      isComp ? null : el('ArticleNetPrice', a.grossPrice.toFixed(2), 4), isComp ? null : el('ArticleNetPriceUnitCode', 'PCS', 4),
+      isComp ? null : el('ArticleGrossPrice', a.grossPrice.toFixed(2), 4), isComp ? null : el('ArticleGrossPriceUnitCode', 'PCS', 4),
+      el('DespatchAdviceNumber', despatchNo, 4), el('PackagingType', isDisp ? 'SG' : undefined, 4), el('OrderNumberBuyer', h.externalDocumentNumber, 4),
+      el('VATPercentage', vatPct, 4), el('IsDutyFree', 'N', 4), el('ParentGTIN', a.parentGtin, 4), el('IsDisplay', isDisp || isComp ? 'Y' : undefined, 4),
       '  </Article>');
   }
   out.push('  <InvoiceTotals>', el('DiscountAmount', discTotal.toFixed(2), 4), el('NetLineAmount', linesTotal.toFixed(2), 4), el('InvoiceAmount', total.toFixed(2), 4),
