@@ -245,7 +245,7 @@ export default function IntrastatPage() {
                 </table>
               </div>
               <p className="text-xs text-gray-500">
-                {t('Source: BC Documents LM Components of CRAZE GmbH (posted sales invoices and credit memos), without component lines, VAT Bus. Posting Group other than NO UE and a customer VAT No. not starting with DE, as in the Power BI, and only deliveries leaving Germany (ship-to country other than DE). Credit memos are deducted from the invoices. Eigenmasse = quantity × Gross Weight of the item card; Warennummer = first 8 digits of the Tariff No.; Rechnungsbetrag = line amount in EUR; both rounded to whole numbers per row. Tariff No., origin and description come from the item card as it is today.')}
+                {t('Source: BC Documents LM Components of CRAZE GmbH (posted sales invoices and credit memos), without component lines, VAT Bus. Posting Group other than NO UE and a customer VAT No. not starting with DE, as in the Power BI, and only deliveries leaving Germany (ship-to country other than DE). Credit memos are deducted from the invoices. Eigenmasse = quantity × Gross Weight of the item card; Warennummer = first 8 digits of the Tariff No. (for BOM items, that of the component with the highest share of the unit cost); Rechnungsbetrag = line amount in EUR; both rounded to whole numbers per row. Tariff No., origin and description come from the item card as it is today.')}
               </p>
               {view.out.n > 0 && (
                 <p className="text-xs text-gray-500">

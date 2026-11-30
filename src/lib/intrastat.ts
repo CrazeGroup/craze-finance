@@ -9,7 +9,8 @@ import { royaltyCodesByItem } from '@/lib/royalties';
 // además, solo entregas fuera de Alemania (país de envío distinto de DE y no vacío).
 // Facturas y abonos (los abonos restan; decidido con finanzas el 30/11/2026, aunque el Power BI solo sumaba facturas).
 // Artículo (Item_Card_Excel del Power BI, aquí custom items de CRAZE): descripción (las líneas sin ficha no salen, filtro
-// "Description no está en blanco"), Warennummer = 8 primeros dígitos del Tariff No., Ursprungsland, Product Line,
+// "Description no está en blanco"), Warennummer = 8 primeros dígitos del Tariff No. (en los BOM, el del componente que más
+// aporta al coste), Ursprungsland, Product Line,
 // Royalty Code (de la ficha, como Royalties). Eigenmasse = cantidad × Gross Weight; Rechnungsbetrag = lineAmountEUR
 // (la declaración los lleva en enteros, redondeados por fila).
 // Se agrega por mes × país de envío × USt-IdNr. × artículo; la página agrupa por las columnas visibles.
@@ -36,13 +37,35 @@ export type IntrastatItem = [string, string, string, number, string, string];
 export type IntrastatRow = [number, string, string, string, number, number, number];
 
 async function intrastatItems(force: boolean): Promise<Record<string, [string, string, string, number, string]>> {
-  return cached('intrastat:items2', 24 * HOUR, async () => {
+  return cached('intrastat:items3', 24 * HOUR, async () => {
     const ctx = await getBcContext('CRAZE');
-    const rows = await bcFetchAll(odataUrl(`${ctx.customApiBase}/items`, {
-      $select: 'no,description,tariffNo,countryRegionOfOriginCode,grossWeight,line',
-    }), ctx.token, 55_000);
+    const [rows, std, bom] = await Promise.all([
+      bcFetchAll(odataUrl(`${ctx.customApiBase}/items`, {
+        $select: 'no,description,tariffNo,countryRegionOfOriginCode,grossWeight,line',
+      }), ctx.token, 55_000),
+      bcFetchAll(odataUrl(`${ctx.apiBase}/items`, { $select: 'number,unitCost' }), ctx.token, 55_000),
+      bcFetchAll(odataUrl(`${ctx.customApiBase}/bomComponents`, {
+        $filter: "type eq 'Item'", $select: 'parentItemNo,no,quantityPer',
+      }), ctx.token, 55_000).catch(() => [] as any[]),
+    ]);
+    const cost = new Map(std.map((i: any) => [s(i.number), n(i.unitCost)]));
+    const tariff = new Map(rows.map((i: any) => [s(i.no), s(i.tariffNo).replace(/\s/g, '').substring(0, 8)]));
+    const comps = new Map<string, { no: string; per: number }[]>();
+    for (const c of bom) {
+      const p = s(c.parentItemNo);
+      if (!comps.has(p)) comps.set(p, []);
+      comps.get(p)!.push({ no: s(c.no), per: n(c.quantityPer) });
+    }
+    // Tariff No. que no es un código (p. ej. "BOM" en displays y packs): el del componente que más aporta al coste
+    // unitario del BOM (cantidad por × unit cost); si ese componente también es un BOM, se baja un nivel más
+    const resolve = (no: string, depth = 0): string => {
+      const t = tariff.get(no) || '';
+      if (!t || /^\d+$/.test(t) || depth > 3) return t;
+      const best = (comps.get(no) || []).map(c => ({ ...c, v: c.per * (cost.get(c.no) || 0) })).sort((a, b) => b.v - a.v)[0];
+      return best ? resolve(best.no, depth + 1) : t;
+    };
     return Object.fromEntries(rows.map((i: any): [string, [string, string, string, number, string]] => [s(i.no), [
-      s(i.description), s(i.tariffNo).replace(/\s/g, '').substring(0, 8), s(i.countryRegionOfOriginCode), n(i.grossWeight), s(i.line),
+      s(i.description), resolve(s(i.no)), s(i.countryRegionOfOriginCode), n(i.grossWeight), s(i.line),
     ]]));
   }, force, { refreshAfterMs: 24 * HOUR });
 }
