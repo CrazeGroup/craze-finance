@@ -6,9 +6,11 @@ import { royaltyCodesByItem } from '@/lib/royalties';
 // Intrastat (/intrastat, CRAZE GmbH): recreación del Power BI "Intrastat Report" (declaración de Versendung).
 // Ventas = custom documentsLMComponents de CRAZE (LM_GmbH del Power BI) con los filtros del informe: sin componentes
 // (component = false), VAT Bus. Posting Group <> 'NO UE' y USt-IdNr. (billToVATRegistrationNo) que no empiece por DE.
+// Solo facturas: el Rechnungsbetrag del Power BI no resta los abonos (comprobado con las declaraciones de 05–07/2026).
 // Artículo (Item_Card_Excel del Power BI, aquí custom items de CRAZE): descripción (las líneas sin ficha no salen, filtro
 // "Description no está en blanco"), Warennummer = 8 primeros dígitos del Tariff No., Ursprungsland, Product Line,
-// Royalty Code (de la ficha, como Royalties). Eigenmasse = cantidad × Net Weight; Rechnungsbetrag = lineAmountEUR.
+// Royalty Code (de la ficha, como Royalties). Eigenmasse = cantidad × Gross Weight; Rechnungsbetrag = lineAmountEUR
+// (la declaración los lleva en enteros, redondeados por fila).
 // Se agrega por mes × país de envío × USt-IdNr. × artículo; la página agrupa por las columnas visibles.
 
 const s = (v: any) => (v == null ? '' : String(v).trim());
@@ -17,28 +19,29 @@ const n = (v: any) => (typeof v === 'number' ? v : parseFloat(v) || 0);
 export const FIRST_YEAR = 2023;
 
 // Columnas fijas de la tabla "Intrastat" del Power BI (Versendung de CRAZE GmbH, Bayern)
+// Valores de las declaraciones que presenta finanzas (05–07/2026)
 export const INTRASTAT_CONSTANTS = {
-  direction: '2',          // Verkehrsrichtung: 2 = Versendung
+  direction: 'V',          // Verkehrsrichtung: V = Versendung
   transaction: '11',       // Art des Geschäfts: 11 = Kauf / Verkauf
   transport: '3',          // Verkehrszweig: 3 = Straßenverkehr
-  dispatchState: 'DE',     // Versendungsmitgliedstaat
-  originRegion: '09',      // Ursprungsbundesland: 09 = Bayern
+  dispatchState: '',       // Versendungsmitgliedstaat (vacío en la Versendung)
+  originRegion: '03',      // Ursprungsbundesland
   unit: '',                // Bes. Maßeinheit
 };
 
-// [descripción, Warennummer (8), Ursprungsland, Net Weight, Product Line, Royalty Code]
+// [descripción, Warennummer (8), Ursprungsland, Gross Weight, Product Line, Royalty Code]
 export type IntrastatItem = [string, string, string, number, string, string];
 // [mes 1-12, país de envío, USt-IdNr., artículo, cantidad, Eigenmasse kg, Rechnungsbetrag €]
 export type IntrastatRow = [number, string, string, string, number, number, number];
 
 async function intrastatItems(force: boolean): Promise<Record<string, [string, string, string, number, string]>> {
-  return cached('intrastat:items', 24 * HOUR, async () => {
+  return cached('intrastat:items2', 24 * HOUR, async () => {
     const ctx = await getBcContext('CRAZE');
     const rows = await bcFetchAll(odataUrl(`${ctx.customApiBase}/items`, {
-      $select: 'no,description,tariffNo,countryRegionOfOriginCode,netWeight,line',
+      $select: 'no,description,tariffNo,countryRegionOfOriginCode,grossWeight,line',
     }), ctx.token, 55_000);
     return Object.fromEntries(rows.map((i: any): [string, [string, string, string, number, string]] => [s(i.no), [
-      s(i.description), s(i.tariffNo).replace(/\s/g, '').substring(0, 8), s(i.countryRegionOfOriginCode), n(i.netWeight), s(i.line),
+      s(i.description), s(i.tariffNo).replace(/\s/g, '').substring(0, 8), s(i.countryRegionOfOriginCode), n(i.grossWeight), s(i.line),
     ]]));
   }, force, { refreshAfterMs: 24 * HOUR });
 }
@@ -50,15 +53,15 @@ export async function intrastatReport(year: number, month: number | null, force 
   const to = month ? `${year}-${mm}-${lastDay}` : `${year}-12-31`;
   // Periodos cerrados hace más de 2 meses: casi no cambian, se renuevan una vez al día
   const old = new Date(`${to}T00:00:00Z`).getTime() < Date.now() - 60 * 24 * HOUR;
-  const sales = await cached(`intrastat:lm:${from}:${to}`, old ? 24 * HOUR : HOUR, async () => {
+  const sales = await cached(`intrastat:lm2:${from}:${to}`, old ? 24 * HOUR : HOUR, async () => {
     const ctx = await getBcContext('CRAZE');
     const lm = await bcFetchAll(odataUrl(`${ctx.customApiBase}/documentsLMComponents`, {
       $filter: `postingDate ge ${from} and postingDate le ${to} and component eq false`,
-      $select: 'postingDate,no,quantity,lineAmountEUR,shipToCountryRegionCode,billToVATRegistrationNo,vatBusPostingGroup',
+      $select: 'documentType,postingDate,no,quantity,lineAmountEUR,shipToCountryRegionCode,billToVATRegistrationNo,vatBusPostingGroup',
     }), ctx.token, 55_000);
     const agg = new Map<string, [number, string, string, string, number, number]>();
     for (const l of lm) {
-      if (s(l.vatBusPostingGroup) === 'NO UE' || s(l.billToVATRegistrationNo).startsWith('DE')) continue;
+      if (/credit/i.test(s(l.documentType)) || s(l.vatBusPostingGroup) === 'NO UE' || s(l.billToVATRegistrationNo).startsWith('DE')) continue;
       const m = Number(s(l.postingDate).substring(5, 7));
       const key = `${m}|${s(l.shipToCountryRegionCode)}|${s(l.billToVATRegistrationNo)}|${s(l.no)}`;
       let r = agg.get(key);

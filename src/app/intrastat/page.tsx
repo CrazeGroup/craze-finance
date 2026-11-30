@@ -25,6 +25,10 @@ type Data = {
 type Line = { month: number; ship: string; vat: string; tariff: string; origin: string; desc: string; kg: number; qty: number; amount: number; items: Set<string> };
 
 const ALL = '';
+// Columnas de la declaración, exactamente como los ficheros que se presentan (la 7.ª va vacía)
+const HEADERS = ['Verkehrsrichtung', 'Bezugsmonat', 'Art des Geschäfts', 'Verkehrszweig', 'Versendungsmitgliedstaat', 'Bestimmungsbundesland', '',
+  'Ursprungsbundesland', 'Ursprungsland', 'Warennummer', 'Warenbezeichnung', 'Eigenmasse', 'Bes. Maßeinheit', 'Rechnungsbetrag', 'Statistischer Wert',
+  'USt-IdNr. des Handelspartners'];
 
 export default function IntrastatPage() {
   const { selectedCompany } = useCompany();
@@ -81,7 +85,9 @@ export default function IntrastatPage() {
       if (!l) { l = { month: m, ship: sh, vat, tariff: it[1], origin: it[2], desc: it[0], kg: 0, qty: 0, amount: 0, items: new Set() }; lines.set(key, l); }
       l.kg += kg; l.qty += qty; l.amount += amount; l.items.add(no);
     }
-    const rows = [...lines.values()].filter(l => Math.abs(l.amount) > 0.004 || Math.abs(l.kg) > 0.0004)
+    // La declaración va en kg y € enteros, redondeados por fila
+    for (const l of lines.values()) { l.kg = Math.round(l.kg); l.amount = Math.round(l.amount); }
+    const rows = [...lines.values()].filter(l => l.amount !== 0)
       .sort((a, b) => a.month - b.month || a.ship.localeCompare(b.ship) || a.vat.localeCompare(b.vat) || a.tariff.localeCompare(b.tariff) || a.desc.localeCompare(b.desc));
     const total = rows.reduce((s, l) => ({ kg: s.kg + l.kg, amount: s.amount + l.amount }), { kg: 0, amount: 0 });
     return { rows, total };
@@ -91,18 +97,24 @@ export default function IntrastatPage() {
   const c = data?.constants;
   const mm = (m: number) => String(m).padStart(2, '0');
 
+  const cells = (l: Line): (string | number)[] => [c!.direction, mm(l.month), c!.transaction, c!.transport, c!.dispatchState, l.ship, '',
+    c!.originRegion, l.origin, l.tariff, l.desc, l.kg, c!.unit, l.amount, '', l.vat];
+  const fileName = (ext: string) => `Intrastat_CRAZE_${data?.year}${data?.month ? `-${mm(data.month)}` : ''}.${ext}`;
   const exportExcel = () => {
-    if (!view || !c || !data) return;
-    const rows = view.rows.map(l => ({
-      'Verkehrsrichtung': c.direction, 'Bezugsmonat': mm(l.month), 'Art des Geschäfts': c.transaction, 'Verkehrszweig': c.transport,
-      'Versendungsmitgliedstaat': c.dispatchState, 'Bestimmungsmitgliedstaat': l.ship, 'Ursprungsbundesland': c.originRegion,
-      'Ursprungsland': l.origin, 'Warennummer': l.tariff, 'Warenbezeichnung': l.desc, 'Eigenmasse': Math.round(l.kg * 1000) / 1000,
-      'Bes. Maßeinheit': c.unit, 'Rechnungsbetrag': Math.round(l.amount * 100) / 100, 'Statistischer Wert': '', 'USt-IdNr. des Handelspartners': l.vat,
-    }));
-    const ws = XLSX.utils.json_to_sheet(rows);
+    if (!view || !c) return;
+    const ws = XLSX.utils.aoa_to_sheet([HEADERS, ...view.rows.map(cells)]);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Intrastat');
-    XLSX.writeFile(wb, `Intrastat_CRAZE_${data.year}${data.month ? `-${mm(data.month)}` : ''}.xlsx`);
+    XLSX.writeFile(wb, fileName('xlsx'));
+  };
+  // CSV como los ficheros de la declaración: UTF-8 con BOM, separador ;, CRLF
+  const exportCsv = () => {
+    if (!view || !c) return;
+    const q = (v: string | number) => { const x = String(v); return /[;"\r\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x; };
+    const text = [HEADERS, ...view.rows.map(cells)].map(r => r.map(q).join(';')).join('\r\n') + '\r\n';
+    const url = URL.createObjectURL(new Blob(['\ufeff' + text], { type: 'text/csv;charset=utf-8' }));
+    const a = document.createElement('a'); a.href = url; a.download = fileName('csv'); a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const years = Array.from({ length: now.getFullYear() - FIRST_YEAR + 1 }, (_, i) => now.getFullYear() - i);
@@ -164,6 +176,10 @@ export default function IntrastatPage() {
             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-gray-300 bg-white text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-40">
             <Download size={14} /> Excel
           </button>
+          <button onClick={exportCsv} disabled={!view?.rows.length}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-gray-300 bg-white text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-40">
+            <Download size={14} /> CSV
+          </button>
           <button onClick={() => setReload(r => ({ n: r.n + 1, force: true }))} disabled={state.loading} title={t('Recalculate from BC')}
             className="p-2 rounded-lg border border-gray-300 bg-white text-gray-600 hover:text-gray-900 disabled:opacity-40">
             <RefreshCw size={16} className={state.loading ? 'animate-spin' : ''} />
@@ -179,21 +195,19 @@ export default function IntrastatPage() {
             <>
               <div className={`flex flex-wrap gap-x-6 gap-y-1 text-sm ${state.loading ? 'opacity-50' : ''}`}>
                 <span><span className="text-gray-500">{t('Lines')}:</span> <b>{fmt.num(view.rows.length)}</b></span>
-                <span><span className="text-gray-500">Eigenmasse:</span> <b>{fmt.num(view.total.kg, 2)} kg</b></span>
-                <span><span className="text-gray-500">Rechnungsbetrag:</span> <b>{fmt.eur(view.total.amount, 2)}</b></span>
+                <span><span className="text-gray-500">Eigenmasse:</span> <b>{fmt.num(view.total.kg)} kg</b></span>
+                <span><span className="text-gray-500">Rechnungsbetrag:</span> <b>{fmt.eur(view.total.amount)}</b></span>
               </div>
               <div className={`bg-white rounded-xl border border-gray-200 table-scroll ${state.loading ? 'opacity-50' : ''}`}>
                 <table className="w-full text-sm border-collapse">
                   <thead>
                     <tr>
-                      {['Verkehrsrichtung', 'Bezugsmonat', 'Art des Geschäfts', 'Verkehrszweig', 'Versendungsmitgliedstaat', 'Bestimmungsmitgliedstaat',
-                        'Ursprungsbundesland', 'Ursprungsland', 'Warennummer', 'Warenbezeichnung', 'Eigenmasse', 'Bes. Maßeinheit', 'Rechnungsbetrag',
-                        'Statistischer Wert', 'USt-IdNr. des Handelspartners'].map(h => <th key={h} className={th}>{h}</th>)}
+                      {HEADERS.map((h, i) => <th key={i} className={th}>{h}</th>)}
                     </tr>
                   </thead>
                   <tbody>
                     {view.rows.length === 0 && (
-                      <tr><td colSpan={15} className="py-6 text-center text-sm text-gray-500">{t('No intra-EU sales in this period.')}</td></tr>
+                      <tr><td colSpan={16} className="py-6 text-center text-sm text-gray-500">{t('No intra-EU sales in this period.')}</td></tr>
                     )}
                     {view.rows.map((l, i) => (
                       <tr key={i} className="border-t border-gray-100 odd:bg-white even:bg-gray-50/60 hover:bg-blue-50/40">
@@ -203,23 +217,24 @@ export default function IntrastatPage() {
                         <td className={`${td} text-center`}>{c.transport}</td>
                         <td className={`${td} text-center`}>{c.dispatchState}</td>
                         <td className={`${td} text-center font-semibold`}>{l.ship}</td>
+                        <td className={td} />
                         <td className={`${td} text-center`}>{c.originRegion}</td>
                         <td className={`${td} text-center`}>{l.origin}</td>
                         <td className={`${td} font-mono`}>{l.tariff}</td>
                         <td className={`${td} whitespace-normal min-w-[220px]`} title={`${t('Items')}: ${[...l.items].join(', ')} · ${t('Quantity')}: ${fmt.num(l.qty)}`}>{l.desc}</td>
-                        <td className={tdn}>{fmt.num(l.kg, 2)}</td>
+                        <td className={tdn}>{fmt.num(l.kg)}</td>
                         <td className={`${td} text-center`}>{c.unit}</td>
-                        <td className={`${tdn} ${l.amount < 0 ? 'text-[#C0392B]' : ''}`}>{fmt.num(l.amount, 2)}</td>
+                        <td className={`${tdn} ${l.amount < 0 ? 'text-[#C0392B]' : ''}`}>{fmt.num(l.amount)}</td>
                         <td className={tdn} />
                         <td className={`${td} font-mono`}>{l.vat}</td>
                       </tr>
                     ))}
                     {view.rows.length > 0 && (
                       <tr className="border-t-2 border-gray-900 font-semibold bg-white">
-                        <td className={td} colSpan={10}>Total</td>
-                        <td className={tdn}>{fmt.num(view.total.kg, 2)}</td>
+                        <td className={td} colSpan={11}>Total</td>
+                        <td className={tdn}>{fmt.num(view.total.kg)}</td>
                         <td className={td} />
-                        <td className={tdn}>{fmt.num(view.total.amount, 2)}</td>
+                        <td className={tdn}>{fmt.num(view.total.amount)}</td>
                         <td className={td} colSpan={2} />
                       </tr>
                     )}
@@ -227,7 +242,7 @@ export default function IntrastatPage() {
                 </table>
               </div>
               <p className="text-xs text-gray-500">
-                {t('Source: BC Documents LM Components of CRAZE GmbH (posted sales invoices and credit memos), without component lines, VAT Bus. Posting Group other than NO UE and a customer VAT No. not starting with DE, as in the Power BI. Eigenmasse = quantity × Net Weight of the item card; Warennummer = first 8 digits of the Tariff No.; Rechnungsbetrag = line amount in EUR (credit memos negative).')}
+                {t('Source: BC Documents LM Components of CRAZE GmbH (posted sales invoices and credit memos), without component lines, VAT Bus. Posting Group other than NO UE and a customer VAT No. not starting with DE, as in the Power BI. Only invoices (credit memos are not deducted, as in the Power BI). Eigenmasse = quantity × Gross Weight of the item card; Warennummer = first 8 digits of the Tariff No.; Rechnungsbetrag = line amount in EUR; both rounded to whole numbers per row. Tariff No., origin and description come from the item card as it is today.')}
               </p>
               {data.missing.lines > 0 && (
                 <p className="text-xs text-[#B7791F]">
