@@ -973,7 +973,7 @@ function noOptions(t: string, history: HistoryInvoice[], ids: string[]) {
     const v = m[0].replace(/[._\-\/]+$/, '');
     if (v.length < 4 || !/\d/.test(v) || idSet.has(squash(v))) continue;
     // Importes ("1.234,50" → "1.234") y miles sueltos no son nº
-    if (/^\d{1,3}(?:[.,]\d{3})+$/.test(v) || /^[.,]\d{2}(?!\d)/.test(t.slice(m.index! + m[0].length))) continue;
+    if (/^\d+[.,]\d{1,2}$/.test(v) || new RegExp(`^(?:${DATE_RE.source})`).test(v) || /^\d{1,3}(?:[.,]\d{3})+$/.test(v) || /^[.,]\d{2}(?!\d)/.test(t.slice(m.index! + m[0].length))) continue;
     if (new RegExp(`^(?:${DATE_RE.source})$`).test(v) || /^\d{1,3}(?:[.,]\d{3})*[.,]\d{2}$/.test(v) || /^\d{4,5}$/.test(v) && !shapes.some(x => sameShape(x, v, true))) continue;
     const label = labelAt(t, m.index!);
     let score = 0;
