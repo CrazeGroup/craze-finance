@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, RefreshCw, X, Calendar, Download, Plus } from 'lucide-react';
+import { ChevronDown, ChevronRight, RefreshCw, X, Calendar, Download, Plus, Send } from 'lucide-react';
 import { companyLabel } from '@/contexts/CompanyContext';
 import { exportChinaPayments } from './exportExcel';
 import { useT } from '@/contexts/LanguageContext';
@@ -12,6 +12,7 @@ import DocPdfLink, { purchasePdfKind } from '@/components/DocPdfLink';
 type Entry = {
   entryNo: number; vendorNo: string; vendorName: string; documentType: string; documentNo: string; externalDocumentNo: string;
   postingDate: string; dueDate: string; currencyCode: string; remainingAmount: number; remainingAmtLCY: number; scheduledDate: string | null;
+  appliesToId: string;
 };
 const TBC = '';
 
@@ -89,6 +90,34 @@ export default function ChinaPaymentsView() {
       alert(t('Could not change the date: {error}', { error: e.message || e }));
       return false;
     } finally { setSaving(null); }
+  };
+
+  // Pago al Payment Journal (lote CHINA): una línea al proveedor por el total, con las facturas marcadas para liquidar.
+  // Fecha de registro: la del pago, o hoy si no tiene o ya pasó
+  const sendToJournal = async (list: Entry[], date: string, key: string) => {
+    const postingDate = date && date >= today ? date : today;
+    const total = list.reduce((s, e) => s + e.remainingAmtLCY, 0);
+    if (!confirm(t('Send to the Payment Journal (batch CHINA) a payment of {amount} to {vendor} with posting date {date}, applying {n} invoices?', { amount: eur(-total), vendor: list[0].vendorName, date: fmtDate(postingDate), n: list.length }))) return;
+    setSaving(key);
+    try {
+      const res = await fetch('/api/china-payments', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ entryNos: list.map(e => e.entryNo), postingDate }) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      const ids = new Set(list.map(e => e.entryNo));
+      setEntries(prev => prev.map(e => ids.has(e.entryNo) ? { ...e, appliesToId: data.documentNo || 'CHINA' } : e));
+      alert(t('Payment {doc} created in the Payment Journal, batch CHINA: {amount}, {n} invoices applied. Review it and post it in BC.', { doc: data.documentNo, amount: eur(data.amount), n: data.invoices }));
+    } catch (e: any) {
+      alert(t('Could not send the payment: {error}', { error: e.message || e }));
+    } finally { setSaving(null); }
+  };
+  // Estado en el diario: todas las facturas del pago ya marcadas (Applies-to ID), algunas, o ninguna
+  const journalBadge = (list: Entry[]) => {
+    const ids = [...new Set(list.map(e => e.appliesToId).filter(Boolean))];
+    if (!ids.length) return null;
+    const all = list.every(e => e.appliesToId);
+    return <span title={t('Applies-to ID in Vendor Ledger Entries')} className={`text-xs font-semibold px-2 py-0.5 rounded ${all ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+      {all ? t('In Payment Journal · {doc}', { doc: ids.join(', ') }) : t('{n} of {total} in Payment Journal', { n: list.filter(e => e.appliesToId).length, total: list.length })}
+    </span>;
   };
 
   // "Add payment": proveedor + fecha + facturas sin Scheduled Payment Date (To be confirmed) → un pago nuevo
@@ -223,11 +252,22 @@ export default function ChinaPaymentsView() {
                               </span>
                             </td>
                             <td className={`p-3 text-right font-bold ${dateClass(p.date)}`}>{eur(p.total)}</td>
-                            <td className="p-3">{renderDateEditor(p.list, p.date, pk)}</td>
+                            <td className="p-3">
+                              <span className="inline-flex flex-wrap items-center gap-2">
+                                {renderDateEditor(p.list, p.date, pk)}
+                                {journalBadge(p.list) || (
+                                  <button disabled={saving !== null} onClick={ev => { ev.stopPropagation(); sendToJournal(p.list, p.date, `j${pk}`); }}
+                                    title={t('Create the payment in the Payment Journal (batch CHINA) with these invoices marked in Apply Entries')}
+                                    className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-xs font-semibold ${saving === `j${pk}` ? 'opacity-50' : 'hover:bg-emerald-50 border-emerald-300 text-emerald-800'}`}>
+                                    <Send size={12} /> {saving === `j${pk}` ? t('Sending…') : t('Payment Journal')}
+                                  </button>
+                                )}
+                              </span>
+                            </td>
                           </tr>
                           {pOpen && p.list.map(e => (
                             <tr key={e.entryNo} className="border-b border-gray-100 bg-gray-50/60 text-gray-800">
-                              <td className="py-2 px-3 pl-16 font-semibold">{e.externalDocumentNo || '—'}</td>
+                              <td className="py-2 px-3 pl-16 font-semibold">{e.externalDocumentNo || '—'}{e.appliesToId && <span className="ml-2 text-xs font-semibold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800" title={t('Applies-to ID in Vendor Ledger Entries')}>{e.appliesToId}</span>}</td>
                               <td className="py-2 px-3">
                                 <span className="inline-flex items-center gap-1">{e.documentNo}<DocPdfLink company={company} documentNo={e.documentNo} kind={purchasePdfKind(e.documentType)} /></span>
                                 {e.documentType !== 'Invoice' && <span className="ml-1 text-xs text-gray-500">({e.documentType})</span>}
