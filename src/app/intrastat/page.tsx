@@ -108,7 +108,7 @@ export default function IntrastatPage() {
   const years = Array.from({ length: now.getFullYear() - FIRST_YEAR + 1 }, (_, i) => now.getFullYear() - i);
   const sel = 'border border-gray-300 rounded-lg px-2 py-1.5 text-sm font-semibold bg-white max-w-[180px]';
   const lbl = 'text-[10px] font-semibold uppercase tracking-wider text-gray-500 flex flex-col gap-1';
-  const th = 'py-2 px-2 text-[10px] font-bold uppercase tracking-wide text-white bg-[#1F2A44] text-center align-bottom';
+  const th = 'py-2 px-2 text-[11px] font-bold leading-tight text-white bg-[#1F2A44] text-center align-bottom whitespace-normal min-w-[70px] max-w-[120px] break-words';
   const td = 'py-1 px-2 text-xs whitespace-nowrap';
   const tdn = `${td} text-right font-mono tabular-nums`;
   const filtered = !!(ship || line || royalty);
