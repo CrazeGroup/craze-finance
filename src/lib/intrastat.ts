@@ -78,10 +78,12 @@ export async function intrastatReport(year: number, month: number | null, force 
   const usedItems: Record<string, IntrastatItem> = {};
   const rows: IntrastatRow[] = [];
   const missing = { lines: 0, amount: 0, items: new Set<string>() };
+  const services = { amount: 0, items: new Set<string>() };   // sin código arancelario (servicios: B2C Sales, Supplier Charge…)
   for (const [m, ship, vat, no, qty, amount] of sales.rows) {
     const item = items[no];
     // Sin ficha de artículo (o sin descripción) no sale en el Power BI
     if (!item || !item[0]) { missing.lines++; missing.amount += amount; missing.items.add(no); continue; }
+    if (!item[1]) { services.amount += amount; services.items.add(`${no} ${item[0]}`); continue; }
     usedItems[no] ??= [...item, royalties[no] || ''] as IntrastatItem;
     rows.push([m, ship, vat, no, qty, qty * item[3], amount]);
   }
@@ -89,5 +91,6 @@ export async function intrastatReport(year: number, month: number | null, force 
     year, month, from, to: to > today() ? today() : to, computedAt: sales.computedAt,
     constants: INTRASTAT_CONSTANTS, rows, items: usedItems,
     missing: { lines: missing.lines, amount: missing.amount, items: [...missing.items].slice(0, 50) },
+    services: { amount: services.amount, items: [...services.items].slice(0, 50) },
   };
 }

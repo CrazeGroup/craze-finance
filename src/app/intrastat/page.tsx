@@ -21,6 +21,7 @@ type Data = {
   constants: { direction: string; transaction: string; transport: string; dispatchState: string; originRegion: string; unit: string };
   rows: Row[]; items: Record<string, Item>;
   missing: { lines: number; amount: number; items: string[] };
+  services?: { amount: number; items: string[] };
 };
 type Line = { month: number; ship: string; vat: string; tariff: string; origin: string; desc: string; kg: number; qty: number; amount: number; items: Set<string> };
 
@@ -210,7 +211,8 @@ export default function IntrastatPage() {
                       <tr><td colSpan={16} className="py-6 text-center text-sm text-gray-500">{t('No intra-EU sales in this period.')}</td></tr>
                     )}
                     {view.rows.map((l, i) => (
-                      <tr key={i} className="border-t border-gray-100 odd:bg-white even:bg-gray-50/60 hover:bg-blue-50/40">
+                      <tr key={i} className={`border-t border-gray-100 hover:bg-blue-50/40 ${l.ship === 'DE' || !l.ship ? 'bg-amber-50' : 'odd:bg-white even:bg-gray-50/60'}`}
+                        title={l.ship === 'DE' || !l.ship ? t('Ship-to country {c} in BC: a dispatch needs the EU country of destination, check it before filing.', { c: l.ship || '–' }) : undefined}>
                         <td className={`${td} text-center`}>{c.direction}</td>
                         <td className={`${td} text-center`}>{mm(l.month)}</td>
                         <td className={`${td} text-center`}>{c.transaction}</td>
@@ -244,6 +246,11 @@ export default function IntrastatPage() {
               <p className="text-xs text-gray-500">
                 {t('Source: BC Documents LM Components of CRAZE GmbH (posted sales invoices and credit memos), without component lines, VAT Bus. Posting Group other than NO UE and a customer VAT No. not starting with DE, as in the Power BI. Only invoices (credit memos are not deducted, as in the Power BI). Eigenmasse = quantity × Gross Weight of the item card; Warennummer = first 8 digits of the Tariff No.; Rechnungsbetrag = line amount in EUR; both rounded to whole numbers per row. Tariff No., origin and description come from the item card as it is today.')}
               </p>
+              {!!data.services?.items.length && (
+                <p className="text-xs text-gray-500">
+                  {t('Left out because the item has no Tariff No. (services, not goods): {items} · {amount}', { items: data.services.items.join(', '), amount: fmt.eur(data.services.amount) })}
+                </p>
+              )}
               {data.missing.lines > 0 && (
                 <p className="text-xs text-[#B7791F]">
                   {t('{n} sales lines ({amount}) are left out because their item has no item card in CRAZE GmbH: {items}', { n: fmt.num(data.missing.lines), amount: fmt.eur(data.missing.amount, 2), items: data.missing.items.join(', ') })}
