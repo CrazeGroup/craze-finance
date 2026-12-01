@@ -209,11 +209,14 @@ export async function buildEdekaInvoice(company: string, no: string, opts: { tes
   };
 
   const el = (t: string, v: string | number | undefined, ind = 2) => (v === undefined || v === '' ? null : `${' '.repeat(ind)}<${t}>${xmlEsc(String(v))}</${t}>`);
+  // Transus admite como máximo 70 caracteres en nombres y direcciones (CRZ-SI26-04105, 01/12/2026: "Delivery party is too long");
+  // el EDIFACT a EDEKA sólo lleva los GLN, así que recortar el texto no cambia nada para ellos
+  const cut = (v: string | undefined, n = 70) => (v && v.length > n ? v.substring(0, n).trimEnd() : v);
   const shipDate = ymd(ship?.AIT_Delivery_Note_Date_Correc || ship?.Posting_Date) || ymd(h.invoiceDate);
   const out: (string | null)[] = ["<?xml version='1.0' encoding='UTF-8'?>", '<Messages>', '<Message>',
     el('MessageStandard', 'TRANSUSXML'), el('MessageType', '8'),
     el('Sender', SUPPLIER.name), el('SenderID', SUPPLIER.transusId), el('SenderGLN', SUPPLIER.gln),
-    el('Recipient', h.billToName), el('RecipientGLN', invoicee.GLN),
+    el('Recipient', cut(h.billToName)), el('RecipientGLN', invoicee.GLN),
     el('IsTestMessage', opts.test ? 'Y' : 'N'),
     el('InvoiceNumber', h.number), el('InvoiceType', 'NOR'), el('InvoiceDate', ymd(h.invoiceDate)),
     // EDEKA: Transus Online pone el nº de acción como texto libre (FTX+ZZZ+++Aktionsnummer 11111126); ActionNumber solo no sale en el EDIFACT
@@ -224,8 +227,8 @@ export async function buildEdekaInvoice(company: string, no: string, opts: { tes
     el('ActionNumber', h.externalDocumentNumber),
     el('BuyerGLN', buyer.GLN), el('BuyerID', h.customerNumber), el('BuyerVATNumber', buyer.VAT_Registration_No),
     el('InvoiceeGLN', invoicee.GLN), el('InvoiceeID', h.billToCustomerNumber), el('InvoiceeVATNumber', invoicee.VAT_Registration_No),
-    el('DeliveryPartyGLN', ship?.Delivery_GLN_EDI), el('DeliveryParty', ship?.Ship_to_Name || h.shipToName),
-    el('DeliveryPartyAddress', ship?.Ship_to_Address || h.shipToAddressLine1), el('DeliveryPartyCity', ship?.Ship_to_City || h.shipToCity),
+    el('DeliveryPartyGLN', ship?.Delivery_GLN_EDI), el('DeliveryParty', cut(ship?.Ship_to_Name || h.shipToName)),
+    el('DeliveryPartyAddress', cut(ship?.Ship_to_Address || h.shipToAddressLine1)), el('DeliveryPartyCity', cut(ship?.Ship_to_City || h.shipToCity)),
     el('DeliveryPartyZipcode', ship?.Ship_to_Post_Code || h.shipToPostCode), el('DeliveryPartyCountry', ship?.Ship_to_Country_Region_Code || h.shipToCountry),
     el('SupplierGLN', SUPPLIER.gln), el('SupplierID', SUPPLIER.transusId), el('SupplierVATNumber', SUPPLIER.vat),
     el('RecipientPaymentGLN', SUPPLIER.gln), el('VATPercentage', vatPct), el('IsDutyFree', 'N'), el('CurrencyCode', h.currencyCode || 'EUR'),
@@ -239,7 +242,7 @@ export async function buildEdekaInvoice(company: string, no: string, opts: { tes
   // ConsumerUnitQuantity = unidades totales (displays × cantidad por display → QTY+45E), sin cantidad facturada ni precio.
   for (const a of articles) {
     const isComp = a.kind === 'component', isDisp = a.kind === 'display';
-    out.push('  <Article>', el('LineNumber', a.line, 4), el('GTIN', a.gtin, 4), el('ArticleCodeSupplier', a.code, 4), el('ArticleDescription', a.description, 4),
+    out.push('  <Article>', el('LineNumber', a.line, 4), el('GTIN', a.gtin, 4), el('ArticleCodeSupplier', a.code, 4), el('ArticleDescription', cut(a.description), 4),
       el('IsInvoiceUnit', isComp ? 'N' : 'Y', 4), el('IsConsumerUnit', isComp ? 'Y' : isDisp ? 'N' : undefined, 4),
       isComp ? null : el('DeliveredQuantity', a.qty, 4),
       el('IsPacking', isDisp ? 'Y' : isComp ? 'N' : undefined, 4),
