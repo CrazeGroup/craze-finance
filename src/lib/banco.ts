@@ -209,7 +209,8 @@ export function parseCardRows(rows: unknown[][], fileName = ''): Movement[] | nu
     const date = `${year}-${dm[2].padStart(2, '0')}-${dm[1].padStart(2, '0')}`;
     const place = cells[2];
     out.push({
-      idx: out.length, date, valueDate: '', text: holder ? `TARJ. ${holder}` : 'TARJETA', purpose: [cells[1], place].filter(Boolean).join(' '), name: '',
+      // La localidad va aparte (en el texto): "BARCELONA" no identifica a nadie (PUR salía como "COMPARTIR BARCELONA")
+      idx: out.length, date, valueDate: '', text: [holder ? `TARJ. ${holder}` : 'TARJETA', place].filter(Boolean).join(' · '), purpose: cells[1], name: '',
       iban: '', endToEnd: '', amount: -nums[nums.length - 1], pending: pendingBlock || /\(1\)/.test(cells[cur] || '') || /^AUT$/i.test(cells[3]),
       account: `CARD:${cell(card, 1).replace(/\D/g, '').slice(-4)}`,
     });
@@ -631,6 +632,16 @@ function catchAllAccounts(books: Booking[], own: Set<string>) {
   set = new Set([...texts].filter(([, t]) => t.distinct.size >= 8 && t.distinct.size / t.n >= 0.4).map(([k]) => k));
   catchAllCache.set(books, set);
   return set;
+}
+
+// Tarjeta: comercio sin historial (PUR, un restaurante) → la cuenta de gastos generales de la tarjeta (la "cajón de
+// sastre" con más cargos: VE-00078 Expenses Credit Card (Tickets)), como duda para revisarla
+export function cardCatchAll(history: LedgerEntry[], bankNo: string) {
+  const books = bookings(history, bankNo).filter(b => b.amount < 0);
+  const generic = catchAllAccounts(books, new Set());
+  const n = new Map<string, { b: Booking; n: number }>();
+  for (const b of books) { const k = `${b.balType}|${b.balNo}`; if (generic.has(k)) n.set(k, { b, n: (n.get(k)?.n || 0) + 1 }); }
+  return [...n.values()].sort((a, b) => b.n - a.n)[0] || null;
 }
 
 // La cuenta con la que más se parece el texto del movimiento: palabras en común (ponderadas por lo raras que son en la

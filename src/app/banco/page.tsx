@@ -127,7 +127,9 @@ export default function BancoPage() {
       }
       const d = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
       if (!res.ok) throw new Error(d.error || t('Error analysing the statement'));
-      setInfo({ warning: d.warning, entries: d.entries, from: d.from, cutoff: d.cutoff || null, held: d.held || [] });
+      // Extracto de tarjeta con el banco elegido: el servidor usa la cuenta y el lote de la tarjeta
+      if (d.resolvedFrom && d.bankNo) { setBankNo(d.bankNo); if (d.journalCode) setJournalCode(d.journalCode); }
+      setInfo({ warning: d.resolvedFrom ? t('Card statement: analysed against the card account {acc} (batch {batch}) instead of {bank}.', { acc: d.bankNo, batch: d.journalCode, bank: d.resolvedFrom }) : d.warning, entries: d.entries, from: d.from, cutoff: d.cutoff || null, held: d.held || [] });
       setAmazonInfo(d.amazon || null);
       setRows(d.movements.map((m: MovementResult) => {
         const row: Row = { ...m, selected: false, documentNo: m.suggestion?.documentNo || '', lines: m.suggestion?.lines.map(l => ({ ...l })) || [] };
@@ -210,7 +212,12 @@ export default function BancoPage() {
           </label>
           <label className="text-xs font-semibold text-gray-500 uppercase tracking-wider">
             {t('General Journal batch')}
-            <select value={journalCode} onChange={e => setJournalCode(e.target.value)} className={`${input} block mt-1 normal-case tracking-normal font-normal min-w-56`}>
+            <select value={journalCode} onChange={e => {
+              // Lote de una tarjeta (C.C.ASCHEN → 4600998): la cuenta pasa a ser la de la tarjeta
+              const j = journals.find(x => x.code === e.target.value);
+              setJournalCode(e.target.value);
+              if (j?.bankNo && j.bankNo !== bankNo && banks.some(b => b.number === j.bankNo)) { setBankNo(j.bankNo); setRows([]); setInfo(null); setSent(null); }
+            }} className={`${input} block mt-1 normal-case tracking-normal font-normal min-w-56`}>
               <option value="">{t('(none)')}</option>
               {journals.map(j => <option key={j.code} value={j.code}>{j.code}{j.name && j.name !== j.code ? ` · ${j.name}` : ''}{j.bankNo ? ` → ${j.bankNo}` : ''}</option>)}
             </select>

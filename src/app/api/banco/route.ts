@@ -3,7 +3,7 @@ import { cookies } from 'next/headers';
 import prisma from '@/lib/prisma';
 import { bcFetchAll, getBcContext, odataUrl } from '@/lib/bcClient';
 import {
-  bankBalanceBefore, balanceCutoff, bankLedgerEntries, glLedgerEntries, batchLines, journalByCode, matchBatch, matchMovements, openEntries, parseBankFile, collapseGroups, suggest,
+  bankBalanceBefore, balanceCutoff, bankLedgerEntries, glLedgerEntries, cardCatchAll, batchLines, journalByCode, matchBatch, matchMovements, openEntries, parseBankFile, collapseGroups, suggest,
   type MovementResult, type Party,
 } from '@/lib/banco';
 
@@ -58,8 +58,8 @@ export async function POST(req: Request) {
     const companyId = await company();
     const form = await req.formData();
     const file = form.get('file');
-    const bankNo = String(form.get('bankNo') || '');
-    const journalCode = String(form.get('journalCode') || '');
+    let bankNo = String(form.get('bankNo') || '');
+    let journalCode = String(form.get('journalCode') || '');
     if (!(file instanceof File)) return NextResponse.json({ error: 'Upload the bank statement (CSV or Excel).' }, { status: 400 });
     if (!bankNo) return NextResponse.json({ error: 'Choose the bank account.' }, { status: 400 });
 
@@ -71,6 +71,19 @@ export async function POST(req: Request) {
     if (!parsed.length) return NextResponse.json({ error: `The file only has vorgemerkt transactions (${held.length}, held and not yet charged to the account): there is nothing to post.` }, { status: 400 });
 
     const ctx = await getBcContext(companyId);
+    // Extracto de tarjeta con una cuenta de banco elegida: la cuenta de la tarjeta es la contrapartida del lote elegido
+    // (C.C.ASCHEN → 4600998) o la del lote / cuenta con el apellido del titular. En la pantalla se cambia sola
+    let resolvedFrom = '';
+    if (all[0].account.startsWith('CARD:')) {
+      const js = await bcFetchAll(odataUrl(`${ctx.apiBase}/journals`, { $select: 'code,displayName,balancingAccountNumber' }), ctx.token).catch(() => [] as any[]);
+      const banksNos = new Set((await bcFetchAll(odataUrl(`${ctx.apiBase}/bankAccounts`, { $select: 'number' }), ctx.token).catch(() => [] as any[])).map((b: any) => b.number));
+      const cards = (js as any[]).filter(j => j.balancingAccountNumber && !banksNos.has(j.balancingAccountNumber));
+      const holderWords = all[0].text.replace(/^TARJ\.\s*/, '').split(' · ')[0].toLowerCase().split(/[\s,]+/).filter(w => w.length >= 4);
+      const byJournal = cards.find(j => j.code === journalCode);
+      const byHolder = cards.find(j => holderWords.some(w => `${j.code} ${j.displayName}`.toLowerCase().includes(w)));
+      const target = byJournal || (banksNos.has(bankNo) ? byHolder : null);
+      if (target && target.balancingAccountNumber !== bankNo) { resolvedFrom = bankNo; bankNo = target.balancingAccountNumber; journalCode = target.code; }
+    }
     // Cuenta de banco o cuenta contable de una tarjeta (extracto de tarjeta de Sabadell)
     const isBank = (await bcFetchAll(odataUrl(`${ctx.apiBase}/bankAccounts`, { $filter: `number eq '${bankNo.replace(/'/g, "''")}'`, $select: 'number' }), ctx.token).catch(() => [])).length > 0;
     const bankType = isBank ? 'Bank Account' as const : 'G/L Account' as const;
@@ -100,9 +113,22 @@ export async function POST(req: Request) {
     const unposted = movements.filter(m => !matched.has(m.idx));
     const batched = matchBatch(unposted, inBatch);
     const suggestions = suggest(movements, matched, bankNo, open, parties, history, companyId);
+    const cardDoubt = new Set<number>();
     // Tarjeta: la descripción de cada línea es el texto del extracto ("FREENOW*ED52KT-2 FREE-NOW.COM"), para que el
     // siguiente extracto lo encuentre en el historial (las de antes llevaban "MyTaxi Iberia S.L." o "C.C. Aschen")
-    if (!isBank) for (const m of movements) { const sg = suggestions.get(m.idx); if (sg?.lines.length === 1 && !sg.lines[0].appliesToDocNo) sg.lines[0].description = m.purpose.substring(0, 100); }
+    if (!isBank) {
+      const fallback = cardCatchAll(history, bankNo);
+      for (const m of movements) {
+        if (matched.has(m.idx)) continue;
+        let sg = suggestions.get(m.idx);
+        if (!sg && fallback && m.amount < 0) {
+          sg = { documentNo: '', source: 'Card', note: `"${m.purpose}" is not in this card's history: proposed the card's general expenses account (${fallback.n} charges). Check it, or choose the vendor.`, lines: [{ accountType: fallback.b.balType, accountNo: fallback.b.balNo, accountName: '', description: '', amount: m.amount }] };
+          suggestions.set(m.idx, sg);
+          cardDoubt.add(m.idx);
+        }
+        if (sg?.lines.length === 1 && !sg.lines[0].appliesToDocNo) sg.lines[0].description = [m.purpose, m.text.split(' · ')[1]].filter(Boolean).join(' ').substring(0, 100);
+      }
+    }
     const usedEntries = new Set(Array.from(matched.values()).flat().map(e => e.entryNo));
     const freeEntries = entries.filter(e => !usedEntries.has(e.entryNo));
 
@@ -119,7 +145,7 @@ export async function POST(req: Request) {
       if (s && near.length) {
         s.note = [s.note, `Already posted? ${near.map(e => `${e.docNo} ${e.date.split('-').reverse().join('.')} ${e.amount.toFixed(2)}`).join(', ')} unmatched on this account`].filter(Boolean).join(' · ');
       }
-      return { ...m, status: 'new', matched: [], suggestion: s, doubtful: near.length > 0 };
+      return { ...m, status: 'new', matched: [], suggestion: s, doubtful: near.length > 0 || cardDoubt.has(m.idx) };
     });
 
     const bank = await bcFetchAll(odataUrl(`${ctx.apiBase}/bankAccounts`, { $filter: `number eq '${bankNo.replace(/'/g, "''")}'`, $select: 'iban' }), ctx.token).catch(() => []);
@@ -128,7 +154,7 @@ export async function POST(req: Request) {
     let warning = bankIban && fileAccount && bankIban !== fileAccount && !fileAccount.startsWith('CARD:') ? `The statement is for account ${fileAccount}, but BC account ${bankNo} has IBAN ${bankIban}.` : '';
     // Extracto de tarjeta: la cuenta elegida debe ser la de la tarjeta de ese titular (TARJ. VISA MICHAEL ASCHENBRENNER)
     if (fileAccount.startsWith('CARD:')) {
-      const holder = movements[0].text.replace(/^TARJ\.\s*/, '');
+      const holder = movements[0].text.replace(/^TARJ\.\s*/, '').split(' · ')[0];
       const acc = (await bcFetchAll(odataUrl(`${ctx.apiBase}/accounts`, { $filter: `number eq '${bankNo.replace(/'/g, "''")}'`, $select: 'displayName' }), ctx.token).catch(() => []))[0]?.displayName || '';
       const words = holder.toLowerCase().split(/[\s,]+/).filter(w => w.length >= 4);
       if (isBank) warning = `This is a credit card statement (card …${fileAccount.slice(5)}${holder ? `, ${holder}` : ''}): choose the card's account (batch C.C.…), not a bank account.`;
@@ -136,7 +162,7 @@ export async function POST(req: Request) {
     }
 
     return NextResponse.json({
-      bankNo, bankType, card: movements[0].account.startsWith('CARD:') ? movements[0].account.slice(5) : '', journalCode: journal?.code || '', from, warning, cutoff, entries: entries.length, movements: results,
+      bankNo, resolvedFrom, bankType, card: movements[0].account.startsWith('CARD:') ? movements[0].account.slice(5) : '', journalCode: journal?.code || '', from, warning, cutoff, entries: entries.length, movements: results,
       held: held.map(m => ({ date: m.date, valueDate: m.valueDate, name: m.name, purpose: m.purpose, amount: m.amount })),
     });
   } catch (error: any) {

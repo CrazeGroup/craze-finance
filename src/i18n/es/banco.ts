@@ -35,6 +35,7 @@ const es: Record<string, string> = {
   'Matched with {n} Bank Ledger Entries of {bank} since {date}': 'Cuadrado con {n} Bank Ledger Entries de {bank} desde el {date}',
   'Matched with {n} G/L entries of card account {bank} since {date}': 'Cuadrado con {n} movimientos contables de la cuenta de tarjeta {bank} desde el {date}',
   'credit card': 'tarjeta de crédito',
+  'Card statement: analysed against the card account {acc} (batch {batch}) instead of {bank}.': 'Extracto de tarjeta: analizado con la cuenta de la tarjeta {acc} (lote {batch}) en vez de {bank}.',
   'and with the pending lines of batch {code}': 'y con las líneas pendientes del lote {code}',
   'BC balance = statement up to': 'Saldo de BC = extracto hasta el',
   'everything before is taken as posted.': 'lo anterior se da por registrado.',
