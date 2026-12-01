@@ -18,6 +18,10 @@ import { transusCall } from '@/lib/transus';
 export const EDEKA_INVOICEE = '191195'; // EDEKA Zentralhandels GmbH (Bill-to de todas las facturas a EDEKA)
 const SUPPLIER = { name: 'CRAZE GmbH', transusId: '10793765', gln: '4260278550003', vat: 'DE281461152', country: 'DE' };
 const sentKey = (company: string, no: string) => `edeka:sent:${company}:${no}`;
+// Hasta el 30/11/2026 las facturas a EDEKA se tecleaban en Transus Online. Las de sep–nov 2026 se marcaron una a una
+// con los archivos de mensajes de Transus (markEdekaManual); las anteriores a esta fecha se dan por enviadas a mano.
+export const EDEKA_MANUAL_BEFORE = '2026-09-01';
+export type SentInfo = { at: string; by: string; transactionId: string; test: boolean; manual?: boolean };
 
 export type Discount = { code: string; pct: number; base: 'gross' | 'rest' };
 const DEFAULT_DISCOUNTS: Discount[] = [
@@ -62,7 +66,7 @@ const MEMO_SELECT = 'number,creditMemoDate,customerNumber,externalDocumentNumber
 export type EdekaListRow = {
   credit?: CreditInfo | null;
   no: string; date: string; sellTo: string; sellToName: string; shipTo: string; orderNo: string; amount: number; amountInclVat: number;
-  sent?: { at: string; by: string; transactionId: string; test: boolean } | null;
+  sent?: SentInfo | null;
 };
 
 // Facturas registradas a EDEKA (Bill-to = EDEKA Zentralhandels) en el periodo, con su estado de envío desde la app
@@ -81,7 +85,8 @@ export async function listEdekaInvoices(company: string, from: string, to: strin
   return rows.filter((r: any) => r.status !== 'Canceled').map((r: any) => ({
     no: r.number, date: r.invoiceDate, sellTo: r.customerNumber, sellToName: r.customerName, shipTo: r.shipToName || '',
     orderNo: r.externalDocumentNumber || '', amount: Number(r.totalAmountExcludingTax) || 0, amountInclVat: Number(r.totalAmountIncludingTax) || 0,
-    sent: sentMap.get(sentKey(company, r.number)) || null,
+    sent: sentMap.get(sentKey(company, r.number))
+      || (r.invoiceDate < EDEKA_MANUAL_BEFORE ? { at: '', by: 'Transus Online', transactionId: '', test: false, manual: true } : null),
     credit: creditsFor(r, memos),
   })).sort((a, b) => (a.date === b.date ? (a.no < b.no ? 1 : -1) : a.date < b.date ? 1 : -1));
 }
@@ -269,6 +274,10 @@ export async function buildEdekaInvoice(company: string, no: string, opts: { tes
 // Envía el XML a Transus (WebConnect M10100) y guarda el envío. Solo con confirmación explícita desde la página.
 export async function sendEdekaInvoice(company: string, no: string, test: boolean, by: string) {
   const build = await buildEdekaInvoice(company, no, { test });
+  const prev = await prisma.apiConfig.findUnique({ where: { key: sentKey(company, no) } });
+  if ((prev && JSON.parse(prev.config || '{}').manual) || (build.header.InvoiceDate && build.header.InvoiceDate < EDEKA_MANUAL_BEFORE.replace(/-/g, ''))) {
+    throw new Error(`${no} was already sent by hand in Transus Online: do not send it again`);
+  }
   if (build.credit?.full) throw new Error(`Fully credited by ${build.credit.memos.map(m => m.no).join(', ')}: do not send it`);
   const res = await transusCall('M10100', { Message: Buffer.from(build.xml, 'utf-8').toString('base64') });
   const exitCode = res.fields?.ExitCode;
@@ -279,4 +288,20 @@ export async function sendEdekaInvoice(company: string, no: string, test: boolea
   const config = JSON.stringify({ at: new Date().toISOString(), by, transactionId, test });
   await prisma.apiConfig.upsert({ where: { key: sentKey(company, no) }, update: { config }, create: { key: sentKey(company, no), url: '', config } });
   return { transactionId, test, warnings: build.warnings };
+}
+
+// Marca facturas como enviadas a mano en Transus Online (nº de factura, fecha y Message ID del archivo de Transus).
+// No pisa un envío hecho desde la app.
+export async function markEdekaManual(company: string, items: { no: string; at: string; messageId?: string }[], by: string) {
+  let marked = 0, skipped = 0;
+  for (const it of items) {
+    if (!it.no) continue;
+    const key = sentKey(company, it.no);
+    const prev = await prisma.apiConfig.findUnique({ where: { key } });
+    if (prev && !JSON.parse(prev.config || '{}').manual) { skipped++; continue; }
+    const config = JSON.stringify({ at: it.at, by: `Transus Online (${by})`, transactionId: it.messageId || '', test: false, manual: true });
+    await prisma.apiConfig.upsert({ where: { key }, update: { config }, create: { key, url: '', config } });
+    marked++;
+  }
+  return { marked, skipped };
 }

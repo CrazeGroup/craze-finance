@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
-import { listEdekaInvoices, buildEdekaInvoice, sendEdekaInvoice } from '@/lib/edekaInvoice';
+import { listEdekaInvoices, buildEdekaInvoice, sendEdekaInvoice, markEdekaManual } from '@/lib/edekaInvoice';
 import { getSession } from '@/lib/auth';
 import { logAction } from '@/lib/logger';
 
@@ -32,7 +32,16 @@ export async function GET(req: Request) {
 // POST {no, test, confirm: true}: envía el mensaje a Transus (WebConnect M10100). Sin confirm no hace nada.
 export async function POST(req: Request) {
   try {
-    const { no, test, confirm } = await req.json();
+    const body = await req.json();
+    const { no, test, confirm } = body;
+    // {action: 'markManual', invoices: [{no, at, messageId}]}: facturas ya enviadas a mano en Transus Online
+    if (body.action === 'markManual') {
+      if (!Array.isArray(body.invoices)) return NextResponse.json({ error: 'Missing invoices' }, { status: 400 });
+      const co = await company();
+      const r = await markEdekaManual(co, body.invoices, (await getSession())?.username || '');
+      await logAction('EDEKA invoices marked as sent by hand in Transus', `${r.marked} marked, ${r.skipped} already sent from the app`);
+      return NextResponse.json(r);
+    }
     if (!no || confirm !== true) return NextResponse.json({ error: 'Missing invoice or confirmation' }, { status: 400 });
     const co = await company();
     const by = (await getSession())?.username || '';
