@@ -11,6 +11,9 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 120;
 
+// Clave del comercio de un cargo de tarjeta: el concepto sin referencias ("FREENOW*ED52KT-2" → "freenow", "PUR" → "pur")
+const cardKey = (purpose: string) => normName(purpose.split(/[*#]/)[0]).replace(/\b\w*\d\w*\b/g, '').replace(/\s+/g, ' ').trim();
+
 async function company() {
   const c = (await cookies()).get('craze_selected_company')?.value || 'CRAZE';
   if (c === 'ALL') throw new Error('Select a specific company.');
@@ -117,6 +120,19 @@ export async function POST(req: Request) {
     // Tarjeta: la descripción de cada línea es el texto del extracto ("FREENOW*ED52KT-2 FREE-NOW.COM"), para que el
     // siguiente extracto lo encuentre en el historial (las de antes llevaban "MyTaxi Iberia S.L." o "C.C. Aschen")
     if (!isBank) {
+      // Comercio de la tarjeta → cuenta, aprendido de los movimientos del extracto que ya están registrados en BC
+      // (ApiConfig banco:card-alias:<empresa>:<cuenta>; "FREENOW*ED52KT-2" → "freenow")
+      const aliasKey = `banco:card-alias:${companyId}:${bankNo}`;
+      const aliases: Record<string, { type: string; no: string; date: string }> = JSON.parse((await prisma.apiConfig.findUnique({ where: { key: aliasKey } }))?.config || '{}');
+      let learned = 0;
+      for (const m of movements) {
+        const es = (matched.get(m.idx) || []).filter(e => e.balNo && e.balNo !== bankNo);
+        const k = cardKey(m.purpose);
+        if (es.length !== 1 || !k) continue;
+        const prev = aliases[k];
+        if (!prev || prev.date <= m.date) { if (prev?.no !== es[0].balNo) learned++; aliases[k] = { type: es[0].balType, no: es[0].balNo, date: m.date }; }
+      }
+      if (learned) await prisma.apiConfig.upsert({ where: { key: aliasKey }, update: { config: JSON.stringify(aliases) }, create: { key: aliasKey, url: '', config: JSON.stringify(aliases) } });
       const fallback = cardCatchAll(history, bankNo);
       for (const m of movements) {
         if (matched.has(m.idx)) continue;
@@ -124,6 +140,13 @@ export async function POST(req: Request) {
         // Comercios de nombre corto ("PUR" = Nando Jubany SL VE-00089): el historial por palabras pide ≥ 4 letras; aquí
         // vale la descripción que empieza por el mismo concepto ("PUR BARCELONA"), la más reciente
         const concept = normName(m.purpose);
+        // Lo aprendido de extractos anteriores ya registrados (el comercio → la cuenta, aunque la descripción en BC sea
+        // otra: PUR → VE-00089 "Nando Jubany SL")
+        const known = aliases[cardKey(m.purpose)];
+        if ((!sg || !sg.lines.some(l => l.accountNo)) && known) {
+          sg = { documentNo: '', source: 'History', note: `${m.purpose} was posted to ${known.no} on ${known.date.split('-').reverse().join('.')}`, lines: [{ accountType: known.type as any, accountNo: known.no, accountName: '', description: '', amount: m.amount }] };
+          suggestions.set(m.idx, sg);
+        }
         if ((!sg || !sg.lines.some(l => l.accountNo)) && concept) {
           const hit = history.filter(e => !e.reversed && e.balNo && e.balNo !== bankNo && e.amount < 0 && (normName(e.description) === concept || normName(e.description).startsWith(`${concept} `)))
             .sort((a, b) => b.date.localeCompare(a.date))[0];
