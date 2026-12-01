@@ -30,7 +30,7 @@ export default function EdekaInvoicesPage() {
   const [error, setError] = useState('');
   const [open, setOpen] = useState<string | null>(null);
   const [builds, setBuilds] = useState<Record<string, Build | { error: string } | 'loading'>>({});
-  const [test, setTest] = useState(true);
+  const [test, setTest] = useState(false);
   const [sending, setSending] = useState<string | null>(null);
   const [showXml, setShowXml] = useState(false);
 
@@ -76,7 +76,7 @@ export default function EdekaInvoicesPage() {
   const send = async (row: Row) => {
     const msg = (row.sent ? t('{no} was already sent to Transus on {date}.', { no: row.no, date: new Date(row.sent.at).toLocaleString(locale) }) + '\n\n' : '')
       + (test
-        ? t('Send {no} to Transus as a TEST message (IsTestMessage = Y)?', { no: row.no })
+        ? t('Send {no} to Transus as a TEST message (IsTestMessage = Y)? It is also forwarded to EDEKA, marked as test.', { no: row.no })
         : t('Send {no} to Transus as a REAL invoice? Transus will forward it to EDEKA.', { no: row.no }));
     if (!confirm(msg)) return;
     setSending(row.no);
@@ -99,7 +99,7 @@ export default function EdekaInvoicesPage() {
       </div>
 
       <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-        {t('The EDEKA Send Invoice process in Transus still uses the Transus Online data source. Until it is switched to Dynamics 365 Business Central, download the XML and check it in the Test tab; do not send real invoices.')}
+        {t('The EDEKA Send Invoice process in Transus uses the Dynamics 365 Business Central data source: Send delivers the invoice to EDEKA, even as a test message (marked as test). Do not send invoices that were already typed in Transus Online.')}
       </div>
 
       <div className="flex flex-wrap items-end gap-3">
