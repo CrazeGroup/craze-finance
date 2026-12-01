@@ -32,6 +32,7 @@ export default function EdekaInvoicesPage() {
   const [open, setOpen] = useState<string | null>(null);
   const [builds, setBuilds] = useState<Record<string, Build | { error: string } | 'loading'>>({});
   const [test, setTest] = useState(false);
+  const [onlyPending, setOnlyPending] = useState(false);
   const [sending, setSending] = useState<string | null>(null);
   const [showXml, setShowXml] = useState(false);
 
@@ -91,8 +92,12 @@ export default function EdekaInvoicesPage() {
   };
 
   // Estado Transus para ordenar: no enviada, enviada desde la app, enviada a mano (y por fecha dentro de cada una)
-  const sentSort = (r: Row) => (!r.sent ? `0` : r.sent.manual ? `2|${r.sent.at}` : `1|${r.sent.at}`);
-  const { sorted, SortTh } = useSortable(rows, {
+  // Pendiente = no enviada (ni desde la app ni a mano) y no abonada del todo (las abonadas no se envían)
+  const isPending = (r: Row) => !r.sent && !r.credit?.full;
+  const pendingCount = rows.filter(isPending).length;
+  const shown = onlyPending ? rows.filter(isPending) : rows;
+  const sentSort = (r: Row) => (r.sent ? (r.sent.manual ? `2|${r.sent.at}` : `1|${r.sent.at}`) : r.credit?.full ? '3' : '0');
+  const { sorted, SortTh } = useSortable(shown, {
     no: r => r.no, date: r => r.date, customer: r => `${r.sellTo} ${r.sellToName}`, shipTo: r => r.shipTo,
     order: r => r.orderNo, amount: r => r.amount, transus: sentSort,
   });
@@ -117,6 +122,9 @@ export default function EdekaInvoicesPage() {
         <label className="flex items-center gap-2 text-sm font-semibold text-gray-800 ml-2">
           <input type="checkbox" checked={test} onChange={e => setTest(e.target.checked)} /> {t('Test message (IsTestMessage = Y)')}
         </label>
+        <label className="flex items-center gap-2 text-sm font-semibold text-gray-800 ml-2" title={t('Not sent and not credited')}>
+          <input type="checkbox" checked={onlyPending} onChange={e => setOnlyPending(e.target.checked)} /> {t('Only not sent ({n})', { n: pendingCount })}
+        </label>
       </div>
 
       {error && <div className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800">{tx(error)}</div>}
@@ -139,6 +147,7 @@ export default function EdekaInvoicesPage() {
             <tbody>
               {loading && <tr><td colSpan={8} className="p-6 text-center text-gray-500">{t('Loading…')}</td></tr>}
               {!loading && !rows.length && <tr><td colSpan={8} className="p-6 text-center text-gray-500">{t('No EDEKA invoices in this period.')}</td></tr>}
+              {!loading && !!rows.length && !shown.length && <tr><td colSpan={8} className="p-6 text-center text-gray-500">{t('Every invoice of this period has been sent.')}</td></tr>}
               {!loading && sorted.map(r => {
                 const b = builds[r.no];
                 return (
@@ -151,7 +160,8 @@ export default function EdekaInvoicesPage() {
                       <td className="p-3">{r.orderNo}</td>
                       <td className="p-3 text-right font-semibold">{n2(r.amount)}</td>
                       <td className="p-3 text-xs">{r.credit && <div className={`font-bold ${r.credit.full ? 'text-red-700' : 'text-amber-700'}`}>{t(r.credit.full ? 'Credited by {nos}' : 'Partly credited by {nos}', { nos: r.credit.memos.map(m => m.no).join(', ') })}</div>}{r.sent?.manual ? <span className="text-green-700 font-bold" title={r.sent.transactionId ? `Message ID ${r.sent.transactionId}` : undefined}>{r.sent.at ? t('Sent by hand in Transus {date}', { date: new Date(`${r.sent.at}T00:00:00`).toLocaleDateString(locale) }) : t('Sent by hand in Transus')}</span>
-                        : r.sent ? <span className="text-green-700 font-bold">{t('Sent {date}', { date: new Date(r.sent.at).toLocaleDateString(locale) })}{r.sent.test ? ` (${t('test')})` : ''}</span> : <span className="text-gray-500">{t('Not sent')}</span>}</td>
+                        : r.sent ? <span className="text-green-700 font-bold">{t('Sent {date}', { date: new Date(r.sent.at).toLocaleDateString(locale) })}{r.sent.test ? ` (${t('test')})` : ''}</span> : r.credit?.full ? <span className="inline-block rounded bg-red-100 px-1.5 py-0.5 text-red-800 font-bold">{t('Credited: do not send')}</span>
+                        : <span className="text-gray-500">{t('Not sent')}</span>}</td>
                       <td className="p-3 whitespace-nowrap" onClick={e => e.stopPropagation()}>
                         <button onClick={() => download(r.no)} className="inline-flex items-center gap-1 px-2 py-1 rounded border border-gray-200 text-xs font-semibold hover:bg-gray-100 mr-1" title={t('Download XML')}><Download size={12} /> XML</button>
                         <button disabled={sending !== null || !!r.credit?.full || !!r.sent?.manual} title={r.credit?.full ? t('Credited invoices are not sent') : r.sent?.manual ? t('Already sent by hand in Transus Online') : undefined} onClick={() => send(r)} className="inline-flex items-center gap-1 px-2 py-1 rounded border border-indigo-200 text-indigo-800 text-xs font-semibold hover:bg-indigo-50 disabled:opacity-50"><Send size={12} /> {sending === r.no ? t('Sending…') : t('Send')}</button>
