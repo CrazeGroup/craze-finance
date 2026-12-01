@@ -93,3 +93,38 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 }
+
+// Corrige líneas SIN registrar del lote: { journalCode, updates: [{ date, documentNo, amount, balAccountNo?, description? }] }.
+// Cada línea se localiza por fecha + nº de documento + importe (tiene que haber exactamente una); sólo cambia contrapartida y descripción.
+export async function PATCH(req: Request) {
+  try {
+    const session: any = await getSession();
+    const perms: string[] = session?.permissions ? JSON.parse(session.permissions) : [];
+    if (!perms.includes('admin') && !perms.includes('banco')) return NextResponse.json({ error: 'Not allowed.' }, { status: 403 });
+    const companyId = (await cookies()).get('craze_selected_company')?.value || 'CRAZE';
+    if (companyId === 'ALL') return NextResponse.json({ error: 'Select a specific company.' }, { status: 400 });
+    const body = await req.json() as { journalCode: string; updates: { date: string; documentNo: string; amount: number; balAccountNo?: string; description?: string }[] };
+    if (!body.journalCode || !Array.isArray(body.updates) || !body.updates.length) return NextResponse.json({ error: 'Nothing to update.' }, { status: 400 });
+    const ctx = await getBcContext(companyId);
+    const journal = await journalByCode(ctx, body.journalCode.trim().toUpperCase());
+    const base = `${ctx.apiBase}/journals(${journal.id})/journalLines`;
+    const lines = await bcFetchAll(`${base}?$select=id,postingDate,documentNumber,amount`, ctx.token);
+    // Localizar todas antes de tocar nada
+    const targets = body.updates.map(u => {
+      const hit = lines.filter((l: any) => l.postingDate === u.date && String(l.documentNumber) === u.documentNo && r2(l.amount) === r2(u.amount));
+      if (hit.length !== 1) throw new Error(`${hit.length ? 'More than one line' : 'No line'} for ${u.date} ${u.documentNo} ${u.amount} in ${journal.code}.`);
+      return { id: hit[0].id as string, u };
+    });
+    for (const { id, u } of targets) {
+      await bcRequest('PATCH', `${base}(${id})`, ctx.token, {
+        ...(u.balAccountNo ? { balanceAccountType: 'G/L Account', balancingAccountNumber: u.balAccountNo } : {}),
+        ...(u.description !== undefined ? { description: String(u.description).substring(0, 100) } : {}),
+      });
+    }
+    await logAction('G/L journal: lines updated', `${journal.code} · lines: ${targets.length}`, companyId);
+    return NextResponse.json({ batch: journal.code, updated: targets.length });
+  } catch (error: any) {
+    console.error('G/L journal PATCH:', error);
+    return NextResponse.json({ error: error.message }, { status: 500 });
+  }
+}
