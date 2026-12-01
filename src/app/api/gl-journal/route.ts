@@ -94,8 +94,8 @@ export async function POST(req: Request) {
   }
 }
 
-// Corrige líneas SIN registrar del lote: { journalCode, updates: [{ date, documentNo, amount, balAccountNo?, description? }] }.
-// Cada línea se localiza por fecha + nº de documento + importe (tiene que haber exactamente una); sólo cambia contrapartida y descripción.
+// Corrige líneas SIN registrar del lote: { journalCode, updates: [{ date, documentNo, amount, balAccountNo?, description?, newDate? }] }.
+// Cada línea se localiza por fecha + nº de documento + importe (tiene que haber exactamente una); cambia contrapartida, descripción y fecha.
 export async function PATCH(req: Request) {
   try {
     const session: any = await getSession();
@@ -103,7 +103,9 @@ export async function PATCH(req: Request) {
     if (!perms.includes('admin') && !perms.includes('banco')) return NextResponse.json({ error: 'Not allowed.' }, { status: 403 });
     const companyId = (await cookies()).get('craze_selected_company')?.value || 'CRAZE';
     if (companyId === 'ALL') return NextResponse.json({ error: 'Select a specific company.' }, { status: 400 });
-    const body = await req.json() as { journalCode: string; updates: { date: string; documentNo: string; amount: number; balAccountNo?: string; description?: string }[] };
+    const body = await req.json() as { journalCode: string; updates: { date: string; documentNo: string; amount: number; balAccountNo?: string; description?: string; newDate?: string }[] };
+    const badDate = body.updates.find(u => u.newDate && !isDate(u.newDate));
+    if (badDate) return NextResponse.json({ error: `Invalid date: ${badDate.newDate}` }, { status: 400 });
     if (!body.journalCode || !Array.isArray(body.updates) || !body.updates.length) return NextResponse.json({ error: 'Nothing to update.' }, { status: 400 });
     const ctx = await getBcContext(companyId);
     const journal = await journalByCode(ctx, body.journalCode.trim().toUpperCase());
@@ -119,6 +121,7 @@ export async function PATCH(req: Request) {
       await bcRequest('PATCH', `${base}(${id})`, ctx.token, {
         ...(u.balAccountNo ? { balanceAccountType: 'G/L Account', balancingAccountNumber: u.balAccountNo } : {}),
         ...(u.description !== undefined ? { description: String(u.description).substring(0, 100) } : {}),
+        ...(u.newDate ? { postingDate: u.newDate } : {}),
       });
     }
     await logAction('G/L journal: lines updated', `${journal.code} · lines: ${targets.length}`, companyId);
