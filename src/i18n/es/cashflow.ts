@@ -155,6 +155,8 @@ const es: Record<string, string> = {
   'No lines match these filters': 'No hay líneas con estos filtros',
   'No transactions from 29/07/2026 onwards': 'No hay movimientos a partir del 29/07/2026',
   'Drag to move': 'Arrastrar para mover',
+  'Drag to move or reorder': 'Arrastrar para mover o reordenar',
+  'Could not save the order: {error}': 'No se ha podido guardar el orden: {error}',
   'Recurring': 'Recurrente',
   'Last reminder: {when}': 'Último recordatorio: {when}',
   'Last call: {when}': 'Última llamada: {when}',

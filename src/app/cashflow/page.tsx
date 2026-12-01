@@ -109,13 +109,43 @@ export default function CashflowPage() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // Orden manual dentro de un mismo día (arrastrar una línea sobre otra del mismo día), guardado por empresa y cuenta
+  // en /api/cashflow/order. Las líneas que no están en el orden guardado van detrás, en su orden de siempre.
+  const [dayOrder, setDayOrder] = useState<Record<string, string[]>>({});
+  const dayOf = (d: any) => new Date(d).toISOString().substring(0, 10);
+  const applyDayOrder = (list: any[], order: Record<string, string[]>) => {
+    const idx = new Map(list.map((e, i) => [e, i]));
+    const rank = (e: any) => { const pos = (order[dayOf(e.date)] || []).indexOf(String(e.id)); return pos < 0 ? Infinity : pos; };
+    return [...list].sort((a, b) => {
+      const da = dayOf(a.date), db = dayOf(b.date);
+      if (da !== db) return idx.get(a)! - idx.get(b)!;
+      const ra = rank(a), rb = rank(b);
+      return ra !== rb ? (ra < rb ? -1 : 1) : idx.get(a)! - idx.get(b)!;
+    });
+  };
+  const saveDayOrder = async (date: string, ids: string[]) => {
+    const next = { ...dayOrder, [date]: ids };
+    setDayOrder(next);
+    setEntries(prev => applyDayOrder(prev, next));
+    try {
+      const res = await fetch('/api/cashflow/order', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ currency: currentCurrency, date, ids }) });
+      if (!res.ok) throw new Error((await res.json()).error);
+    } catch (err: any) {
+      alert(t('Could not save the order: {error}', { error: tx(String(err.message || err)) }));
+    }
+  };
+
   const fetchCashflow = async () => {
     try {
       setLoading(true);
-      const res = await fetch(`/api/cashflow?currency=${currentCurrency}${showArchived ? '&archived=true' : ''}`);
+      const [res, order] = await Promise.all([
+        fetch(`/api/cashflow?currency=${currentCurrency}${showArchived ? '&archived=true' : ''}`),
+        fetch(`/api/cashflow/order?currency=${currentCurrency}`).then(r => (r.ok ? r.json() : {})).catch(() => ({})),
+      ]);
       if (res.ok) {
         const data = await res.json();
-        setEntries(data.entries || []);
+        setDayOrder(order || {});
+        setEntries(applyDayOrder(data.entries || [], order || {}));
         setChinaError(data.chinaError || '');
         setInitialBalance(data.initialBalance || 0);
         if (data.initialBalanceDate) {
@@ -382,6 +412,19 @@ export default function CashflowPage() {
   const handleDrop = async (e: React.DragEvent, targetEntry: any) => {
     e.preventDefault();
     if (!draggedItem || draggedItem.id === targetEntry.id || draggedItem.isChina) return;
+
+    // Mismo día: sólo cambia el orden (arriba de la línea de destino si sube, debajo si baja), sin tocar la fecha
+    const targetDay = dayOf(targetEntry.date);
+    if (dayOf(draggedItem.date) === targetDay) {
+      const day = entries.filter(e => dayOf(e.date) === targetDay).map(e => String(e.id));
+      const from = day.indexOf(String(draggedItem.id)), to = day.indexOf(String(targetEntry.id));
+      setDraggedItem(null);
+      if (from < 0 || to < 0) return;
+      day.splice(from, 1);
+      day.splice(day.indexOf(String(targetEntry.id)) + (from < to ? 1 : 0), 0, String(draggedItem.id));
+      await saveDayOrder(targetDay, day);
+      return;
+    }
     
     const confirmMsg = t('Move "{from}" to the date of "{to}" ({date})?', { from: tx(draggedItem.description), to: tx(targetEntry.description), date: new Date(targetEntry.date).toLocaleDateString(locale) });
     if (!confirm(confirmMsg)) return;
@@ -1146,7 +1189,7 @@ export default function CashflowPage() {
                           className={`hover:bg-gray-50 transition-colors group cursor-pointer ${draggedItem?.id === entry.id ? 'opacity-50' : ''}`}
                           onClick={() => entry.isGroup && toggleGroup(entry.id)}
                         >
-                          <td className="p-4 text-center cursor-move" title={t('Drag to move')}>
+                          <td className="p-4 text-center cursor-move" title={t('Drag to move or reorder')}>
                             <div className="flex items-center justify-center gap-2">
                               <span className="text-gray-400 cursor-move">⋮⋮</span>
                               <input 
