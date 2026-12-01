@@ -3,8 +3,9 @@
 name: Cola EDEKA EDI
 
 on:
-  schedule:
-    - cron: '0 */2 * * *'
+  # En pausa hasta confirmar las facturas pendientes de octubre (01/12/2026); para activarla, quitar el comentario
+  # schedule:
+  #   - cron: '0 */2 * * *'
   workflow_dispatch:
 
 jobs:
