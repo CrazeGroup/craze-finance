@@ -182,6 +182,41 @@ export function parseBankCsv(text: string): Movement[] {
   return parseBankRows(lines.map(l => splitCsvLine(l, sep)));
 }
 
+// Extracto de tarjeta de crédito de Sabadell ("Saldos y movimientos" → "Tarjeta: 5566________8012", "Titular tarjeta",
+// "MOVIMIENTOS DE CREDITO"): bloques FECHA | CONCEPTO | LOCALIDAD | [SIT. MOV.] | IMPORTE, fecha sin año ("29/11") e
+// importe en positivo = cargo. Las de SIT. MOV. AUT / "EUR(1)" están pendientes de confirmar (no se registran aún). El
+// año sale del nombre del fichero ("01122026 5566…8012.xls") o de hoy; un mes posterior es del año anterior
+export function parseCardRows(rows: unknown[][], fileName = ''): Movement[] | null {
+  const cell = (r: unknown[] | undefined, i: number) => String(r?.[i] ?? '').trim();
+  const card = rows.find(r => /^tarjeta:?$/i.test(cell(r, 0)));
+  if (!card || !rows.some(r => /movimientos de credito|movimientos de crédito/i.test(cell(r, 0)))) return null;
+  const holder = cell(rows.find(r => /^titular tarjeta/i.test(cell(r, 0))), 1).replace(/\s*,\s*/, ', ').replace(/^(.+), (.+)$/, '$2 $1').trim();
+  const fm = fileName.match(/(?:^|\D)(\d{2})(\d{2})(20\d{2})(?:\D|$)/);
+  const ref = fm ? new Date(Date.UTC(+fm[3], +fm[2] - 1, +fm[1])) : new Date();
+  const out: Movement[] = [];
+  let pendingBlock = false;
+  for (const r of rows) {
+    if (/^fecha$/i.test(cell(r, 0))) { pendingBlock = (r || []).some(x => /sit\.? ?mov/i.test(String(x))); continue; }
+    const dm = cell(r, 0).match(/^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?$/);
+    if (!dm) continue;
+    const cells = (r || []).map(x => String(x ?? '').trim());
+    // El importe: la última celda con número antes de la divisa ("EUR", "EUR(1)"); las columnas no siempre cuadran
+    const cur = cells.findIndex((x, i) => i >= 3 && /^[A-Z]{3}(\(\d\))?$/.test(x));
+    const nums = cells.slice(3, cur > 0 ? cur : undefined).map(x => cellNumber(x)).filter(v => Number.isFinite(v) && v !== 0);
+    if (!nums.length) continue;
+    let year = dm[3] ? (dm[3].length === 2 ? 2000 + +dm[3] : +dm[3]) : ref.getUTCFullYear();
+    if (!dm[3] && +dm[2] - 1 > ref.getUTCMonth()) year--;
+    const date = `${year}-${dm[2].padStart(2, '0')}-${dm[1].padStart(2, '0')}`;
+    const place = cells[2];
+    out.push({
+      idx: out.length, date, valueDate: '', text: holder ? `TARJ. ${holder}` : 'TARJETA', purpose: [cells[1], place].filter(Boolean).join(' '), name: '',
+      iban: '', endToEnd: '', amount: -nums[nums.length - 1], pending: pendingBlock || /\(1\)/.test(cells[cur] || '') || /^AUT$/i.test(cells[3]),
+      account: `CARD:${cell(card, 1).replace(/\D/g, '').slice(-4)}`,
+    });
+  }
+  return out;
+}
+
 // Extracto CSV o Excel (.xls/.xlsx, la primera hoja con movimientos)
 export function parseBankFile(bytes: Uint8Array, fileName: string): Movement[] {
   if (/\.xlsx?$/i.test(fileName) || (bytes[0] === 0x50 && bytes[1] === 0x4b) || (bytes[0] === 0xd0 && bytes[1] === 0xcf)) {
@@ -189,6 +224,8 @@ export function parseBankFile(bytes: Uint8Array, fileName: string): Movement[] {
     let error: unknown = null;
     for (const name of wb.SheetNames) {
       const rows = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[name], { header: 1, raw: true, defval: '' });
+      const cardRows = parseCardRows(rows, fileName);
+      if (cardRows) return cardRows;
       try {
         const out = parseBankRows(rows);
         if (out.length) return out;
@@ -215,6 +252,28 @@ export async function bankLedgerEntries(ctx: BcContext, bankNo: string, from: st
     entryNo: r.Entry_No, date: r.Posting_Date, docNo: String(r.Document_No || ''), description: String(r.Description || ''),
     amount: Number(r.Amount) || 0, balType: String(r.Bal_Account_Type || ''), balNo: String(r.Bal_Account_No || ''), reversed: !!r.Reversed,
   }));
+}
+
+// Cuenta de tarjeta (lote con contrapartida en una cuenta contable: C.C.ASCHEN → 4600998 TARJ. VISA MICHAEL
+// ASCHENBRENNER): sus movimientos de contabilidad, con la contrapartida de cada uno (Bal. Account, o el origen
+// proveedor/cliente si el documento no la lleva)
+export async function glLedgerEntries(ctx: BcContext, accountNo: string, from: string): Promise<LedgerEntry[]> {
+  const url = (withType: boolean) => odataUrl(`${ctx.odataCompanyBase}/General_Ledger_Entries_Excel`, {
+    $filter: `G_L_Account_No eq '${q(accountNo)}' and Posting_Date ge ${from}`,
+    $select: `Entry_No,Posting_Date,Document_No,Description,Amount,Bal_Account_No,Source_Type,Source_No,Reversed${withType ? ',Bal_Account_Type' : ''}`,
+  });
+  const rows = await bcFetchAll(url(true), ctx.token).catch(() => bcFetchAll(url(false), ctx.token));
+  const typeOf = (v: unknown) => String(v || '').replace(/_x002F_/g, '/').replace(/_x0020_/g, ' ').replace(/^G_L_Account$|^GLAccount$/, 'G/L Account').replace(/_/g, ' ');
+  return rows.map((r: any) => {
+    const balNo = String(r.Bal_Account_No || '');
+    const balType = balNo ? typeOf(r.Bal_Account_Type) || 'G/L Account' : '';
+    const src = typeOf(r.Source_Type);
+    const useSource = !balNo && (src === 'Vendor' || src === 'Customer' || src === 'Bank Account') && r.Source_No;
+    return {
+      entryNo: r.Entry_No, date: r.Posting_Date, docNo: String(r.Document_No || ''), description: String(r.Description || ''), amount: Number(r.Amount) || 0,
+      balType: useSource ? src : balType, balNo: useSource ? String(r.Source_No) : balNo, reversed: !!r.Reversed,
+    };
+  });
 }
 
 // Saldo de la cuenta en BC antes de una fecha (suma de todos sus movimientos anteriores)
@@ -263,11 +322,11 @@ export async function journalByCode(ctx: BcContext, code: string) {
 }
 
 // Líneas que ya están en el lote (sin registrar), con el importe visto desde el banco
-export async function batchLines(ctx: BcContext, journalId: string, bankNo: string): Promise<BatchLine[]> {
+export async function batchLines(ctx: BcContext, journalId: string, bankNo: string, bankType: AccountType = 'Bank Account'): Promise<BatchLine[]> {
   const rows = await bcFetchAll(`${ctx.apiBase}/journals(${journalId})/journalLines`, ctx.token);
   return rows.map((r: any) => {
     const amount = Number(r.amount) || 0;
-    const isBankAccount = r.accountType === 'Bank Account' && r.accountNumber === bankNo;
+    const isBankAccount = (r.accountType === bankType || (bankType === 'G/L Account' && r.accountType === 'G_L_Account')) && r.accountNumber === bankNo;
     return { date: r.postingDate, bankAmount: isBankAccount ? amount : -amount, docNo: String(r.documentNumber || ''), description: String(r.description || '') };
   });
 }
@@ -477,7 +536,7 @@ function learnRules(movements: Movement[], matched: Map<number, LedgerEntry[]>, 
   const byIban = new Map<string, Rule[]>();
   const byName = new Map<string, Rule[]>();
   for (const m of movements) {
-    const entries = (matched.get(m.idx) || []).filter(e => !(e.balType === 'Bank Account' && e.balNo === bankNo));
+    const entries = (matched.get(m.idx) || []).filter(e => e.balNo !== bankNo);
     if (!entries.length) continue;
     const main = entries.reduce((a, b) => (Math.abs(b.amount) > Math.abs(a.amount) ? b : a));
     const accountType = toAccountType(main.balType);
@@ -528,7 +587,7 @@ const words = (s: string, own: Set<string>) => new Set(normName(s).split(' ').fi
 // misma cuenta en el mismo documento) y, por ese importe y ±3 días, el bueno con otra cuenta (TRAMISEC: VE-00078
 // anulado → UPS VE-00010): el texto anulado vale para la cuenta buena
 export function bookings(history: LedgerEntry[], bankNo: string): Booking[] {
-  const valid = history.filter(e => toAccountType(e.balType) && e.balNo && !(e.balType === 'Bank Account' && e.balNo === bankNo));
+  const valid = history.filter(e => toAccountType(e.balType) && e.balNo && e.balNo !== bankNo);
   const cancelled = new Set<number>();
   const byDoc = new Map<string, LedgerEntry[]>();
   for (const e of valid) byDoc.set(e.docNo, [...(byDoc.get(e.docNo) || []), e]);
@@ -874,7 +933,7 @@ export async function templateName(ctx: BcContext, journalId: string) {
 // Crea las líneas (sin registrar) con el banco como contrapartida. Las de un mismo movimiento comparten nº de documento;
 // sin nº, BC pone el siguiente de la serie del lote. Tipo de documento y liquidación (no están en la API v2) se ponen
 // después en la página General_Journals_Excel.
-export async function sendToBatch(ctx: BcContext, journal: { id: string; code: string }, bankNo: string, movements: SendMovement[]) {
+export async function sendToBatch(ctx: BcContext, journal: { id: string; code: string }, bankNo: string, movements: SendMovement[], bankType: AccountType = 'Bank Account') {
   const base = `${ctx.apiBase}/journals(${journal.id})/journalLines`;
   const created: { id: string; lineNumber: number; documentNumber: string; docType: string; applies?: { type: string; no: string } }[] = [];
   try {
@@ -883,7 +942,7 @@ export async function sendToBatch(ctx: BcContext, journal: { id: string; code: s
       for (const l of mv.lines) {
         const r = await bcRequest('POST', base, ctx.token, {
           accountType: l.accountType, accountNumber: l.accountNo, postingDate: mv.date, ...(docNo ? { documentNumber: docNo } : {}),
-          amount: -r2(l.amount), description: l.description.substring(0, 100), balanceAccountType: 'Bank Account', balancingAccountNumber: bankNo,
+          amount: -r2(l.amount), description: l.description.substring(0, 100), balanceAccountType: bankType, balancingAccountNumber: bankNo,
         });
         docNo = docNo || String(r.documentNumber || '');
         const party = l.accountType === 'Customer' || l.accountType === 'Vendor';

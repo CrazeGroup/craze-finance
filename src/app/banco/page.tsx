@@ -9,7 +9,7 @@ import type { AccountType, MovementResult, SuggestedLine } from '@/lib/banco';
 
 // BANCO: sube el extracto del banco (CSV o Excel), cuadra los movimientos con las Bank Account Ledger Entries de la cuenta elegida
 // y sugiere las líneas del General Journal de los que faltan, para enviarlas al lote del banco (p. ej. SPARKASSE).
-type Bank = { number: string; name: string; iban: string; currency: string };
+type Bank = { number: string; name: string; iban: string; currency: string; kind?: AccountType };
 type Journal = { code: string; name: string; bankNo: string };
 type Row = MovementResult & { selected: boolean; documentNo: string; lines: SuggestedLine[] };
 type Filter = 'new' | 'batch' | 'posted' | 'all';
@@ -205,7 +205,7 @@ export default function BancoPage() {
           <label className="text-xs font-semibold text-gray-500 uppercase tracking-wider">
             Bank Account
             <select value={bankNo} onChange={e => chooseBank(e.target.value)} className={`${input} block mt-1 normal-case tracking-normal font-normal min-w-72`}>
-              {banks.map(b => <option key={b.number} value={b.number}>{b.number} · {b.name}{b.currency ? ` (${b.currency})` : ''}</option>)}
+              {banks.map(b => <option key={b.number} value={b.number}>{b.number} · {b.name}{b.currency ? ` (${b.currency})` : ''}{b.kind === 'G/L Account' ? ` · ${t('credit card')}` : ''}</option>)}
             </select>
           </label>
           <label className="text-xs font-semibold text-gray-500 uppercase tracking-wider">
@@ -275,7 +275,7 @@ export default function BancoPage() {
                 ))}
               </div>
               <p className="text-xs text-gray-500">
-                {t('Matched with {n} Bank Ledger Entries of {bank} since {date}', { n: info?.entries, bank: bankNo, date: info ? fdate(info.from) : '' })}
+                {t(banks.find(b => b.number === bankNo)?.kind === 'G/L Account' ? 'Matched with {n} G/L entries of card account {bank} since {date}' : 'Matched with {n} Bank Ledger Entries of {bank} since {date}', { n: info?.entries, bank: bankNo, date: info ? fdate(info.from) : '' })}
                 {journalCode ? ` ${t('and with the pending lines of batch {code}', { code: journalCode })}` : ''}.
                 {info?.cutoff?.until && <> {t('BC balance = statement up to')} <b>{fdate(info.cutoff.until)}</b> ({fmt(info.cutoff.balance)}): {t('everything before is taken as posted.')}</>}
                 {info?.cutoff && info.cutoff.last.date !== info.cutoff.until && (

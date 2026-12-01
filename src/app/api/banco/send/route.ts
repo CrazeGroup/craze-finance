@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
-import { getBcContext } from '@/lib/bcClient';
+import { bcFetchAll, getBcContext, odataUrl } from '@/lib/bcClient';
 import { journalByCode, sendToBatch, type SendMovement } from '@/lib/banco';
 import { logAction } from '@/lib/logger';
 
@@ -29,7 +29,9 @@ export async function POST(req: Request) {
 
     const ctx = await getBcContext(companyId);
     const journal = await journalByCode(ctx, body.journalCode);
-    const result = await sendToBatch(ctx, journal, body.bankNo, body.movements);
+    // Contrapartida: la cuenta de banco, o la cuenta contable de la tarjeta (lote C.C.ASCHEN → 4600998)
+    const isBank = (await bcFetchAll(odataUrl(`${ctx.apiBase}/bankAccounts`, { $filter: `number eq '${body.bankNo.replace(/'/g, "''")}'`, $select: 'number' }), ctx.token).catch(() => [])).length > 0;
+    const result = await sendToBatch(ctx, journal, body.bankNo, body.movements, isBank ? 'Bank Account' : 'G/L Account');
     await logAction('BANCO: lines sent to the General Journal', `${journal.code} · bank ${body.bankNo} · transactions: ${body.movements.length} · lines: ${result.lines}`, companyId);
     return NextResponse.json(result);
   } catch (error: any) {

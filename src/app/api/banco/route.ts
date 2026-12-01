@@ -3,7 +3,7 @@ import { cookies } from 'next/headers';
 import prisma from '@/lib/prisma';
 import { bcFetchAll, getBcContext, odataUrl } from '@/lib/bcClient';
 import {
-  bankBalanceBefore, balanceCutoff, bankLedgerEntries, batchLines, journalByCode, matchBatch, matchMovements, openEntries, parseBankFile, collapseGroups, suggest,
+  bankBalanceBefore, balanceCutoff, bankLedgerEntries, glLedgerEntries, batchLines, journalByCode, matchBatch, matchMovements, openEntries, parseBankFile, collapseGroups, suggest,
   type MovementResult, type Party,
 } from '@/lib/banco';
 
@@ -38,7 +38,12 @@ export async function GET() {
     for (const v of vendors) if (v.bcId) names[`Vendor|${v.bcId}`] = v.name;
     return NextResponse.json({
       names,
-      banks: banks.filter((b: any) => !b.blocked).map((b: any) => ({ number: b.number, name: b.displayName, iban: String(b.iban || '').replace(/\s/g, '').toUpperCase(), currency: b.currencyCode })),
+      banks: [
+        ...banks.filter((b: any) => !b.blocked).map((b: any) => ({ number: b.number, name: b.displayName, iban: String(b.iban || '').replace(/\s/g, '').toUpperCase(), currency: b.currencyCode, kind: 'Bank Account' })),
+        // Tarjetas de crédito: lotes con contrapartida en una cuenta contable (C.C.ASCHEN → 4600998 TARJ. VISA …)
+        ...[...new Set((journals as any[]).map(j => String(j.balancingAccountNumber || '')).filter(n => n && !banks.some((b: any) => b.number === n) && names[`G/L Account|${n}`]))]
+          .map(n => ({ number: n, name: names[`G/L Account|${n}`], iban: '', currency: '', kind: 'G/L Account' })),
+      ],
       journals: journals.map((j: any) => ({ code: j.code, name: j.displayName, bankNo: j.balancingAccountNumber })),
     });
   } catch (error: any) {
@@ -66,18 +71,21 @@ export async function POST(req: Request) {
     if (!parsed.length) return NextResponse.json({ error: `The file only has vorgemerkt transactions (${held.length}, held and not yet charged to the account): there is nothing to post.` }, { status: 400 });
 
     const ctx = await getBcContext(companyId);
+    // Cuenta de banco o cuenta contable de una tarjeta (extracto de tarjeta de Sabadell)
+    const isBank = (await bcFetchAll(odataUrl(`${ctx.apiBase}/bankAccounts`, { $filter: `number eq '${bankNo.replace(/'/g, "''")}'`, $select: 'number' }), ctx.token).catch(() => [])).length > 0;
+    const bankType = isBank ? 'Bank Account' as const : 'G/L Account' as const;
     const from = new Date(Date.parse(parsed.reduce((a, m) => (m.date < a ? m.date : a), parsed[0].date)) - 10 * 86400000).toISOString().slice(0, 10);
     const journal = journalCode ? await journalByCode(ctx, journalCode) : null;
     // Para cuadrar, desde 10 días antes del extracto; para sugerir, los últimos 12 meses (o desde el extracto si es anterior)
     const yearAgo = new Date(Date.now() - 365 * 86400000).toISOString().slice(0, 10);
     const start = from < yearAgo ? from : yearAgo;
     const [history, open, inBatch, customers, vendors, opening] = await Promise.all([
-      bankLedgerEntries(ctx, bankNo, start),
+      isBank ? bankLedgerEntries(ctx, bankNo, start) : glLedgerEntries(ctx, bankNo, start),
       openEntries(ctx).catch(() => []),
-      journal ? batchLines(ctx, journal.id, bankNo) : Promise.resolve([]),
+      journal ? batchLines(ctx, journal.id, bankNo, bankType) : Promise.resolve([]),
       prisma.customer.findMany({ where: { companyId }, select: { bcId: true, name: true } }),
       prisma.vendor.findMany({ where: { companyId }, select: { bcId: true, name: true } }),
-      bankBalanceBefore(ctx, bankNo, start).catch(() => null),
+      isBank ? bankBalanceBefore(ctx, bankNo, start).catch(() => null) : Promise.resolve(null),
     ]);
     // Si el extracto trae saldo: hasta la última fecha en que el saldo de BC es igual, no hay nada que registrar
     const cutoff = opening == null ? null : balanceCutoff(parsed, history, opening, start);
@@ -114,10 +122,18 @@ export async function POST(req: Request) {
     const bank = await bcFetchAll(odataUrl(`${ctx.apiBase}/bankAccounts`, { $filter: `number eq '${bankNo.replace(/'/g, "''")}'`, $select: 'iban' }), ctx.token).catch(() => []);
     const bankIban = String(bank[0]?.iban || '').replace(/\s/g, '').toUpperCase();
     const fileAccount = movements[0].account;
-    const warning = bankIban && fileAccount && bankIban !== fileAccount ? `The statement is for account ${fileAccount}, but BC account ${bankNo} has IBAN ${bankIban}.` : '';
+    let warning = bankIban && fileAccount && bankIban !== fileAccount && !fileAccount.startsWith('CARD:') ? `The statement is for account ${fileAccount}, but BC account ${bankNo} has IBAN ${bankIban}.` : '';
+    // Extracto de tarjeta: la cuenta elegida debe ser la de la tarjeta de ese titular (TARJ. VISA MICHAEL ASCHENBRENNER)
+    if (fileAccount.startsWith('CARD:')) {
+      const holder = movements[0].text.replace(/^TARJ\.\s*/, '');
+      const acc = (await bcFetchAll(odataUrl(`${ctx.apiBase}/accounts`, { $filter: `number eq '${bankNo.replace(/'/g, "''")}'`, $select: 'displayName' }), ctx.token).catch(() => []))[0]?.displayName || '';
+      const words = holder.toLowerCase().split(/[\s,]+/).filter(w => w.length >= 4);
+      if (isBank) warning = `This is a credit card statement (card …${fileAccount.slice(5)}${holder ? `, ${holder}` : ''}): choose the card's account (batch C.C.…), not a bank account.`;
+      else if (words.length && !words.some(w => String(acc).toLowerCase().includes(w))) warning = `The card statement is for ${holder} (card …${fileAccount.slice(5)}), but ${bankNo} is ${acc}.`;
+    }
 
     return NextResponse.json({
-      bankNo, journalCode: journal?.code || '', from, warning, cutoff, entries: entries.length, movements: results,
+      bankNo, bankType, card: movements[0].account.startsWith('CARD:') ? movements[0].account.slice(5) : '', journalCode: journal?.code || '', from, warning, cutoff, entries: entries.length, movements: results,
       held: held.map(m => ({ date: m.date, valueDate: m.valueDate, name: m.name, purpose: m.purpose, amount: m.amount })),
     });
   } catch (error: any) {
