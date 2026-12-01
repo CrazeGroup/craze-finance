@@ -26,6 +26,11 @@ export default function Sidebar({ permissions = [], username = '', authEnabled =
     return () => clearInterval(t);
   }, [pathname]);
   const router = useRouter();
+  // Permisos cambiados por un administrador: se recogen al cambiar de página (renueva la cookie y refresca el menú)
+  useEffect(() => {
+    if (!authEnabled || pathname === '/login') return;
+    fetch('/api/auth/refresh', { cache: 'no-store' }).then(r => r.json()).then(d => { if (d.changed) router.refresh(); }).catch(() => {});
+  }, [pathname]); // eslint-disable-line react-hooks/exhaustive-deps
   const { selectedCompany, setSelectedCompany } = useCompany();
   const { lang, setLang } = useLanguage();
   const { t } = useT();

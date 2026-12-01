@@ -1,6 +1,9 @@
 // EDEKA EDI (/edeka-invoices)
 const es: Record<string, string> = {
   'EDEKA EDI': 'EDEKA EDI',
+  'Automatic queue: every 2 hours the invoices not sent yet and without warnings are sent to Transus. Those with warnings wait here to be reviewed and sent by hand.': 'Cola automática: cada 2 horas se envían a Transus las facturas no enviadas y sin avisos. Las que tienen avisos esperan aquí para revisarlas y enviarlas a mano.',
+  'Last run {date}: {sent} sent, {skipped} waiting for review, {failed} failed.': 'Última ejecución {date}: {sent} enviadas, {skipped} esperando revisión, {failed} con error.',
+  'The queue has not run yet.': 'La cola aún no se ha ejecutado.',
   'EDEKA EDI (invoices to EDEKA via Transus)': 'EDEKA EDI (facturas a EDEKA por Transus)',
   'EDEKA invoices from BC as Transus XML: gross prices, DI/EAB/TD discounts at invoice level and FSDU with their consumer units.': 'Facturas de EDEKA desde BC como XML de Transus: precios brutos, descuentos DI/EAB/TD a nivel de factura y FSDU con sus unidades de consumo.',
   'The EDEKA Send Invoice process in Transus uses the Dynamics 365 Business Central data source: Send delivers the invoice to EDEKA, even as a test message (marked as test). Do not send invoices that were already typed in Transus Online.': 'El proceso Send Invoice de EDEKA en Transus usa la fuente Dynamics 365 Business Central: Send entrega la factura a EDEKA, también como mensaje de prueba (marcado como prueba). No envíes facturas que ya se hayan tecleado en Transus Online.',

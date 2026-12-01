@@ -305,3 +305,41 @@ export async function markEdekaManual(company: string, items: { no: string; at: 
   }
   return { marked, skipped };
 }
+
+// ---------- Cola de envío automático ----------
+// GitHub Actions (edeka-queue.yml) llama cada 2 horas a POST /api/edeka-invoices {action: 'sendPending'}: se envían a
+// Transus las facturas a EDEKA desde EDEKA_MANUAL_BEFORE que no se han enviado (ni desde la app ni a mano) ni están
+// abonadas del todo. Solo las que no tienen ningún aviso (el redondeo absorbido por el primer descuento no cuenta); las
+// demás se quedan para enviarlas a mano desde la página tras revisarlas. Resultado de la última ejecución en
+// ApiConfig edeka:queue:<empresa>
+export const queueKey = (company: string) => `edeka:queue:${company}`;
+export type QueueRun = { at: string; sent: { no: string; transactionId: string }[]; skipped: { no: string; reason: string }[]; failed: { no: string; error: string }[]; pending: number };
+const HARMLESS = /^Rounding difference of /;
+export async function sendPendingEdeka(company: string, by: string, budgetMs = 240_000): Promise<QueueRun> {
+  const started = Date.now();
+  const today = new Date().toISOString().substring(0, 10);
+  const list = await listEdekaInvoices(company, EDEKA_MANUAL_BEFORE, today);
+  const todo = list.filter(r => !r.sent && !r.credit?.full).sort((a, b) => (a.date < b.date ? -1 : 1));
+  const run: QueueRun = { at: new Date().toISOString(), sent: [], skipped: [], failed: [], pending: 0 };
+  for (const r of todo) {
+    if (Date.now() - started > budgetMs) { run.pending++; continue; }
+    try {
+      // Justo antes de enviar: que nadie la haya enviado mientras tanto desde la página
+      if (await prisma.apiConfig.findUnique({ where: { key: sentKey(company, r.no) } })) continue;
+      const build = await buildEdekaInvoice(company, r.no);
+      const blocking = build.warnings.filter(w => !HARMLESS.test(w));
+      if (blocking.length) { run.skipped.push({ no: r.no, reason: blocking.join(' · ').substring(0, 400) }); continue; }
+      const res = await sendEdekaInvoice(company, r.no, false, by);
+      run.sent.push({ no: r.no, transactionId: res.transactionId });
+    } catch (e: any) {
+      run.failed.push({ no: r.no, error: String(e?.message || e).substring(0, 400) });
+    }
+  }
+  const config = JSON.stringify(run);
+  await prisma.apiConfig.upsert({ where: { key: queueKey(company) }, update: { config }, create: { key: queueKey(company), url: '', config } });
+  return run;
+}
+export async function lastQueueRun(company: string): Promise<QueueRun | null> {
+  const row = await prisma.apiConfig.findUnique({ where: { key: queueKey(company) } });
+  return row ? JSON.parse(row.config || 'null') : null;
+}

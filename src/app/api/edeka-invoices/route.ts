@@ -1,11 +1,11 @@
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
-import { listEdekaInvoices, buildEdekaInvoice, sendEdekaInvoice, markEdekaManual } from '@/lib/edekaInvoice';
+import { listEdekaInvoices, buildEdekaInvoice, sendEdekaInvoice, markEdekaManual, sendPendingEdeka, lastQueueRun } from '@/lib/edekaInvoice';
 import { getSession } from '@/lib/auth';
 import { logAction } from '@/lib/logger';
 
 export const dynamic = 'force-dynamic';
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 const company = async () => {
   const c = (await cookies()).get('craze_selected_company')?.value || 'CRAZE';
@@ -23,7 +23,7 @@ export async function GET(req: Request) {
     const today = new Date().toISOString().substring(0, 10);
     const from = sp.get('from') || `${today.substring(0, 8)}01`;
     const to = sp.get('to') || today;
-    return NextResponse.json({ company: co, from, to, invoices: await listEdekaInvoices(co, from, to) });
+    return NextResponse.json({ company: co, from, to, invoices: await listEdekaInvoices(co, from, to), queue: await lastQueueRun(co).catch(() => null) });
   } catch (e: any) {
     return NextResponse.json({ error: e.message || String(e) }, { status: 500 });
   }
@@ -35,6 +35,15 @@ export async function POST(req: Request) {
     const body = await req.json();
     const { no, test, confirm } = body;
     // {action: 'markManual', invoices: [{no, at, messageId}]}: facturas ya enviadas a mano en Transus Online
+    // {action: 'sendPending'}: cola automática (GitHub Actions cada 2 h): envía las no enviadas sin avisos
+    if (body.action === 'sendPending') {
+      const co = await company();
+      const r = await sendPendingEdeka(co, 'Automatic queue');
+      if (r.sent.length || r.failed.length) {
+        await logAction('EDEKA queue: invoices sent to Transus', `${r.sent.length} sent${r.sent.length ? ` (${r.sent.map(s => `${s.no} · ${s.transactionId}`).join(', ')})` : ''} · ${r.skipped.length} with warnings left for manual review · ${r.failed.length} failed${r.failed.length ? ` (${r.failed.map(f => `${f.no}: ${f.error}`).join(' | ')})` : ''}`.substring(0, 2000));
+      }
+      return NextResponse.json(r);
+    }
     if (body.action === 'markManual') {
       if (!Array.isArray(body.invoices)) return NextResponse.json({ error: 'Missing invoices' }, { status: 400 });
       const co = await company();

@@ -18,6 +18,7 @@ type Build = {
   totals: { lines: number; discounts: number; base: number; vat: number; total: number; vatPct: number };
   bc: { base: number; vat: number; total: number };
 };
+type QueueRun = { at: string; sent: { no: string; transactionId: string }[]; skipped: { no: string; reason: string }[]; failed: { no: string; error: string }[]; pending: number };
 
 export default function EdekaInvoicesPage() {
   const { t, tx, locale } = useT();
@@ -35,6 +36,7 @@ export default function EdekaInvoicesPage() {
   const [onlyPending, setOnlyPending] = useState(false);
   const [sending, setSending] = useState<string | null>(null);
   const [showXml, setShowXml] = useState(false);
+  const [queue, setQueue] = useState<QueueRun | null>(null);
 
   const n2 = (v: number) => v.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const fmtDate = (d: string) => (d ? new Date(`${d}T00:00:00`).toLocaleDateString(locale) : '');
@@ -45,7 +47,7 @@ export default function EdekaInvoicesPage() {
       const res = await fetch(`/api/edeka-invoices?from=${from}&to=${to}`, { cache: 'no-store' });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
-      setRows(data.invoices || []);
+      setRows(data.invoices || []); setQueue(data.queue || null);
     } catch (e: any) { setError(e.message || String(e)); } finally { setLoading(false); }
   };
   useEffect(() => { load(); }, [selectedCompany]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -113,6 +115,18 @@ export default function EdekaInvoicesPage() {
 
       <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
         {t('The EDEKA Send Invoice process in Transus uses the Dynamics 365 Business Central data source: Send delivers the invoice to EDEKA, even as a test message (marked as test). Do not send invoices that were already typed in Transus Online.')}
+      </div>
+
+      {/* Cola automática: cada 2 horas se envían las no enviadas sin avisos; las que tienen avisos esperan revisión */}
+      <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm text-indigo-950 space-y-1">
+        <p className="font-semibold">{t('Automatic queue: every 2 hours the invoices not sent yet and without warnings are sent to Transus. Those with warnings wait here to be reviewed and sent by hand.')}</p>
+        {queue ? (
+          <>
+            <p>{t('Last run {date}: {sent} sent, {skipped} waiting for review, {failed} failed.', { date: new Date(queue.at).toLocaleString(locale), sent: queue.sent.length, skipped: queue.skipped.length, failed: queue.failed.length })}</p>
+            {queue.skipped.map(x => <p key={x.no} className="text-xs text-amber-800 flex gap-1"><AlertTriangle size={13} className="shrink-0 mt-0.5" /><b>{x.no}</b> {x.reason.split(' · ').map(w => tx(w)).join(' · ')}</p>)}
+            {queue.failed.map(x => <p key={x.no} className="text-xs text-red-700 flex gap-1"><AlertTriangle size={13} className="shrink-0 mt-0.5" /><b>{x.no}</b> {tx(x.error)}</p>)}
+          </>
+        ) : <p className="text-xs">{t('The queue has not run yet.')}</p>}
       </div>
 
       <div className="flex flex-wrap items-end gap-3">
