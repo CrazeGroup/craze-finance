@@ -6,7 +6,8 @@ on:
   # Cada 2 horas (horas pares UTC = impares en Madrid en invierno: 13:00, 15:00…). Empieza el 01/12/2026 a las 13:00
   # (Madrid) = 12:00 UTC, confirmado por el usuario, incluidas las 3 facturas de octubre a Hessenring
   schedule:
-    - cron: '0 */2 * * *'
+    # (minuto 17: GitHub retrasa o se salta las ejecuciones en punto; la de las 12:00 UTC del 01/12 no llegó a salir)
+    - cron: '17 */2 * * *'
   workflow_dispatch:
 
 jobs:

@@ -37,6 +37,7 @@ export default function EdekaInvoicesPage() {
   const [sending, setSending] = useState<string | null>(null);
   const [showXml, setShowXml] = useState(false);
   const [queue, setQueue] = useState<QueueRun | null>(null);
+  const [held, setHeld] = useState<string[]>([]);
 
   const n2 = (v: number) => v.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const fmtDate = (d: string) => (d ? new Date(`${d}T00:00:00`).toLocaleDateString(locale) : '');
@@ -47,11 +48,18 @@ export default function EdekaInvoicesPage() {
       const res = await fetch(`/api/edeka-invoices?from=${from}&to=${to}`, { cache: 'no-store' });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
-      setRows(data.invoices || []); setQueue(data.queue || null);
+      setRows(data.invoices || []); setQueue(data.queue || null); setHeld(data.held || []);
     } catch (e: any) { setError(e.message || String(e)); } finally { setLoading(false); }
   };
   useEffect(() => { load(); }, [selectedCompany]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Retener / liberar: la cola automática no envía las retenidas (se están validando)
+  const toggleHold = async (no: string) => {
+    const hold = !held.includes(no);
+    const res = await fetch('/api/edeka-invoices', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'hold', no, hold }) });
+    if (res.ok) setHeld(h => (hold ? [...h, no] : h.filter(x => x !== no)));
+    else setError((await res.json().catch(() => ({}))).error || t('Error'));
+  };
   const preview = async (no: string, force = false) => {
     if (open === no && !force) { setOpen(null); return; }
     setOpen(no); setShowXml(false);
@@ -175,10 +183,11 @@ export default function EdekaInvoicesPage() {
                       <td className="p-3 text-right font-semibold">{n2(r.amount)}</td>
                       <td className="p-3 text-xs">{r.credit && <div className={`font-bold ${r.credit.full ? 'text-red-700' : 'text-amber-700'}`}>{t(r.credit.full ? 'Credited by {nos}' : 'Partly credited by {nos}', { nos: r.credit.memos.map(m => m.no).join(', ') })}</div>}{r.sent?.manual ? <span className="text-green-700 font-bold" title={r.sent.transactionId ? `Message ID ${r.sent.transactionId}` : undefined}>{r.sent.at ? t('Sent by hand in Transus {date}', { date: new Date(`${r.sent.at}T00:00:00`).toLocaleDateString(locale) }) : t('Sent by hand in Transus')}</span>
                         : r.sent ? <span className="text-green-700 font-bold">{t('Sent {date}', { date: new Date(r.sent.at).toLocaleDateString(locale) })}{r.sent.test ? ` (${t('test')})` : ''}</span> : r.credit?.full ? <span className="inline-block rounded bg-red-100 px-1.5 py-0.5 text-red-800 font-bold">{t('Credited: do not send')}</span>
-                        : <span className="text-gray-500">{t('Not sent')}</span>}</td>
+                        : <span className="text-gray-500">{t('Not sent')}</span>}{!r.sent && held.includes(r.no) && <div className="mt-0.5 inline-block rounded bg-amber-100 px-1.5 py-0.5 text-amber-800 font-bold">{t('On hold: the queue does not send it')}</div>}</td>
                       <td className="p-3 whitespace-nowrap" onClick={e => e.stopPropagation()}>
                         <button onClick={() => download(r.no)} className="inline-flex items-center gap-1 px-2 py-1 rounded border border-gray-200 text-xs font-semibold hover:bg-gray-100 mr-1" title={t('Download XML')}><Download size={12} /> XML</button>
                         <button disabled={sending !== null || !!r.credit?.full || !!r.sent?.manual} title={r.credit?.full ? t('Credited invoices are not sent') : r.sent?.manual ? t('Already sent by hand in Transus Online') : undefined} onClick={() => send(r)} className="inline-flex items-center gap-1 px-2 py-1 rounded border border-indigo-200 text-indigo-800 text-xs font-semibold hover:bg-indigo-50 disabled:opacity-50"><Send size={12} /> {sending === r.no ? t('Sending…') : t('Send')}</button>
+                        {!r.sent && !r.credit?.full && <button onClick={() => toggleHold(r.no)} title={t('The automatic queue does not send invoices on hold')} className="ml-1 inline-flex items-center gap-1 px-2 py-1 rounded border border-amber-200 text-amber-800 text-xs font-semibold hover:bg-amber-50">{held.includes(r.no) ? t('Release') : t('Hold')}</button>}
                       </td>
                     </tr>
                     {open === r.no && (

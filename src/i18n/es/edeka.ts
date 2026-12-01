@@ -65,5 +65,11 @@ const es: Record<string, string> = {
   'Fully credited by {nos}: do not send it': 'Abonada por completo por {nos}: no la envíes',
   'Partly credited by {nos} ({amount})': 'Abonada en parte por {nos} ({amount})',
   'Missing invoice or confirmation': 'Falta la factura o la confirmación',
+  'On hold: the queue does not send it': 'Retenida: la cola no la envía',
+  'The automatic queue does not send invoices on hold': 'La cola automática no envía las facturas retenidas',
+  'Release': 'Liberar',
+  'Hold': 'Retener',
+  'On hold (being validated): send it by hand or release it': 'Retenida (en validación): envíala a mano o libérala',
+  'Missing invoice': 'Falta la factura',
 };
 export default es;

@@ -327,6 +327,11 @@ export async function markEdekaManual(company: string, items: { no: string; at: 
 // demás se quedan para enviarlas a mano desde la página tras revisarlas. Resultado de la última ejecución en
 // ApiConfig edeka:queue:<empresa>
 export const queueKey = (company: string) => `edeka:queue:${company}`;
+export const holdKey = (company: string, no: string) => `edeka:hold:${company}:${no}`;
+export async function setEdekaHold(company: string, no: string, hold: boolean, by: string) {
+  if (hold) await prisma.apiConfig.upsert({ where: { key: holdKey(company, no) }, update: { config: JSON.stringify({ by, at: new Date().toISOString() }) }, create: { key: holdKey(company, no), url: '', config: JSON.stringify({ by, at: new Date().toISOString() }) } });
+  else await prisma.apiConfig.deleteMany({ where: { key: holdKey(company, no) } });
+}
 export type QueueRun = { at: string; sent: { no: string; transactionId: string }[]; skipped: { no: string; reason: string }[]; failed: { no: string; error: string }[]; pending: number };
 const HARMLESS = /^Rounding difference of /;
 export async function sendPendingEdeka(company: string, by: string, budgetMs = 240_000): Promise<QueueRun> {
@@ -340,6 +345,8 @@ export async function sendPendingEdeka(company: string, by: string, budgetMs = 2
     try {
       // Justo antes de enviar: que nadie la haya enviado mientras tanto desde la página
       if (await prisma.apiConfig.findUnique({ where: { key: sentKey(company, r.no) } })) continue;
+      // Retenidas a mano (se están validando): la cola no las envía hasta que se liberen
+      if (await prisma.apiConfig.findUnique({ where: { key: holdKey(company, r.no) } })) { run.skipped.push({ no: r.no, reason: 'On hold (being validated): send it by hand or release it' }); continue; }
       const build = await buildEdekaInvoice(company, r.no);
       const blocking = build.warnings.filter(w => !HARMLESS.test(w));
       if (blocking.length) { run.skipped.push({ no: r.no, reason: blocking.join(' · ').substring(0, 400) }); continue; }

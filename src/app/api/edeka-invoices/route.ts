@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
-import { edekaAudit, listEdekaInvoices, buildEdekaInvoice, sendEdekaInvoice, markEdekaManual, sendPendingEdeka, lastQueueRun } from '@/lib/edekaInvoice';
+import { edekaAudit, listEdekaInvoices, buildEdekaInvoice, sendEdekaInvoice, markEdekaManual, sendPendingEdeka, lastQueueRun, setEdekaHold, holdKey } from '@/lib/edekaInvoice';
 import { getSession } from '@/lib/auth';
 import { logAction } from '@/lib/logger';
 
@@ -24,7 +24,9 @@ export async function GET(req: Request) {
     const today = new Date().toISOString().substring(0, 10);
     const from = sp.get('from') || `${today.substring(0, 8)}01`;
     const to = sp.get('to') || today;
-    return NextResponse.json({ company: co, from, to, invoices: await listEdekaInvoices(co, from, to), queue: await lastQueueRun(co).catch(() => null) });
+    const prisma = (await import('@/lib/prisma')).default;
+    const held = (await prisma.apiConfig.findMany({ where: { key: { startsWith: holdKey(co, '') } }, select: { key: true } })).map(r => r.key.slice(holdKey(co, '').length));
+    return NextResponse.json({ company: co, from, to, invoices: await listEdekaInvoices(co, from, to), queue: await lastQueueRun(co).catch(() => null), held });
   } catch (e: any) {
     return NextResponse.json({ error: e.message || String(e) }, { status: 500 });
   }
@@ -44,6 +46,14 @@ export async function POST(req: Request) {
         await logAction('EDEKA queue: invoices sent to Transus', `${r.sent.length} sent${r.sent.length ? ` (${r.sent.map(s => `${s.no} · ${s.transactionId}`).join(', ')})` : ''} · ${r.skipped.length} with warnings left for manual review · ${r.failed.length} failed${r.failed.length ? ` (${r.failed.map(f => `${f.no}: ${f.error}`).join(' | ')})` : ''}`.substring(0, 2000));
       }
       return NextResponse.json(r);
+    }
+    // {action: 'hold', no, hold: boolean}: retiene una factura para que la cola no la envíe (se está validando)
+    if (body.action === 'hold') {
+      if (!body.no) return NextResponse.json({ error: 'Missing invoice' }, { status: 400 });
+      const co = await company();
+      await setEdekaHold(co, String(body.no), body.hold !== false, (await getSession())?.username || '');
+      await logAction(body.hold !== false ? 'EDEKA invoice held from the queue' : 'EDEKA invoice released to the queue', String(body.no));
+      return NextResponse.json({ ok: true });
     }
     if (body.action === 'markManual') {
       if (!Array.isArray(body.invoices)) return NextResponse.json({ error: 'Missing invoices' }, { status: 400 });
