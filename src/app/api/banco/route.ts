@@ -121,7 +121,7 @@ export async function POST(req: Request) {
       for (const m of movements) {
         if (matched.has(m.idx)) continue;
         let sg = suggestions.get(m.idx);
-        if (!sg && fallback && m.amount < 0) {
+        if ((!sg || !sg.lines.some(l => l.accountNo)) && fallback && m.amount < 0) {
           sg = { documentNo: '', source: 'Card', note: `"${m.purpose}" is not in this card's history: proposed the card's general expenses account (${fallback.n} charges). Check it, or choose the vendor.`, lines: [{ accountType: fallback.b.balType, accountNo: fallback.b.balNo, accountName: '', description: '', amount: m.amount }] };
           suggestions.set(m.idx, sg);
           cardDoubt.add(m.idx);
