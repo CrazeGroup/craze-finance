@@ -3,7 +3,7 @@ import { cookies } from 'next/headers';
 import prisma from '@/lib/prisma';
 import { bcFetchAll, getBcContext, odataUrl } from '@/lib/bcClient';
 import {
-  bankBalanceBefore, balanceCutoff, bankLedgerEntries, glLedgerEntries, cardCatchAll, batchLines, journalByCode, matchBatch, matchMovements, openEntries, parseBankFile, collapseGroups, suggest,
+  bankBalanceBefore, balanceCutoff, bankLedgerEntries, glLedgerEntries, cardCatchAll, normName, batchLines, journalByCode, matchBatch, matchMovements, openEntries, parseBankFile, collapseGroups, suggest,
   type MovementResult, type Party,
 } from '@/lib/banco';
 
@@ -121,6 +121,17 @@ export async function POST(req: Request) {
       for (const m of movements) {
         if (matched.has(m.idx)) continue;
         let sg = suggestions.get(m.idx);
+        // Comercios de nombre corto ("PUR" = Nando Jubany SL VE-00089): el historial por palabras pide ≥ 4 letras; aquí
+        // vale la descripción que empieza por el mismo concepto ("PUR BARCELONA"), la más reciente
+        const concept = normName(m.purpose);
+        if ((!sg || !sg.lines.some(l => l.accountNo)) && concept) {
+          const hit = history.filter(e => !e.reversed && e.balNo && e.balNo !== bankNo && e.amount < 0 && (normName(e.description) === concept || normName(e.description).startsWith(`${concept} `)))
+            .sort((a, b) => b.date.localeCompare(a.date))[0];
+          if (hit) {
+            sg = { documentNo: '', source: 'History', note: `Same as the ${hit.date.split('-').reverse().join('.')} posting "${hit.description.substring(0, 40)}"`, lines: [{ accountType: hit.balType as any, accountNo: hit.balNo, accountName: '', description: '', amount: m.amount }] };
+            suggestions.set(m.idx, sg);
+          }
+        }
         if ((!sg || !sg.lines.some(l => l.accountNo)) && fallback && m.amount < 0) {
           sg = { documentNo: '', source: 'Card', note: `"${m.purpose}" is not in this card's history: proposed the card's general expenses account (${fallback.n} charges). Check it, or choose the vendor.`, lines: [{ accountType: fallback.b.balType, accountNo: fallback.b.balNo, accountName: '', description: '', amount: m.amount }] };
           suggestions.set(m.idx, sg);
