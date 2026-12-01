@@ -12,7 +12,7 @@ export async function PUT(req: Request) {
   try {
     const body = await req.json();
     const taskId = Number(body.taskId), month = Number(body.month);
-    if (!taskId || month < 1 || month > 12) return NextResponse.json({ error: 'Invalid cell.' }, { status: 400 });
+    if (!taskId || month < 0 || month > 12) return NextResponse.json({ error: 'Invalid cell.' }, { status: 400 });
     const data: any = { updatedBy: (await getSession())?.username as string || null };
     if (body.done !== undefined) data.done = body.done === null ? null : !!body.done;
     if (body.comment !== undefined) data.comment = String(body.comment || '').trim() || null;
@@ -23,7 +23,7 @@ export async function PUT(req: Request) {
       include: { task: true },
     });
     const state = cell.done === true ? 'done' : cell.done === false ? 'pending' : 'empty';
-    await logAction('Monthly closing: cell', `Month ${MONTHS[month - 1]} ${cell.task.year} · ${cell.task.number}. ${cell.task.description}: ${state}${body.comment !== undefined ? ` · comment: ${cell.comment || '(deleted)'}` : ''}`, cell.task.companyId);
+    await logAction('Monthly closing: cell', `${month === 0 ? 'Year-end audit' : `Month ${MONTHS[month - 1]}`} ${cell.task.year} · ${cell.task.number}. ${cell.task.description}: ${state}${body.comment !== undefined ? ` · comment: ${cell.comment || '(deleted)'}` : ''}`, cell.task.companyId);
     const { task, ...rest } = cell;
     return NextResponse.json(rest);
   } catch (error: any) {

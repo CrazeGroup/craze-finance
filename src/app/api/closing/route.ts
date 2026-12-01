@@ -11,7 +11,9 @@ const params = (req: Request) => {
   const year = parseInt(searchParams.get('year') || '', 10);
   if (!CLOSING_COMPANIES.includes(company)) throw new Error('Invalid company.');
   if (!year) throw new Error('Invalid year.');
-  return { company, year };
+  // Year-End Audit Tracking (?kind=audit): mismas tablas, tareas aparte con companyId "audit:<empresa>" y el estado en el mes 0
+  const kind = searchParams.get('kind') === 'audit' ? 'audit' : 'monthly';
+  return { company: kind === 'audit' ? `audit:${company}` : company, year };
 };
 
 // Tareas del cierre de una empresa y año (?company=&year=), con sus meses, y los usuarios de la web para asignarlas

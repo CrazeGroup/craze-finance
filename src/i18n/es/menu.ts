@@ -29,6 +29,7 @@ const es: Record<string, string> = {
   'China Payments': 'Pagos China',
   'BANK': 'BANCO',
   'Month-End Close Tracking': 'Tracking Cierre Mensual',
+  'Year-End Audit Tracking': 'Tracking Cierre Anual / Auditoría',
   'Inventory (Closing)': 'Inventario (Cierre)',
   'Inventory Analysis': 'Análisis Inventario',
   'Purchase Notes': 'Notas de compra',

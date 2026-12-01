@@ -104,6 +104,7 @@ export default function Sidebar({ permissions = [], username = '', authEnabled =
     { href: '/cashflow', label: 'Cashflow', module: 'cashflow' },
     { href: '/banco', label: 'BANK', module: 'banco' },
     { href: '/cierre-mensual', label: 'Month-End Close Tracking', module: 'cierre' },
+    { href: '/cierre-anual', label: 'Year-End Audit Tracking', module: 'cierre' },
     { href: '/inventario', label: 'Inventory (Closing)', module: 'inventario' },
     { href: '/reporting', label: 'Reporting', module: 'reporting' },
     { href: '/inventory-analysis', label: 'Inventory Analysis', module: 'reporting' },
