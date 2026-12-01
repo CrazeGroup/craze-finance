@@ -70,16 +70,30 @@ export type EdekaListRow = {
 };
 
 // Facturas registradas a EDEKA (Bill-to = EDEKA Zentralhandels) en el periodo, con su estado de envío desde la app
+// Clientes del grupo EDEKA marcados en su ficha para recibir la factura por EDI (Invoice Sending Type = EDI) que no
+// se facturan a EDEKA Zentralhandels (CRZ-SI26-04326 a 1005335 EDEKA Südbayern, 01/12/2026). Vedes o NETTO ApS
+// (Dinamarca) también son EDI pero no son EDEKA: van por otros procesos de Transus
+const EDEKA_GROUP = /edeka|netto marken|budni/i;
+async function ediEdekaCustomers(ctx: BcContext) {
+  const cards = await bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/Customer_Card_Excel`, {
+    $filter: `Invoice_Sending_Type_CRZ eq 'EDI'`, $select: 'No,Name',
+  }), ctx.token).catch(() => []);
+  return cards.filter((c: any) => EDEKA_GROUP.test(c.Name || '') && c.No !== EDEKA_INVOICEE).map((c: any) => String(c.No));
+}
+
 export async function listEdekaInvoices(company: string, from: string, to: string): Promise<EdekaListRow[]> {
   const ctx = await getBcContext(company);
-  const rows = await bcFetchAll(odataUrl(`${ctx.apiBase}/salesInvoices`, {
-    $filter: `billToCustomerNumber eq '${EDEKA_INVOICEE}' and invoiceDate ge ${from} and invoiceDate le ${to}`,
-    $select: 'number,invoiceDate,customerNumber,customerName,shipToName,externalDocumentNumber,totalAmountExcludingTax,totalAmountIncludingTax,status',
-  }), ctx.token);
+  const select = 'number,invoiceDate,customerNumber,customerName,shipToName,externalDocumentNumber,totalAmountExcludingTax,totalAmountIncludingTax,status';
+  const extra = await ediEdekaCustomers(ctx);
+  const lists = await Promise.all([EDEKA_INVOICEE, ...extra].map(no => bcFetchAll(odataUrl(`${ctx.apiBase}/salesInvoices`, {
+    $filter: `billToCustomerNumber eq '${q(no)}' and invoiceDate ge ${from} and invoiceDate le ${to}`, $select: select,
+  }), ctx.token)));
+  const seen = new Set<string>();
+  const rows = lists.flat().filter((r: any) => !seen.has(r.number) && seen.add(r.number));
   // Abonos a EDEKA desde el inicio del periodo (un abono puede ser posterior al final del periodo)
-  const memos = await bcFetchAll(odataUrl(`${ctx.apiBase}/salesCreditMemos`, {
-    $filter: `billToCustomerNumber eq '${EDEKA_INVOICEE}' and creditMemoDate ge ${from}`, $select: MEMO_SELECT,
-  }), ctx.token).then(r => r.filter((m: any) => m.status !== 'Canceled')).catch(() => []);
+  const memos = (await Promise.all([EDEKA_INVOICEE, ...extra].map(no => bcFetchAll(odataUrl(`${ctx.apiBase}/salesCreditMemos`, {
+    $filter: `billToCustomerNumber eq '${q(no)}' and creditMemoDate ge ${from}`, $select: MEMO_SELECT,
+  }), ctx.token).catch(() => [])))).flat().filter((m: any) => m.status !== 'Canceled');
   const sent = await prisma.apiConfig.findMany({ where: { key: { startsWith: `edeka:sent:${company}:` } } });
   const sentMap = new Map(sent.map(s => [s.key, JSON.parse(s.config || '{}')]));
   return rows.filter((r: any) => r.status !== 'Canceled').map((r: any) => ({
