@@ -861,7 +861,7 @@ function withoutName(description: string, names: string[]) {
 
 export type SendMovement = { date: string; documentNo: string; lines: SuggestedLine[] };
 
-async function templateName(ctx: BcContext, journalId: string) {
+export async function templateName(ctx: BcContext, journalId: string) {
   const rows = await bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/workflowGenJournalBatches`, { $filter: `id eq ${journalId}`, $select: 'journalTemplateName' }), ctx.token).catch(() => []);
   return String(rows[0]?.journalTemplateName || 'ALLGEMEIN');
 }

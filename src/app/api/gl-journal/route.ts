@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { getBcContext, bcFetchAll } from '@/lib/bcClient';
 import { bcRequest } from '@/lib/bcWrite';
-import { journalByCode } from '@/lib/banco';
+import { journalByCode, templateName } from '@/lib/banco';
 import { logAction } from '@/lib/logger';
 import { getSession } from '@/lib/auth';
 
@@ -10,12 +10,20 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
 
-type Line = { date: string; documentNo: string; accountNo: string; balAccountNo: string; amount: number; description: string };
+type Line = {
+  date: string; documentNo: string; accountNo: string; balAccountNo: string; amount: number; description: string;
+  // Opcional: línea de cliente o proveedor (por defecto cuenta de mayor), que liquida un movimiento abierto
+  accountType?: 'G/L Account' | 'Customer' | 'Vendor'; appliesToDocType?: string; appliesToDocNo?: string;
+};
+const TYPES = ['G/L Account', 'Customer', 'Vendor'];
+const q = (s: string) => s.replace(/'/g, "''");
 const isDate = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d);
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
-// Reclasificaciones cuenta contable → cuenta contable: añade líneas SIN registrar al lote del diario general.
-// { journalCode, lines: [{ date, documentNo, accountNo, balAccountNo, amount, description }], force? }
+// Añade líneas SIN registrar al lote del diario general, con contrapartida en una cuenta de mayor: reclasificaciones
+// cuenta → cuenta, o líneas de cliente/proveedor que liquidan un movimiento abierto (p. ej. anular un apunte contra la
+// misma cuenta de mayor). { journalCode, createBatch?, lines: [{ date, documentNo, accountType?, accountNo, balAccountNo,
+// amount, description, appliesToDocType?, appliesToDocNo? }], force? }. createBatch crea el lote si no existe.
 // Rechaza (409) si el lote ya tiene líneas con el mismo nº de documento y fecha, salvo force.
 export async function POST(req: Request) {
   try {
@@ -24,15 +32,20 @@ export async function POST(req: Request) {
     if (!perms.includes('admin') && !perms.includes('banco')) return NextResponse.json({ error: 'Not allowed.' }, { status: 403 });
     const companyId = (await cookies()).get('craze_selected_company')?.value || 'CRAZE';
     if (companyId === 'ALL') return NextResponse.json({ error: 'Select a specific company.' }, { status: 400 });
-    const body = await req.json() as { journalCode: string; lines: Line[]; force?: boolean };
+    const body = await req.json() as { journalCode: string; createBatch?: boolean; lines: Line[]; force?: boolean };
     if (!body.journalCode) return NextResponse.json({ error: 'Choose the batch.' }, { status: 400 });
     if (!Array.isArray(body.lines) || !body.lines.length) return NextResponse.json({ error: 'There are no lines to send.' }, { status: 400 });
     const bad = body.lines.find(l => !isDate(l.date || '') || !String(l.documentNo || '').trim() || !String(l.accountNo || '').trim()
-      || !String(l.balAccountNo || '').trim() || !Number.isFinite(l.amount) || !l.amount);
+      || !String(l.balAccountNo || '').trim() || !Number.isFinite(l.amount) || !l.amount || (l.accountType && !TYPES.includes(l.accountType)));
     if (bad) return NextResponse.json({ error: `Incomplete line: ${JSON.stringify(bad)}` }, { status: 400 });
 
     const ctx = await getBcContext(companyId);
-    const journal = await journalByCode(ctx, body.journalCode);
+    const code = body.journalCode.trim().toUpperCase();
+    if (body.createBatch) {
+      const exists = await bcFetchAll(`${ctx.apiBase}/journals?$filter=code eq '${q(code)}'&$select=id`, ctx.token);
+      if (!exists.length) await bcRequest('POST', `${ctx.apiBase}/journals`, ctx.token, { code, displayName: code });
+    }
+    const journal = await journalByCode(ctx, code);
     const base = `${ctx.apiBase}/journals(${journal.id})/journalLines`;
     if (!body.force) {
       const existing = await bcFetchAll(`${base}?$select=documentNumber,postingDate`, ctx.token);
@@ -40,23 +53,40 @@ export async function POST(req: Request) {
       const dup = Array.from(new Set(existing.filter((r: any) => ours.has(`${r.documentNumber}|${r.postingDate}`)).map((r: any) => String(r.documentNumber))));
       if (dup.length) return NextResponse.json({ error: `The batch already has lines for: ${dup.join(', ')}`, duplicates: dup }, { status: 409 });
     }
-    const created: string[] = [];
+    const created: { id: string; lineNumber: number; line: Line }[] = [];
+    const undo = async () => { for (const c of created) await bcRequest('DELETE', `${base}(${c.id})`, ctx.token).catch(() => {}); };
     try {
       for (const l of body.lines) {
         const r = await bcRequest('POST', base, ctx.token, {
-          accountType: 'G/L Account', accountNumber: l.accountNo, postingDate: l.date, documentNumber: l.documentNo.trim(),
+          accountType: l.accountType || 'G/L Account', accountNumber: l.accountNo, postingDate: l.date, documentNumber: l.documentNo.trim(),
           amount: r2(l.amount), description: String(l.description || '').substring(0, 100),
           balanceAccountType: 'G/L Account', balancingAccountNumber: l.balAccountNo,
         });
-        created.push(r.id);
+        created.push({ id: r.id, lineNumber: r.lineNumber, line: l });
       }
     } catch (e) {
       // No dejar el envío a medias
-      for (const id of created) await bcRequest('DELETE', `${base}(${id})`, ctx.token).catch(() => {});
+      await undo();
       throw e;
     }
+    // Liquidación (no está en la API v2): por OData, en General_Journals_Excel. Si BC no la deja, no queda nada en el lote.
+    const applying = created.filter(c => c.line.appliesToDocNo);
+    if (applying.length) {
+      const template = await templateName(ctx, journal.id);
+      for (const c of applying) {
+        try {
+          await bcRequest('PATCH', `${ctx.odataCompanyBase}/General_Journals_Excel(Journal_Template_Name='${encodeURIComponent(q(template))}',Journal_Batch_Name='${encodeURIComponent(q(journal.code))}',Line_No=${c.lineNumber})`, ctx.token, {
+            Applies_to_Doc_Type: c.line.appliesToDocType || ' ', Applies_to_Doc_No: c.line.appliesToDocNo,
+          });
+        } catch (e: any) {
+          await undo();
+          const msg = String(e?.message || e).replace(/^BC PATCH [^:]*: /, '');
+          throw new Error(`BC does not allow applying ${c.line.appliesToDocNo} (${c.line.accountType} ${c.line.accountNo}): ${msg.substring(0, 300)}. Nothing has been left in the batch.`);
+        }
+      }
+    }
     const total = r2(body.lines.reduce((s, l) => s + l.amount, 0));
-    await logAction('G/L journal: reclassification lines sent', `${journal.code} · lines: ${created.length} · total ${total}`, companyId);
+    await logAction('G/L journal: lines sent', `${journal.code} · lines: ${created.length} · total ${total}`, companyId);
     return NextResponse.json({ batch: journal.code, lines: created.length, total });
   } catch (error: any) {
     console.error('G/L journal:', error);
