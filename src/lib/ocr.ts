@@ -742,7 +742,8 @@ function applyVatRates(s: OcrSuggestion, text: string, rates: Record<string, num
 function foreignVatRules(s: OcrSuggestion, text: string, rates: Record<string, number>, warnings: string[]) {
   if (!('OHNE MWST' in rates)) return;
   const t = flat(text);
-  const domestic = new Set(Object.values(rates).filter(r => r > 0));
+  // Los % alemanes, aunque el grupo del proveedor los tenga a 0 (UE: inversión del sujeto pasivo, Mailchimp OSS 19 %)
+  const domestic = new Set([19, 7, ...Object.values(rates).filter(r => r > 0)]);
   for (const r of RATES) {
     const pct = Math.round(r * 1000) / 10;
     if (domestic.has(pct) || !new RegExp(`(?<![\\d.,])${String(pct).replace('.', '[.,]')}\\s?%`).test(t)) continue;
@@ -1078,7 +1079,8 @@ export function fieldHelpFor(s: OcrSuggestion | null, text: string, history: His
     } else if (source === 'model' && value) sure = true;
     // Una etiqueta concreta ("Rechnungsdatum:", también en columna) manda sobre el sitio del modelo y las etiquetas
     // genéricas: WIRmachenDRUCK con "Ihre UStID:" de más en la columna daba el Bestelldatum
-    const explicit = key === 'invoiceDate' && opts[0]?.score >= 8 && opts[0].value !== value && (opts[1]?.score ?? -9) <= opts[0].score - 4 ? opts[0] : null;
+    // (también el nº en un bloque de etiquetas en columna: "Rechnungsnummer: … 400209-1016.1", el modelo daba "400209-1016")
+    const explicit = opts[0]?.score >= 8 && opts[0].value !== value && (opts[1]?.score ?? -9) <= opts[0].score - 4 ? opts[0] : null;
     if (explicit && (!learnedValue || learnedValue === explicit.value)) { value = explicit.value; sure = true; }
     else if (source === 'label' && value) sure = fits(value);
     if (!value && opts.length) value = opts[0].value;
