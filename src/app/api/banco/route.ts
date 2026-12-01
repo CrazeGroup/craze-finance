@@ -100,6 +100,9 @@ export async function POST(req: Request) {
     const unposted = movements.filter(m => !matched.has(m.idx));
     const batched = matchBatch(unposted, inBatch);
     const suggestions = suggest(movements, matched, bankNo, open, parties, history, companyId);
+    // Tarjeta: la descripción de cada línea es el texto del extracto ("FREENOW*ED52KT-2 FREE-NOW.COM"), para que el
+    // siguiente extracto lo encuentre en el historial (las de antes llevaban "MyTaxi Iberia S.L." o "C.C. Aschen")
+    if (!isBank) for (const m of movements) { const sg = suggestions.get(m.idx); if (sg?.lines.length === 1 && !sg.lines[0].appliesToDocNo) sg.lines[0].description = m.purpose.substring(0, 100); }
     const usedEntries = new Set(Array.from(matched.values()).flat().map(e => e.entryNo));
     const freeEntries = entries.filter(e => !usedEntries.has(e.entryNo));
 
