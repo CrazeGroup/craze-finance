@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
-import { listEdekaInvoices, buildEdekaInvoice, sendEdekaInvoice, markEdekaManual, sendPendingEdeka, lastQueueRun } from '@/lib/edekaInvoice';
+import { edekaAudit, listEdekaInvoices, buildEdekaInvoice, sendEdekaInvoice, markEdekaManual, sendPendingEdeka, lastQueueRun } from '@/lib/edekaInvoice';
 import { getSession } from '@/lib/auth';
 import { logAction } from '@/lib/logger';
 
@@ -20,6 +20,7 @@ export async function GET(req: Request) {
     const co = await company();
     const no = sp.get('no');
     if (no) return NextResponse.json(await buildEdekaInvoice(co, no, { test: sp.get('test') === '1' }));
+    if (sp.get('audit')) return NextResponse.json(await edekaAudit(co, sp.get('from') || '2026-09-01', sp.get('to') || new Date().toISOString().substring(0, 10)));
     const today = new Date().toISOString().substring(0, 10);
     const from = sp.get('from') || `${today.substring(0, 8)}01`;
     const to = sp.get('to') || today;

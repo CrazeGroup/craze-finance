@@ -343,3 +343,19 @@ export async function lastQueueRun(company: string): Promise<QueueRun | null> {
   const row = await prisma.apiConfig.findUnique({ where: { key: queueKey(company) } });
   return row ? JSON.parse(row.config || 'null') : null;
 }
+
+// Revisión: clientes de EDEKA en BC (nombre con EDEKA o marcados como EDI) con sus campos de EDI / GLN / envío, y facturas
+// del periodo a clientes EDEKA que no están facturadas a EDEKA Zentralhandels (no salen en la lista)
+export async function edekaAudit(company: string, from: string, to: string) {
+  const ctx = await getBcContext(company);
+  const cards = await bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/Customer_Card_Excel`, {}), ctx.token);
+  const keys = cards.length ? Object.keys(cards[0]).filter(k => /edi|gln|send|profile|transus|ediv|electronic/i.test(k)) : [];
+  const edekaLike = cards.filter((c: any) => /edeka|netto|budni|marktkauf/i.test(`${c.Name} ${c.Name_2 || ''}`) || keys.some(k => /edi/i.test(k) && (c[k] === true || c[k] === 'Yes')));
+  const customers = edekaLike.map((c: any) => ({ no: c.No, name: c.Name, billTo: c.Bill_to_Customer_No || '', fields: Object.fromEntries(keys.map(k => [k, c[k]])) }));
+  const nos = new Set(customers.map((c: any) => c.no));
+  const inv = await bcFetchAll(odataUrl(`${ctx.apiBase}/salesInvoices`, {
+    $filter: `invoiceDate ge ${from} and invoiceDate le ${to}`, $select: 'number,invoiceDate,customerNumber,customerName,billToCustomerNumber,billToName,totalAmountExcludingTax,status',
+  }), ctx.token);
+  const outside = inv.filter((r: any) => r.status !== 'Canceled' && r.billToCustomerNumber !== EDEKA_INVOICEE && (nos.has(r.customerNumber) || nos.has(r.billToCustomerNumber) || /edeka/i.test(`${r.customerName} ${r.billToName}`)));
+  return { ediKeys: keys, customers, outside };
+}
