@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { ChevronDown, ChevronRight, Download, RefreshCw, Send, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { useT } from '@/contexts/LanguageContext';
 import { useCompany } from '@/contexts/CompanyContext';
+import { useSortable } from '@/components/useSortable';
 
 // EDEKA EDI: facturas a EDEKA (Bill-to EDEKA Zentralhandels) → mensaje TRANSUSXML con precios brutos, descuentos
 // DI/EAB/TD escalonados a nivel de factura y FSDU con sus artículos como unidades de consumo. Vista previa, descarga
@@ -89,6 +90,13 @@ export default function EdekaInvoicesPage() {
     } catch (e: any) { alert(t('Could not send: {error}', { error: tx(e.message || String(e)) })); } finally { setSending(null); }
   };
 
+  // Estado Transus para ordenar: no enviada, enviada desde la app, enviada a mano (y por fecha dentro de cada una)
+  const sentSort = (r: Row) => (!r.sent ? `0` : r.sent.manual ? `2|${r.sent.at}` : `1|${r.sent.at}`);
+  const { sorted, SortTh } = useSortable(rows, {
+    no: r => r.no, date: r => r.date, customer: r => `${r.sellTo} ${r.sellToName}`, shipTo: r => r.shipTo,
+    order: r => r.orderNo, amount: r => r.amount, transus: sentSort,
+  });
+
   const kindLabel = (k: string) => (k === 'display' ? t('Display (invoice unit)') : k === 'component' ? t('Consumer unit') : t('Item'));
 
   return (
@@ -118,20 +126,20 @@ export default function EdekaInvoicesPage() {
           <table className="w-full text-left text-sm border-collapse">
             <thead>
               <tr className="border-b border-gray-200 bg-gray-50 text-gray-700 font-semibold">
-                <th className="p-3">{t('Invoice')}</th>
-                <th className="p-3">{t('Date')}</th>
-                <th className="p-3">{t('Customer')}</th>
-                <th className="p-3">{t('Ship-to')}</th>
-                <th className="p-3">{t('EDEKA order')}</th>
-                <th className="p-3 text-right">{t('Amount excl. VAT')}</th>
-                <th className="p-3">{t('Transus')}</th>
+                <SortTh k="no" className="p-3">{t('Invoice')}</SortTh>
+                <SortTh k="date" className="p-3">{t('Date')}</SortTh>
+                <SortTh k="customer" className="p-3">{t('Customer')}</SortTh>
+                <SortTh k="shipTo" className="p-3">{t('Ship-to')}</SortTh>
+                <SortTh k="order" className="p-3">{t('EDEKA order')}</SortTh>
+                <SortTh k="amount" className="p-3 text-right" right>{t('Amount excl. VAT')}</SortTh>
+                <SortTh k="transus" className="p-3">{t('Transus')}</SortTh>
                 <th className="p-3"></th>
               </tr>
             </thead>
             <tbody>
               {loading && <tr><td colSpan={8} className="p-6 text-center text-gray-500">{t('Loading…')}</td></tr>}
               {!loading && !rows.length && <tr><td colSpan={8} className="p-6 text-center text-gray-500">{t('No EDEKA invoices in this period.')}</td></tr>}
-              {!loading && rows.map(r => {
+              {!loading && sorted.map(r => {
                 const b = builds[r.no];
                 return (
                   <React.Fragment key={r.no}>
