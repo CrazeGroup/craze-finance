@@ -352,7 +352,8 @@ const shapeOf = (v: string, exact = false) => new RegExp('^' + v.replace(/[A-Za-
 // Tablas que el PDF saca por columnas (WIRmachenDRUCK: "Bestelldatum: Rechnungsdatum: Referenz: 400209-1023 …
 // 28.10.2026 02.11.2026"): la fecha de la etiqueta es la que ocupa entre las fechas de los valores el mismo puesto que
 // ella entre las etiquetas de fecha
-const LABELS = '(?:[A-Za-zÄÖÜäöüß][\\wÄÖÜäöüß.\\-]*:\\s+)';
+// (de hasta 3 palabras: "Ihre UStID:" entre "Rechnungsdatum:" y "Referenz:" descuadraba los valores)
+const LABELS = '(?:[A-Za-zÄÖÜäöüß][\\wÄÖÜäöüß.\\-]*(?: [A-Za-zÄÖÜäöüß][\\wÄÖÜäöüß.\\-]*){0,2}:\\s+)';
 function columnDate(t: string, start: number, end: number) {
   const next = t.slice(end).match(new RegExp(`^${LABELS}+`))?.[0];
   if (!next) return '';
@@ -721,6 +722,9 @@ function applyVatRates(s: OcrSuggestion, text: string, rates: Record<string, num
   const ls = s.lines.filter(l => l.lineType !== 'Comment');
   const pcts = [...new Set(ls.map(l => rates[l.taxCode]))];
   if (!ls.length || pcts.length !== 1 || pcts[0] == null) return;
+  // Inversión del sujeto pasivo (19% SERVICES con UE = 0 % en BC) y el PDF cobra IVA (Mailchimp: 55,51 + 19 % OSS =
+  // 66,06; "Cambio de 71,40" en USD): se queda la base del PDF, no el importe más alto
+  if (pcts[0] === 0 && s.vat && ls.every(l => /^[1-9]\d*(?:[.,]\d+)?\s?%/.test(l.taxCode))) return;
   const r = totals(flat(text), undefined, pcts[0] / 100);
   if (r.net == null || (r.net === s.net && r.vat === s.vat)) return;
   const sum = ls.reduce((a, l) => a + l.quantity * l.unitCost, 0);
@@ -731,6 +735,35 @@ function applyVatRates(s: OcrSuggestion, text: string, rates: Record<string, num
     l.unitCost = r2(part / (l.quantity || 1));
   });
   s.net = r.net; s.vat = r.vat; s.total = r.total;
+}
+
+// IVA extranjero (empresa alemana, con OHNE MWST): el PDF cobra un % que no es alemán (WIRmachenDRUCK con entrega en
+// Praga: "zzgl. 21 % MwSt.") → no se deduce: una sola línea por el bruto con OHNE MWST, como se registran
+function foreignVatRules(s: OcrSuggestion, text: string, rates: Record<string, number>, warnings: string[]) {
+  if (!('OHNE MWST' in rates)) return;
+  const t = flat(text);
+  const domestic = new Set(Object.values(rates).filter(r => r > 0));
+  for (const r of RATES) {
+    const pct = Math.round(r * 1000) / 10;
+    if (domestic.has(pct) || !new RegExp(`(?<![\\d.,])${String(pct).replace('.', '[.,]')}\\s?%`).test(t)) continue;
+    const x = totals(t, undefined, r);
+    if (x.net == null || !x.vat || !x.total) continue;
+    // Solo si ningún % alemán cuadra con los importes
+    if ([...domestic].some(d => { const y = totals(t, undefined, d / 100); return y.net != null && !!y.vat; })) return;
+    const ls = s.lines.filter(l => l.lineType !== 'Comment');
+    if (!ls.length) return;
+    const sum = ls.reduce((a, l) => a + l.quantity * l.unitCost, 0);
+    let rest = x.total;
+    ls.forEach((l, k) => {
+      const part = k === ls.length - 1 ? r2(rest) : r2(sum ? x.total! * (l.quantity * l.unitCost) / sum : x.total! / ls.length);
+      rest -= part;
+      l.unitCost = r2(part / (l.quantity || 1));
+      l.taxCode = 'OHNE MWST';
+    });
+    s.net = x.total; s.vat = 0; s.total = x.total;
+    warnings.push(`Foreign VAT (${pct} %) in the PDF: not deductible, proposed for the gross amount (${x.total}) with OHNE MWST.`);
+    return;
+  }
 }
 
 // VAT Product Posting Groups de la empresa (v2 taxGroups), para elegir el Grupo IVA de cada línea en la página
@@ -871,7 +904,7 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
     // Sin facturas del proveedor: las líneas de la factura electrónica, sin cuenta (se elige en la página)
     if (!suggestion) suggestion = fromEInvoiceLines(einv.invoice);
     applyEInvoice(suggestion, einv.invoice, rates, warnings);
-  } else if (suggestion && text && !amazonReturnDoc) applyVatRates(suggestion, text, rates);
+  } else if (suggestion && text && !amazonReturnDoc) { applyVatRates(suggestion, text, rates); foreignVatRules(suggestion, text, rates, warnings); }
   if (suggestion && vendor && text) await sparkasseLoanRules(ctx, suggestion, text, vendor.name, history, warnings);
   if (suggestion?.documentType === 'credit_note') warnings.push('This is a credit note: it will be created as a Purchase Credit Memo (change the document type if it is an invoice).');
   // La divisa del PDF manda aunque el proveedor no tenga facturas en ella (Uber en Macao: MOP; el modelo puede estar en
@@ -895,6 +928,8 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
     if (suggestion) {
       if (suggestion.postingDate === suggestion.invoiceDate || !suggestion.postingDate) suggestion.postingDate = h.values.invoiceDate;
       suggestion.invoiceNo = h.values.invoiceNo; suggestion.invoiceDate = h.values.invoiceDate;
+      // Proveedores de tarjeta ("… (Credit Card)"): se paga al momento, vence el día de la factura
+      if (!suggestion.dueDate && vendor && /credit card|kreditkarte|tarjeta/i.test(vendor.name)) suggestion.dueDate = suggestion.invoiceDate;
     }
     if (h.help.invoiceNo) warnings.push(h.values.invoiceNo ? 'Unsure of the invoice no.: check it or pick one of the options read in the PDF.' : 'No invoice no. found in the PDF: enter it.');
     if (h.help.invoiceDate) warnings.push(h.values.invoiceDate ? 'Unsure of the invoice date: check it or pick one of the options read in the PDF.' : 'No invoice date found in the PDF: enter it.');
@@ -1041,6 +1076,10 @@ export function fieldHelpFor(s: OcrSuggestion | null, text: string, history: His
       if (source === 'model' && value && value !== learnedValue) sure = false;
       else { value = learnedValue; sure = true; }
     } else if (source === 'model' && value) sure = true;
+    // Una etiqueta concreta ("Rechnungsdatum:", también en columna) manda sobre el sitio del modelo y las etiquetas
+    // genéricas: WIRmachenDRUCK con "Ihre UStID:" de más en la columna daba el Bestelldatum
+    const explicit = key === 'invoiceDate' && opts[0]?.score >= 8 && opts[0].value !== value && (opts[1]?.score ?? -9) <= opts[0].score - 4 ? opts[0] : null;
+    if (explicit && (!learnedValue || learnedValue === explicit.value)) { value = explicit.value; sure = true; }
     else if (source === 'label' && value) sure = fits(value);
     if (!value && opts.length) value = opts[0].value;
     // Un candidato claro también es seguro: el único (una sola fecha posible en el PDF) o muy por delante del segundo

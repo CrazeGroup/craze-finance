@@ -581,7 +581,12 @@ function catchAllAccounts(books: Booking[], own: Set<string>) {
 // "COMPRA TARJ. VIENA FILADORS-SABADELL" → VE-00066 ESTABLIMENTS VIENA S.A. (60 pagos) y no VE-00078 por dos "TIKET
 // VIENA FILADORS" registrados ahí una vez
 // Números de referencia del concepto (≥ 8 cifras: nº de contribuyente, Kassenzeichen…), sin fechas ni importes
-const refNumbers = (s: string) => new Set((s.match(/\d{8,}/g) || []).filter(x => !/^(19|20)\d{6}$/.test(x)));
+// El nº completo de la tarjeta ("COMPRA TARJ. 5540XXXXXXXX6011 … 5540015047866011") no es una referencia: sale en
+// todas las compras con ella (El Corte Inglés salía como UPS por una compra en SumUp con la misma tarjeta)
+const refNumbers = (s: string) => {
+  const cards = [...s.matchAll(/(\d{4,6})X{4,}(\d{4})/gi)].map(m => [m[1], m[2]]);
+  return new Set((s.match(/\d{8,}/g) || []).filter(x => !/^(19|20)\d{6}$/.test(x) && !cards.some(([a, b]) => x.length >= 13 && x.startsWith(a) && x.endsWith(b))));
+};
 // Texto del movimiento sin espacios, para encontrar palabras pegadas ("ZOLLAUFSCHUB" contiene "zoll")
 const compactText = (m: Movement) => normName(`${m.name} ${m.purpose}`).replace(/\s/g, '');
 

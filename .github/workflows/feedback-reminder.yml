@@ -1,0 +1,25 @@
+# Recordatorio de feedback: de lunes a viernes por la mañana, si hay casos de feedback (OCR / Banco) pendientes, un
+# correo desde invoice@ con la lista (POST /api/feedback/remind). Sin pendientes no se envía nada.
+name: Recordatorio feedback
+
+on:
+  schedule:
+    # 06:30 UTC = 07:30 en Madrid en invierno (08:30 en verano)
+    - cron: '30 6 * * 1-5'
+  workflow_dispatch:
+
+jobs:
+  remind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Enviar recordatorio
+        env:
+          APP_URL: ${{ vars.APP_URL || 'https://craze-finance-iota.vercel.app' }}
+          INTERNAL_API_TOKEN: ${{ secrets.INTERNAL_API_TOKEN }}
+        run: |
+          code=$(curl -s -o out.json -w '%{http_code}' -m 60 -X POST \
+            -H "Authorization: Bearer $INTERNAL_API_TOKEN" -H "x-craze-company: CRAZE" \
+            "$APP_URL/api/feedback/remind" || echo 000)
+          echo "HTTP $code"; cat out.json; echo
+          [ "$code" = "200" ]
