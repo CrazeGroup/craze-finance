@@ -3,9 +3,10 @@
 name: Cola EDEKA EDI
 
 on:
-  # En pausa hasta confirmar las facturas pendientes de octubre (01/12/2026); para activarla, quitar el comentario
-  # schedule:
-  #   - cron: '0 */2 * * *'
+  # Cada 2 horas (horas pares UTC = impares en Madrid en invierno: 13:00, 15:00…). Empieza el 01/12/2026 a las 13:00
+  # (Madrid) = 12:00 UTC, confirmado por el usuario, incluidas las 3 facturas de octubre a Hessenring
+  schedule:
+    - cron: '0 */2 * * *'
   workflow_dispatch:
 
 jobs:
@@ -18,6 +19,7 @@ jobs:
           APP_URL: ${{ vars.APP_URL || 'https://craze-finance-iota.vercel.app' }}
           INTERNAL_API_TOKEN: ${{ secrets.INTERNAL_API_TOKEN }}
         run: |
+          if [ "$(date -u +%Y%m%d%H)" -lt 2026120112 ] && [ "${{ github.event_name }}" = "schedule" ]; then echo "Empieza el 01/12/2026 a las 12:00 UTC"; exit 0; fi
           code=$(curl -s -o out.json -w '%{http_code}' -m 320 -X POST \
             -H "Authorization: Bearer $INTERNAL_API_TOKEN" -H "x-craze-company: CRAZE" -H "Content-Type: application/json" \
             -d '{"action":"sendPending"}' "$APP_URL/api/edeka-invoices" || echo 000)
