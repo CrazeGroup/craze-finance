@@ -196,7 +196,7 @@ export default function KamCommissionsPage() {
         <div>{eur(a[k])}</div>
         {cond ? (
           <div className="text-[11px]" title={cond.title}>
-            {eff !== null && a[k] && !cond.text.includes('/') && Math.abs(eff - (COND[k]!(data!.conditions[group!][0]))) > 0.05
+            {eff !== null && a[k] !== 0 && !cond.text.includes('/') && Math.abs(eff - (COND[k]!(data!.conditions[group!][0]))) > 0.05
               && <span className="text-gray-400" title={t('Effective %: provision ÷ Amount (LCY)')}>{pct(eff, 2)} · </span>}
             <span className="text-[#1F5FA8]">{cond.text}</span>
           </div>
