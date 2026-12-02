@@ -21,12 +21,13 @@ import documents from './documents';
 import salesReturns from './salesReturns';
 import edeka from './edeka';
 import intrastat from './intrastat';
+import kam from './kam';
 import settings from './settings';
 import server from './server';
 
 const ES: Record<string, string> = {
   ...common, ...menu, ...dashboard, ...collections, ...cashflow, ...openEntries, ...payments, ...banco, ...closing,
-  ...inventory, ...controlling, ...royalties, ...commercial, ...amazon, ...customs, ...ocr, ...magazines, ...documents, ...salesReturns, ...edeka, ...intrastat,
+  ...inventory, ...controlling, ...royalties, ...commercial, ...amazon, ...customs, ...ocr, ...magazines, ...documents, ...salesReturns, ...edeka, ...intrastat, ...kam,
   ...settings, ...server,
 };
 export default ES;
