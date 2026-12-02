@@ -119,7 +119,7 @@ export default function KamCommissionsPage() {
       const groups: Grp[] = [...gm.entries()].map(([code, a]) => {
         const own = inputs.rateG[`${name}|${code}`];
         // Sin % real: el de la provisión (bonus real = provisión mientras no se toque)
-        const rate = own ?? spRate ?? provPct ?? 0;
+        const rate = own ?? spRate ?? hhrrPct(a) ?? provPct ?? 0;
         a.extra = inputs.extra[`${name}|${code}`] || 0;
         a.real = (base(a) * rate) / 100;
         return { code, a, rate, ownRate: own !== undefined };
