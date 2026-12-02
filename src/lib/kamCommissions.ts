@@ -8,8 +8,8 @@ import { cached, HOUR } from '@/lib/reporting/cache';
 //   Amount_LCY (Amount LCY) · Provision_Skonto · Provision_Accounting_Partner · Provision_Conditions · Provision_Bonus ·
 //   Total_Provision_Sales · Turnover_Sales_Provision (Turnover Net of Provision Sales) · Total_Provision_Bonus
 //   (Provision HHRR) · Net_Turnover · Total_Provision_Royalties (Provision Royalties) · Provision_Marketing
-// Los % de las provisiones de venta son los de Conditions_CRZ (por grupo y fechas; el código de grupo de cada entrada sale
-// de Conditions_Overview_Excel, mismo Entry_No). El % de Provision HHRR no está publicado en BC: se muestra el efectivo
+// Los % de las provisiones de venta son los de Conditions_CRZ: las entradas que BC aplicó a las líneas del grupo
+// (Condition_Entry_No de cada línea LM; una entrada sin fecha fin tiene Ending_Date 0001-01-01). El % de Provision HHRR no está publicado en BC: se muestra el efectivo
 // (Provision HHRR ÷ Turnover Net of Provision Sales).
 // Los datos manuales (gasto adicional, % de comisión real, comerciales excluidos) se guardan en ApiConfig
 // 'kam:inputs:<empresa>:<año>'.
@@ -48,14 +48,14 @@ export type KamInputs = {
 export async function kamYear(ctx: BcContext, company: string, year: number, force = false): Promise<KamYear> {
   const today = new Date().toISOString().substring(0, 10);
   const closed = `${year}-12-31` < today;
-  return cached(`kamCommissions1:${company}:${year}`, closed ? 7 * 24 * HOUR : 24 * HOUR, () => compute(ctx, year, today), force,
+  return cached(`kamCommissions2:${company}:${year}`, closed ? 7 * 24 * HOUR : 24 * HOUR, () => compute(ctx, year, today), force,
     { refreshAfterMs: closed ? 7 * 24 * HOUR : HOUR });
 }
 
 async function compute(ctx: BcContext, year: number, today: string): Promise<KamYear> {
   const from = `${year}-01-01`;
   const to = `${year}-12-31` < today ? `${year}-12-31` : today;
-  const SELECT = ['Document_Type', 'Main_Item_CRZ', 'Salesperson_Name', 'Customer_Group_Code', ...Object.values(FIELDS)].join(',');
+  const SELECT = ['Document_Type', 'Main_Item_CRZ', 'Salesperson_Name', 'Customer_Group_Code', 'Condition_Entry_No', ...Object.values(FIELDS)].join(',');
   const parts: [string, string][] = [];
   for (let d = from; d <= to;) {
     const [y, m] = d.split('-').map(Number);
@@ -63,20 +63,16 @@ async function compute(ctx: BcContext, year: number, today: string): Promise<Kam
     parts.push([d, end < to ? end : to]);
     d = addDays(end, 1);
   }
-  const [chunks, groups, conds, overview] = await Promise.all([
+  const [chunks, groups, conds] = await Promise.all([
     Promise.all(parts.map(([a, b]) => bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/${SERVICE}`, {
       $filter: `Posting_date ge ${a} and Posting_date le ${b}`, $select: SELECT,
     }), ctx.token, 180_000))),
     bcFetchAll(odataUrl(`${ctx.customApiBase}/customerGroups`, { $select: 'code,description' }), ctx.token).catch(() => [] as any[]),
-    bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/Conditions_CRZ`, {
-      $filter: `Starting_Date le ${year}-12-31 and Ending_Date ge ${year}-01-01`,
-    }), ctx.token).catch(() => [] as any[]),
-    bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/Conditions_Overview_Excel`, {
-      $filter: `Starting_Date le ${year}-12-31 and Ending_Date ge ${year}-01-01`, $select: 'Entry_No,Customer_Group_Code',
-    }), ctx.token).catch(() => [] as any[]),
+    bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/Conditions_CRZ`, {}), ctx.token).catch(() => [] as any[]),
   ]);
 
   const agg = new Map<string, (string | number)[]>();
+  const used = new Map<string, Set<number>>();       // grupo → Condition_Entry_No aplicados
   for (const r of chunks.flat()) {
     if (r.Main_Item_CRZ === true) continue;
     if (!/invoice|credit/i.test(s(r.Document_Type))) continue;
@@ -85,14 +81,16 @@ async function compute(ctx: BcContext, year: number, today: string): Promise<Kam
     let a = agg.get(k);
     if (!a) { a = [sp, grp, 0, ...KAM_COLS.map(() => 0)]; agg.set(k, a); }
     (a[2] as number)++;
+    const ce = n(r.Condition_Entry_No);
+    if (ce) { if (!used.has(grp)) used.set(grp, new Set()); used.get(grp)!.add(ce); }
     KAM_COLS.forEach((c, i) => { (a![3 + i] as number) += n(r[FIELDS[c]]); });
   }
 
-  const groupOf = new Map(overview.map((o: any) => [n(o.Entry_No), s(o.Customer_Group_Code)]));
+  const byEntry = new Map(conds.map((c: any) => [n(c.Entry_No), c]));
   const conditions: Record<string, Condition[]> = {};
-  for (const c of conds) {
-    const g = groupOf.get(n(c.Entry_No));
-    if (!g) continue;
+  for (const [g, set] of used) for (const no of set) {
+    const c: any = byEntry.get(no);
+    if (!c) continue;
     (conditions[g] ||= []).push({
       from: s(c.Starting_Date).substring(0, 10), to: s(c.Ending_Date).substring(0, 10), partnerCode: s(c.Accounting_Partner_Code),
       skonto: n(c.Skonto), partner: n(c.Accounting_Partner_Percent), conditions: n(c.Conditions_Out_Of_Invoice_Percent),

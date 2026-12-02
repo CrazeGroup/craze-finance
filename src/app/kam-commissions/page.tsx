@@ -165,7 +165,7 @@ export default function KamCommissionsPage() {
   const th = 'py-2 px-2 text-[11px] font-semibold uppercase tracking-wider text-gray-500 text-right align-bottom';
   const td = 'py-1.5 px-2 text-right font-mono tabular-nums whitespace-nowrap align-top';
   const sh = (key: SortKey, label: React.ReactNode, cls = '') => (
-    <th key={key} className={`${th} ${cls}`}>
+    <th key={key} className={`${th.replace(key === 'name' ? 'text-right' : '¬', 'text-left')} ${cls}`}>
       <button onClick={() => sortBy(key)} title={t('Sort')} className={`inline-flex items-end gap-1 uppercase tracking-wider hover:text-gray-900 ${key === 'name' ? '' : 'flex-row-reverse text-right'} ${sort?.key === key ? 'text-gray-900' : ''}`}>
         <span className="max-w-[110px] leading-tight">{label}</span>
         {sort?.key === key ? (sort.dir === 1 ? <ArrowUp size={12} className="shrink-0" /> : <ArrowDown size={12} className="shrink-0" />) : <ArrowUpDown size={12} className="opacity-30 shrink-0" />}
@@ -180,7 +180,7 @@ export default function KamCommissionsPage() {
     if (!get || !list?.length) return null;
     const vals = [...new Set(list.map(c => Math.round(get(c) * 1000) / 1000))];
     const text = vals.length === 1 ? pct(vals[0], 2) : vals.map(v => pct(v, 2)).join(' / ');
-    const title = list.map(c => `${fmt.date(c.from)} – ${fmt.date(c.to)}: ${pct(get(c), 3)}${k === 'partner' && c.partnerCode ? ` (${c.partnerCode})` : ''}`).join('\n');
+    const title = list.map(c => `${fmt.date(c.from)} – ${c.to < '1900' ? '…' : fmt.date(c.to)}: ${pct(get(c), 3)}${k === 'partner' && c.partnerCode ? ` (${c.partnerCode})` : ''}`).join('\n');
     return { text, title: `${t('Conditions of the Customer Group')}\n${title}` };
   };
   const effPct = (a: Agg, k: ColKey) => {
@@ -260,7 +260,7 @@ export default function KamCommissionsPage() {
                   <table className="w-full text-sm">
                     <thead className="bg-gray-50 border-b border-gray-200">
                       <tr>
-                        {sh('name', t('Salesperson / Customer Group'), 'text-left')}
+                        {sh('name', t('Salesperson / Customer Group'))}
                         {COLS.map(k => sh(k, t(LABELS[k])))}
                         {sh('extra', t('Additional expense'), 'bg-amber-50')}
                         {sh('base', t('Bonus base'), 'bg-amber-50')}
