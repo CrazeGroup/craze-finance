@@ -479,7 +479,7 @@ function DocCard({ d, f, attachments, onAttachNow, st, selected, onToggle, onRem
     <section className="bg-white border border-gray-200 rounded-xl shadow-sm">
       {head}
       <div className="p-4 space-y-3">
-        <VendorPicker d={d} onVendor={onVendor} pdf={pdf} ocrText={ocrText} />
+        <VendorPicker d={d} onVendor={onVendor} pdf={pdf} ocrText={ocrText} items={f.lines.filter(l => l.lineType !== 'Comment' && l.number.trim()).map(l => l.number.trim())} />
         <div className="flex flex-wrap gap-3 items-end">
           <label className="text-xs font-semibold text-gray-500">{t('Document type')}
             <select value={f.documentType} onChange={e => setField('documentType', e.target.value)}
@@ -643,7 +643,7 @@ function VatSelect({ value, onChange, disabled }: { value: string; onChange: (v:
   );
 }
 
-function VendorPicker({ d, onVendor, pdf, ocrText }: { d: Doc; onVendor: (v: string) => void; pdf?: File; ocrText?: string }) {
+function VendorPicker({ d, onVendor, pdf, ocrText, items }: { d: Doc; onVendor: (v: string) => void; pdf?: File; ocrText?: string; items: string[] }) {
   const { t, tx } = useT();
   const { selectedCompany } = useCompany();
   const [newVendor, setNewVendor] = useState(false);
@@ -690,7 +690,7 @@ function VendorPicker({ d, onVendor, pdf, ocrText }: { d: Doc; onVendor: (v: str
       {suggestNew && (
         <span className="text-xs text-amber-800 max-w-md">{d.unknownVat ? t('VAT ID {vat} is not on any vendor in BC: create it?', { vat: d.unknownVat }) : t('No vendor found with the data of the PDF: create it?')}</span>
       )}
-      {newVendor && <NewVendorDialog file={pdf} ocrText={ocrText} ids={d.ids} company={selectedCompany} onClose={() => setNewVendor(false)} onCreated={no => { setNewVendor(false); onVendor(no); }} />}
+      {newVendor && <NewVendorDialog file={pdf} ocrText={ocrText} ids={d.ids} items={items} company={selectedCompany} onClose={() => setNewVendor(false)} onCreated={no => { setNewVendor(false); onVendor(no); }} />}
     </div>
   );
 }

@@ -18,6 +18,8 @@ export type NewVendorDraft = {
   paymentTermsCode: string; paymentMethodCode: string;
   iban: string; swift: string; bankName: string; bankCode: string;
   approvalUsers: ApprovalUser[];
+  // Nº de la serie VENDOR de BC (VE-…): al crear se deja que BC lo asigne; false = nº escrito a mano
+  autoNumber?: boolean;
 };
 export type NewVendorOptions = {
   paymentTerms: { code: string; name: string }[]; paymentMethods: { code: string; name: string }[];
@@ -81,10 +83,53 @@ export async function newVendorOptions(): Promise<NewVendorOptions> {
 }
 
 // Siguiente nº libre de la serie de proveedores nuevos de GmbH (7301xxx)
+// Siguiente nº de la serie VENDOR (VE-00001…, Last No. Used de No_Series_Excel), solo para mostrarlo: al crear, BC lo
+// asigna de la serie (así dos altas a la vez no chocan)
+const incNo = (no: string) => no.replace(/(\d+)(?!.*\d)/, d => String(Number(d) + 1).padStart(d.length, '0'));
 async function nextVendorNo(ctx: BcContext) {
-  const rows = await bcFetchAll(odataUrl(`${ctx.apiBase}/vendors`, { $filter: `startswith(number,'7301')`, $select: 'number' }), ctx.token);
-  const max = Math.max(7301000, ...rows.map((r: any) => Number(r.number)).filter(n => Number.isFinite(n) && n < 7302000));
-  return String(max + 1);
+  const series = await bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/No_Series_Excel`, { $filter: `Code eq 'VENDOR'`, $select: 'Code,LastNoUsed,StartNo' }), ctx.token).catch(() => [] as any[]);
+  let no = series[0]?.LastNoUsed ? incNo(series[0].LastNoUsed) : series[0]?.StartNo || '';
+  if (!no) {
+    const rows = await bcFetchAll(odataUrl(`${ctx.apiBase}/vendors`, { $filter: `startswith(number,'VE-')`, $select: 'number' }), ctx.token);
+    no = incNo(rows.map((r: any) => String(r.number)).sort().pop() || 'VE-00000');
+  }
+  return no;
+}
+
+// Approval Users según las últimas facturas registradas con los artículos de la factura (en su empresa): el grupo de
+// aprobadores de los proveedores de esas facturas que más se repite (las 20 más recientes, por factura)
+async function approversForItems(company: string, items: string[], page: string) {
+  const list = [...new Set(items.map(x => x.trim()).filter(Boolean))].slice(0, 5);
+  if (!list.length) return null;
+  const ictx = await getBcContext(company);
+  const lines = (await Promise.all(list.map(it => bcFetchAll(odataUrl(`${ictx.customApiBase}/purchInvLines`, {
+    $filter: `no eq '${it.replace(/'/g, "''")}'`, $select: 'documentNo,buyFromVendorNo,no',
+  }), ictx.token).catch(() => [] as any[])))).flat();
+  const docs = new Map<string, { vendor: string; item: string }>();
+  for (const l of lines.sort((a: any, b: any) => String(b.documentNo).localeCompare(String(a.documentNo)))) {
+    if (!docs.has(l.documentNo) && docs.size < 20) docs.set(l.documentNo, { vendor: l.buyFromVendorNo, item: l.no });
+  }
+  if (!docs.size) return null;
+  const ctx = await gmbh();
+  const f = await approvalFields(ctx, page);
+  const vendors = [...new Set([...docs.values()].map(d => d.vendor))];
+  const rows = (await Promise.all(vendors.map(v => bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/${page}`, { $filter: `${f.no} eq '${v.replace(/'/g, "''")}'` }), ctx.token).catch(() => [] as any[])))).flat();
+  const byVendor = new Map<string, ApprovalUser[]>();
+  for (const r of rows) byVendor.set(String(r[f.no]), [...(byVendor.get(String(r[f.no])) || []), { userId: String(r[f.user] || ''), weight: Number(f.weight ? r[f.weight] : 0) || 0 }]);
+  const count = new Map<string, { users: ApprovalUser[]; n: number; docs: string[] }>();
+  for (const [doc, d] of docs) {
+    const users = [...(byVendor.get(d.vendor) || [])].sort((a, b) => b.weight - a.weight || a.userId.localeCompare(b.userId));
+    if (!users.length) continue;
+    const key = users.map(u => `${u.userId}:${u.weight}`).join('|');
+    const c = count.get(key) || { users, n: 0, docs: [] };
+    c.n++; if (c.docs.length < 3) c.docs.push(doc);
+    count.set(key, c);
+  }
+  const best = [...count.values()].sort((a, b) => b.n - a.n)[0];
+  if (!best) return null;
+  const names = new Map<string, string>((await bcFetchAll(odataUrl(`${ictx.apiBase}/vendors`, { $filter: vendors.map(v => `number eq '${v.replace(/'/g, "''")}'`).join(' or '), $select: 'number,displayName' }), ictx.token).catch(() => [] as any[])).map((v: any) => [v.number, v.displayName]));
+  const vendorOf = (doc: string) => names.get(docs.get(doc)!.vendor) || docs.get(doc)!.vendor;
+  return { users: best.users, reason: `as ${best.n} of the last ${docs.size} invoices with ${list.join(', ')}: ${best.docs.map(d => `${d} (${vendorOf(d)})`).join(', ')}` };
 }
 
 // Grupos de Approval Users más usados en los proveedores de GmbH (dependen de quién gestiona el gasto, así que no se
@@ -148,7 +193,7 @@ export function issuerFromText(text: string, ownNames = /craze/i) {
 }
 
 // Borrador del proveedor nuevo a partir del PDF (la empresa de la factura solo sirve para quitar nuestro propio NIF)
-export async function suggestNewVendor(text: string, ownVat = ''): Promise<{ draft: NewVendorDraft; options: NewVendorOptions; reasons: Record<string, string> }> {
+export async function suggestNewVendor(text: string, ownVat = '', invoice?: { company: string; items: string[] }): Promise<{ draft: NewVendorDraft; options: NewVendorOptions; reasons: Record<string, string> }> {
   const ctx = await gmbh();
   const options = await newVendorOptions();
   const i = issuerFromText(text);
@@ -175,11 +220,14 @@ export async function suggestNewVendor(text: string, ownVat = ''): Promise<{ dra
   else reasons.paymentTerms = days ? `the PDF says ${days} days, but NET${days} does not exist: NET0` : 'no payment term in the PDF: NET0 (most common)';
   if (!has(options.paymentTerms, paymentTermsCode)) paymentTermsCode = '';
   const sets = options.approvalPage ? await approverSets(ctx, options.approvalPage).catch(() => [] as ApproverSet[]) : [];
-  const approvalUsers: ApprovalUser[] = [];
+  let approvalUsers: ApprovalUser[] = [];
+  const byItems = options.approvalPage && invoice?.items.length ? await approversForItems(invoice.company, invoice.items, options.approvalPage).catch(() => null) : null;
+  if (byItems) { approvalUsers = byItems.users.map(u => ({ ...u })); reasons.approvalUsers = byItems.reason; }
+  else if (options.approvalPage) reasons.approvalUsers = invoice?.items.length ? `no posted invoices with ${invoice.items.join(', ')}: pick a group below` : 'choose the item of the invoice lines to propose the approvers of its latest invoices, or pick a group below';
   const currency = /\bUSD\b|\$\s?\d/.test(text) ? 'USD' : /\bGBP\b|£/.test(text) ? 'GBP' : /\bCHF\b/.test(text) ? 'CHF' : '';
   return {
     draft: {
-      number: await nextVendorNo(ctx), name: i.name, address: i.address, address2: '', postCode: i.postCode, city: i.city, country,
+      number: await nextVendorNo(ctx), autoNumber: true, name: i.name, address: i.address, address2: '', postCode: i.postCode, city: i.city, country,
       vatNo: vat, email: i.email, website: i.website, currency,
       genBusPostingGroup: group, vatBusPostingGroup: group, vendorPostingGroup: group, paymentTermsCode, paymentMethodCode,
       iban, swift: i.swift, bankName: i.bankName, bankCode: iban ? '1' : '', approvalUsers,
@@ -192,19 +240,23 @@ export async function suggestNewVendor(text: string, ownVat = ''): Promise<{ dra
 // Approval Users. Si falla la ficha no se crea nada; si falla un paso posterior, el proveedor queda creado y se avisa.
 export async function createNewVendor(d: NewVendorDraft, invoice?: { company: string; ids: string[] }) {
   const ctx = await gmbh();
-  const number = d.number.trim();
-  if (!number || !d.name.trim()) throw new Error('The vendor no. and name are required.');
-  const exists = await bcFetchAll(odataUrl(`${ctx.apiBase}/vendors`, { $filter: `number eq '${number.replace(/'/g, "''")}'`, $select: 'number,displayName' }), ctx.token);
-  if (exists.length) throw new Error(`Vendor ${number} already exists in CRAZE GmbH (${exists[0].displayName}).`);
+  let number = d.autoNumber ? '' : d.number.trim();
+  if ((!d.autoNumber && !number) || !d.name.trim()) throw new Error('The vendor no. and name are required.');
+  if (number) {
+    const exists = await bcFetchAll(odataUrl(`${ctx.apiBase}/vendors`, { $filter: `number eq '${number.replace(/'/g, "''")}'`, $select: 'number,displayName' }), ctx.token);
+    if (exists.length) throw new Error(`Vendor ${number} already exists in CRAZE GmbH (${exists[0].displayName}).`);
+  }
   if (d.vatNo) {
     const same = await bcFetchAll(odataUrl(`${ctx.apiBase}/vendors`, { $filter: `taxRegistrationNumber eq '${d.vatNo.replace(/'/g, "''")}'`, $select: 'number,displayName' }), ctx.token);
     if (same.length) throw new Error(`There is already a vendor with VAT ID ${d.vatNo}: ${same[0].number} ${same[0].displayName}.`);
   }
-  await bcRequest('POST', `${ctx.apiBase}/vendors`, ctx.token, {
-    number, displayName: d.name.trim().slice(0, 100), addressLine1: d.address.slice(0, 100), addressLine2: d.address2.slice(0, 50),
+  // Sin nº: BC lo toma de la serie VENDOR (VE-…)
+  const created = await bcRequest('POST', `${ctx.apiBase}/vendors`, ctx.token, {
+    ...(number ? { number } : {}), displayName: d.name.trim().slice(0, 100), addressLine1: d.address.slice(0, 100), addressLine2: d.address2.slice(0, 50),
     city: d.city.slice(0, 30), postalCode: d.postCode.slice(0, 20), country: d.country, email: d.email.slice(0, 80),
     website: d.website.slice(0, 80), taxRegistrationNumber: d.vatNo.slice(0, 20), ...(d.currency ? { currencyCode: d.currency } : {}),
   });
+  number = String(created?.number || number);
   const warnings: string[] = [];
   const card = `${ctx.odataCompanyBase}/Vendor_Card_Excel('${encodeURIComponent(number.replace(/'/g, "''"))}')`;
   try {

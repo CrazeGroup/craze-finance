@@ -42,7 +42,10 @@ export async function POST(req: Request) {
     const ctx = await getBcContext(co);
     const info = await bcFetchAll(odataUrl(`${ctx.apiBase}/companyInformation`, { $select: 'taxRegistrationNumber' }), ctx.token).catch(() => [] as any[]);
     const own = String(info[0]?.taxRegistrationNumber || '').replace(/[\s.-]/g, '').toUpperCase();
-    return NextResponse.json(await suggestNewVendor(text, own));
+    // Artículos / cuentas de las líneas de la factura en pantalla: los aprobadores salen de sus últimas facturas
+    let items: string[] = [];
+    try { items = JSON.parse(String(form.get('items') || '[]')).map(String); } catch { /* sin artículos */ }
+    return NextResponse.json(await suggestNewVendor(text, own, { company: co, items }));
   } catch (e: any) {
     return NextResponse.json({ error: e.message }, { status: 500 });
   }

@@ -12,8 +12,8 @@ import type { NewVendorDraft, NewVendorOptions } from '@/lib/newVendor';
 const EU = new Set('AT BE BG CY CZ DK EE ES FI FR GR HR HU IE IT LT LU LV MT NL PL PT RO SE SI SK'.split(' '));
 const groupFor = (c: string) => (!c || c === 'DE' ? 'NAC' : EU.has(c) ? 'UE' : 'NO UE');
 
-export default function NewVendorDialog({ file, ocrText, ids, company, onClose, onCreated }: {
-  file?: File; ocrText?: string; ids: string[]; company: string; onClose: () => void; onCreated: (number: string) => void;
+export default function NewVendorDialog({ file, ocrText, ids, items, company, onClose, onCreated }: {
+  file?: File; ocrText?: string; ids: string[]; items: string[]; company: string; onClose: () => void; onCreated: (number: string) => void;
 }) {
   const { t, tx } = useT();
   const [draft, setDraft] = useState<NewVendorDraft | null>(null);
@@ -29,11 +29,12 @@ export default function NewVendorDialog({ file, ocrText, ids, company, onClose, 
     const form = new FormData();
     if (file) form.append('file', file);
     if (ocrText) form.append('text', ocrText);
+    form.append('items', JSON.stringify(items));
     fetch('/api/ocr/new-vendor', { method: 'POST', body: form }).then(r => r.json()).then(d => {
       if (d.error) throw new Error(d.error);
       setDraft(d.draft); setOptions(d.options); setReasons(d.reasons || {});
     }).catch(e => setError(e.message)).finally(() => setLoading(false));
-  }, [file, ocrText]);
+  }, [file, ocrText]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const esc = (e: KeyboardEvent) => { if (e.key === 'Escape' && !saving) onClose(); };
     window.addEventListener('keydown', esc);
@@ -55,7 +56,7 @@ export default function NewVendorDialog({ file, ocrText, ids, company, onClose, 
 
   const create = async () => {
     if (!draft) return;
-    if (!draft.number.trim() || !draft.name.trim()) { setError(t('The vendor no. and name are required.')); return; }
+    if ((!draft.autoNumber && !draft.number.trim()) || !draft.name.trim()) { setError(t('The vendor no. and name are required.')); return; }
     if (!confirm(t('Create vendor {no} {name} in CRAZE GmbH?', { no: draft.number, name: draft.name }))) return;
     setSaving(true); setError('');
     try {
@@ -132,8 +133,8 @@ export default function NewVendorDialog({ file, ocrText, ids, company, onClose, 
             <p className="text-xs font-bold uppercase tracking-wider text-gray-500">{t('General')}</p>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               <label className={label}>{t('No.')}
-                <input value={draft.number} onChange={e => set({ number: e.target.value })} className={`${input} mt-1 font-semibold`} />
-                <span className="block mt-0.5 text-[11px] font-normal text-indigo-700">{t('next free no. of the 7301… series')}</span>
+                <input value={draft.number} onChange={e => set({ number: e.target.value, autoNumber: false })} className={`${input} mt-1 font-semibold`} />
+                <span className="block mt-0.5 text-[11px] font-normal text-indigo-700">{draft.autoNumber ? t('next no. of the VENDOR series (VE-…): BC assigns it when creating') : t('no. typed by hand')}</span>
               </label>
               {field('name', 'Name', 'md:col-span-3')}
               {field('address', 'Address', 'md:col-span-2')}

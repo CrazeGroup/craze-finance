@@ -154,5 +154,10 @@ const es: Record<string, string> = {
   "the most common set of approvers of the GmbH vendors": "el grupo de aprobadores más habitual en los proveedores de GmbH",
   "Most used approver groups in the GmbH vendors (they depend on who manages the cost): click one to use it": "Grupos de aprobadores más usados en los proveedores de GmbH (dependen de quién gestiona el gasto): haz clic en uno para usarlo",
   "{n} vendors": "{n} proveedores",
+  "next no. of the VENDOR series (VE-…): BC assigns it when creating": "siguiente nº de la serie VENDOR (VE-…): BC lo asigna al crearlo",
+  "no. typed by hand": "nº escrito a mano",
+  "as {n} of the last {total} invoices with {items}: {docs}": "como {n} de las últimas {total} facturas con {items}: {docs}",
+  "no posted invoices with {items}: pick a group below": "no hay facturas registradas con {items}: elige un grupo abajo",
+  "choose the item of the invoice lines to propose the approvers of its latest invoices, or pick a group below": "elige el artículo en las líneas de la factura para proponer los aprobadores de sus últimas facturas, o elige un grupo abajo",
 };
 export default es;
