@@ -79,6 +79,14 @@ function cellDate(v: unknown) {
   const s = String(v ?? '').trim();
   let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
   if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  // Mes en letras (HSBC UK: "01 Dec 2026", "30-nov-26"; inglés, español o alemán)
+  const mm = s.match(/^(\d{1,2})[\s./-]+([A-Za-zäéÄ]{3,})\.?[\s./-]+(\d{2}|\d{4})$/);
+  if (mm) {
+    const k = mm[2].toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').slice(0, 3);
+    const months: Record<string, number> = { jan: 1, ene: 1, feb: 2, mar: 3, mae: 3, apr: 4, abr: 4, may: 5, mai: 5, jun: 6, jul: 7, aug: 8, ago: 8, sep: 9, set: 9, oct: 10, okt: 10, nov: 11, dec: 12, dic: 12, dez: 12 };
+    const mon = months[k];
+    if (mon) return `${mm[3].length === 2 ? `20${mm[3]}` : mm[3]}-${String(mon).padStart(2, '0')}-${mm[1].padStart(2, '0')}`;
+  }
   m = s.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2}|\d{4})$/);
   if (!m) return '';
   const y = m[3].length === 2 ? `20${m[3]}` : m[3];
