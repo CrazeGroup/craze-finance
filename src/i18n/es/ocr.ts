@@ -159,5 +159,7 @@ const es: Record<string, string> = {
   "as {n} of the last {total} invoices with {items}: {docs}": "como {n} de las últimas {total} facturas con {items}: {docs}",
   "no posted invoices with {items}: pick a group below": "no hay facturas registradas con {items}: elige un grupo abajo",
   "choose the item of the invoice lines to propose the approvers of its latest invoices, or pick a group below": "elige el artículo en las líneas de la factura para proponer los aprobadores de sus últimas facturas, o elige un grupo abajo",
+  "Service item…": "Artículo de servicio…",
+  "G/L account…": "Cuenta contable…",
 };
 export default es;

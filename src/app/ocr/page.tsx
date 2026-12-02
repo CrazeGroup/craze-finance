@@ -434,6 +434,7 @@ function DocCard({ d, f, attachments, onAttachNow, st, selected, onToggle, onRem
   const { t, tx, locale } = useT();
   const fmt = fmtNum(locale);
   const [showHistory, setShowHistory] = useState(false);
+  const lookups = useLookups();
   // Vista previa del PDF subido (se crea al mostrarla y se libera al ocultarla)
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   useEffect(() => () => { if (pdfUrl) URL.revokeObjectURL(pdfUrl); }, [pdfUrl]);
@@ -478,6 +479,8 @@ function DocCard({ d, f, attachments, onAttachNow, st, selected, onToggle, onRem
   return (
     <section className="bg-white border border-gray-200 rounded-xl shadow-sm">
       {head}
+      <datalist id="ocr-items">{lookups.items.map(x => <option key={x.no} value={x.no} label={x.name}>{x.name}</option>)}</datalist>
+      <datalist id="ocr-accounts">{lookups.accounts.map(x => <option key={x.no} value={x.no} label={x.name}>{x.name}</option>)}</datalist>
       <div className="p-4 space-y-3">
         <VendorPicker d={d} onVendor={onVendor} pdf={pdf} ocrText={ocrText} items={f.lines.filter(l => l.lineType !== 'Comment' && l.number.trim()).map(l => l.number.trim())} />
         <div className="flex flex-wrap gap-3 items-end">
@@ -525,7 +528,20 @@ function DocCard({ d, f, attachments, onAttachNow, st, selected, onToggle, onRem
             {f.lines.map((l, i) => (
               <tr key={i} className="border-t border-gray-100">
                 <td className="p-1"><select value={l.lineType} onChange={e => setLine(i, 'lineType', e.target.value)} className={input}>{LINE_TYPES.map(t => <option key={t}>{t}</option>)}</select></td>
-                <td className="p-1"><input value={l.number} onChange={e => setLine(i, 'number', e.target.value)} disabled={l.lineType === 'Comment'} className={`${input} w-28 font-mono ${!l.number && l.lineType !== 'Comment' ? 'border-red-400' : ''}`} /></td>
+                <td className="p-1">
+                  {/* Nº con lista para elegir (escribiendo nº o nombre): artículos Service en Item, cuentas en Account */}
+                  <input value={l.number} list={l.lineType === 'Item' ? 'ocr-items' : l.lineType === 'Account' ? 'ocr-accounts' : undefined}
+                    onChange={e => {
+                      const v = e.target.value;
+                      const hit = (l.lineType === 'Item' ? lookups.items : l.lineType === 'Account' ? lookups.accounts : []).find(x => x.no === v);
+                      setLine(i, 'number', v);
+                      // Al elegir uno de la lista: su nombre como descripción si estaba vacía o era la del anterior
+                      const prev = (l.lineType === 'Item' ? lookups.items : lookups.accounts).find(x => x.no === l.number)?.name;
+                      if (hit && (!l.description.trim() || l.description === prev)) setLine(i, 'description', hit.name.slice(0, 100));
+                    }}
+                    placeholder={l.lineType === 'Item' ? t('Service item…') : l.lineType === 'Account' ? t('G/L account…') : ''}
+                    disabled={l.lineType === 'Comment'} className={`${input} w-36 font-mono ${!l.number && l.lineType !== 'Comment' ? 'border-red-400' : ''}`} />
+                </td>
                 <td className="p-1"><input value={l.description} maxLength={100} onChange={e => setLine(i, 'description', e.target.value)} className={`${input} w-full min-w-[260px]`} /></td>
                 <td className="p-1"><input value={l.description2} maxLength={50} onChange={e => setLine(i, 'description2', e.target.value)} disabled={l.lineType === 'Comment'} className={`${input} w-full min-w-[140px]`} /></td>
                 <td className="p-1"><input value={l.quantity} onChange={e => setLine(i, 'quantity', e.target.value)} disabled={l.lineType === 'Comment'} className={`${input} w-20 text-right tabular-nums`} /></td>
@@ -641,6 +657,21 @@ function VatSelect({ value, onChange, disabled }: { value: string; onChange: (v:
       {list.map(g => <option key={g.code} value={g.code} title={g.name}>{g.code}</option>)}
     </select>
   );
+}
+
+// Artículos Service y cuentas contables de la empresa para elegir el Nº de las líneas (una carga por empresa y página)
+type Lookup = { no: string; name: string };
+const lookupCache: Record<string, Promise<Lookup[]>> = {};
+function useLookups() {
+  const { selectedCompany } = useCompany();
+  const [items, setItems] = useState<Lookup[]>([]);
+  const [accounts, setAccounts] = useState<Lookup[]>([]);
+  useEffect(() => {
+    const load = (kind: string) => (lookupCache[`${selectedCompany}:${kind}`] ||= fetch(`/api/ocr/lookup?kind=${kind}`).then(r => r.json()).then(d => d.list || []).catch(() => []));
+    load('items').then(setItems);
+    load('accounts').then(setAccounts);
+  }, [selectedCompany]);
+  return { items, accounts };
 }
 
 function VendorPicker({ d, onVendor, pdf, ocrText, items }: { d: Doc; onVendor: (v: string) => void; pdf?: File; ocrText?: string; items: string[] }) {
