@@ -66,8 +66,17 @@ function splitCsvLine(line: string, sep: string) {
   return out;
 }
 
-// Fecha de una celda: Date (Excel), nº de serie de Excel, "03.11.26", "03/11/2026", "2026-11-03" → "2026-11-03"
-function cellDate(v: unknown) {
+// Fecha de una celda, en cualquier formato habitual de los bancos: Date (Excel), nº de serie de Excel, "03.11.26",
+// "03/11/2026", "2026-11-03", "2026/11/03 10:22", "20261103", "01 Dec 2026", "30-nov-26", "Dec 1, 2026",
+// "1. Dezember 2026" → "2026-11-03". mdy = la columna viene como mes/día/año (bancos de EE. UU.)
+const MONTHS: Record<string, number> = { jan: 1, ene: 1, gen: 1, feb: 2, fev: 2, mar: 3, mae: 3, apr: 4, abr: 4, avr: 4, may: 5, mai: 5, mag: 5, jun: 6, giu: 6, jul: 7, lug: 7, aug: 8, ago: 8, aou: 8, sep: 9, set: 9, oct: 10, okt: 10, ott: 10, nov: 11, dec: 12, dic: 12, dez: 12 };
+const monthOf = (w: string) => MONTHS[w.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/^m[aä]r/, 'mar').slice(0, 3)];
+const ymd = (y: string | number, m: number, d: number) => {
+  const yy = String(y).length === 2 ? `20${y}` : String(y);
+  if (m < 1 || m > 12 || d < 1 || d > 31 || +yy < 1990 || +yy > 2100) return '';
+  return `${yy}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+};
+function cellDate(v: unknown, mdy = false) {
   if (v instanceof Date && !isNaN(v.getTime())) {
     return `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, '0')}-${String(v.getDate()).padStart(2, '0')}`;
   }
@@ -76,26 +85,41 @@ function cellDate(v: unknown) {
     const d = XLSX.SSF.parse_date_code(v);
     return `${d.y}-${String(d.m).padStart(2, '0')}-${String(d.d).padStart(2, '0')}`;
   }
-  const s = String(v ?? '').trim();
-  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-  if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
-  // Mes en letras (HSBC UK: "01 Dec 2026", "30-nov-26"; inglés, español o alemán)
-  const mm = s.match(/^(\d{1,2})[\s./-]+([A-Za-zäéÄ]{3,})\.?[\s./-]+(\d{2}|\d{4})$/);
-  if (mm) {
-    const k = mm[2].toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').slice(0, 3);
-    const months: Record<string, number> = { jan: 1, ene: 1, feb: 2, mar: 3, mae: 3, apr: 4, abr: 4, may: 5, mai: 5, jun: 6, jul: 7, aug: 8, ago: 8, sep: 9, set: 9, oct: 10, okt: 10, nov: 11, dec: 12, dic: 12, dez: 12 };
-    const mon = months[k];
-    if (mon) return `${mm[3].length === 2 ? `20${mm[3]}` : mm[3]}-${String(mon).padStart(2, '0')}-${mm[1].padStart(2, '0')}`;
+  const s = String(v ?? '').trim().replace(/\s+/g, ' ');
+  if (!s || s.length > 40) return '';
+  let m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T ].*)?$/);
+  if (m) return ymd(m[1], +m[2], +m[3]);
+  m = s.match(/^(20\d{2})(\d{2})(\d{2})$/);
+  if (m) return ymd(m[1], +m[2], +m[3]);
+  m = s.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2}|\d{4})(?:[ T,].*)?$/);
+  if (m) return mdy ? ymd(m[3], +m[1], +m[2]) : ymd(m[3], +m[2], +m[1]);
+  // Mes en letras: "01 Dec 2026", "30-nov-26", "1. Dezember 2026"
+  m = s.match(/^(\d{1,2})\.?[\s./-]+([A-Za-zÀ-ÿ]{3,})\.?,?[\s./-]+(\d{2}|\d{4})(?:[ T,].*)?$/);
+  if (m && monthOf(m[2])) return ymd(m[3], monthOf(m[2]), +m[1]);
+  // "Dec 1, 2026", "December 01 2026"
+  m = s.match(/^([A-Za-zÀ-ÿ]{3,})\.?\s+(\d{1,2}),?\s+(\d{4})(?:[ T,].*)?$/);
+  if (m && monthOf(m[1])) return ymd(m[3], monthOf(m[1]), +m[2]);
+  return '';
+}
+// ¿La columna de fechas va como mes/día/año? (algún valor con el segundo número > 12 y ninguno con el primero > 12)
+function detectMdy(values: unknown[]) {
+  let first = false, second = false;
+  for (const v of values) {
+    const m = String(v ?? '').trim().match(/^(\d{1,2})[./-](\d{1,2})[./-]\d{2,4}/);
+    if (!m) continue;
+    if (+m[1] > 12) first = true;
+    if (+m[2] > 12) second = true;
   }
-  m = s.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2}|\d{4})$/);
-  if (!m) return '';
-  const y = m[3].length === 2 ? `20${m[3]}` : m[3];
-  return `${y}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  return second && !first;
 }
 // Importe de una celda: número, "-1.234,56", "1,234.56", "-12.50", "1.234 €" → -1234.56…
-function cellNumber(v: unknown) {
+function cellNumber(v: unknown): number {
   if (typeof v === 'number') return v;
-  let s = String(v ?? '').replace(/[^\d,.\-+]/g, '');
+  const raw = String(v ?? '').trim();
+  // (123,45) / 123,45- / 123,45 DR = negativo; "CR" positivo
+  const neg = /^\(.*\)$/.test(raw) || /\d\s*-$/.test(raw) || /\b(DR|DEBIT|S|Soll)$/i.test(raw);
+  if (neg) { const n = cellNumber(raw.replace(/[()]/g, '').replace(/-\s*$/, '').replace(/\s*\b(DR|DEBIT|S|Soll)$/i, '')); return Number.isFinite(n) ? -Math.abs(n) : n; }
+  let s = raw.replace(/\s*\b(CR|CREDIT|H|Haben)$/i, '').replace(/[^\d,.\-+]/g, '');
   if (!s) return NaN;
   const lastComma = s.lastIndexOf(','), lastDot = s.lastIndexOf('.');
   if (lastComma >= 0 && lastDot >= 0) s = lastComma > lastDot ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, '');
@@ -107,25 +131,125 @@ function cellNumber(v: unknown) {
 // Nombres de columna de los bancos (Sparkasse CSV-CAMT, Sabadell, Santander, BBVA, inglés…), sin acentos ni ":"
 const COLUMNS = {
   account: ['auftragskonto', 'cuenta', 'numero de cuenta', 'account'],
-  date: ['buchungstag', 'buchungsdatum', 'datum', 'fecha', 'fecha operacion', 'fecha operativa', 'f. operativa', 'fecha contable', 'f. contable', 'fecha de operacion', 'booking date', 'date', 'transaction date'],
-  value: ['valutadatum', 'valuta', 'wertstellung', 'fecha valor', 'f. valor', 'value date'],
+  date: ['buchungstag', 'buchungsdatum', 'datum', 'fecha', 'fecha operacion', 'fecha operativa', 'f. operativa', 'fecha contable', 'f. contable', 'fecha de operacion', 'booking date', 'date', 'transaction date', 'posting date', 'posted date', 'date posted', 'trans. date', 'trans date', 'data', 'data operazione', 'date operation', 'date de l\'operation', 'buchung', 'fecha movimiento'],
+  value: ['valutadatum', 'valuta', 'wertstellung', 'fecha valor', 'f. valor', 'value date', 'fecha de valor', 'data valuta', 'date de valeur'],
   text: ['buchungstext', 'tipo', 'tipo de movimiento', 'booking text', 'type'],
-  purpose: ['verwendungszweck', 'concepto', 'descripcion', 'concepto comun', 'description', 'details', 'reference'],
+  purpose: ['verwendungszweck', 'concepto', 'descripcion', 'concepto comun', 'description', 'details', 'reference', 'narrative', 'memo', 'transaction description', 'transaction details', 'particulars', 'beschreibung', 'buchungsdetails', 'verwendung', 'remittance information', 'libelle', 'libellé', 'descrizione', 'causale', 'movimiento', 'detalle'],
   extra: ['mas datos', 'concepto propio', 'referencia 1', 'referencia 2', 'referencia', 'observaciones', 'informacion adicional'],
-  name: ['beguenstigter/zahlungspflichtiger', 'begunstigter/zahlungspflichtiger', 'ordenante', 'beneficiario', 'ordenante/beneficiario', 'nombre', 'name', 'counterparty', 'payee'],
+  name: ['beguenstigter/zahlungspflichtiger', 'begunstigter/zahlungspflichtiger', 'ordenante', 'beneficiario', 'ordenante/beneficiario', 'nombre', 'name', 'counterparty', 'payee', 'counter party', 'counterparty name', 'beneficiary', 'payer', 'auftraggeber', 'empfanger', 'zahlungsempfanger', 'auftraggeber/empfanger'],
   iban: ['kontonummer/iban', 'kontonummer', 'iban', 'iban contrapartida'],
   e2e: ['kundenreferenz (end-to-end)', 'end-to-end'],
-  amount: ['betrag', 'importe', 'importe (eur)', 'importe eur', 'amount', 'cantidad', 'betrag (eur)'],
-  debit: ['cargo', 'cargos', 'debe', 'soll', 'debit', 'ausgang', 'belastung', 'lastschrift'],
-  credit: ['abono', 'abonos', 'haber', 'haben', 'credit', 'eingang', 'gutschrift'],
+  amount: ['betrag', 'importe', 'importe (eur)', 'importe eur', 'amount', 'cantidad', 'betrag (eur)', 'value', 'transaction amount', 'montant', 'importo', 'umsatz', 'net amount'],
+  debit: ['cargo', 'cargos', 'debe', 'soll', 'debit', 'ausgang', 'belastung', 'lastschrift', 'paid out', 'money out', 'withdrawals', 'withdrawal', 'debit amount', 'debits', 'auszahlung', 'soll-betrag', 'debito', 'débit'],
+  credit: ['abono', 'abonos', 'haber', 'haben', 'credit', 'eingang', 'gutschrift', 'paid in', 'money in', 'deposits', 'deposit', 'credit amount', 'credits', 'einzahlung', 'haben-betrag', 'credito', 'crédit'],
   info: ['info', 'estado', 'status'],
-  balance: ['saldo', 'kontostand', 'saldo nach buchung', 'balance', 'running balance'],
+  balance: ['saldo', 'kontostand', 'saldo nach buchung', 'balance', 'running balance', 'closing balance', 'saldo final', 'saldo disponible', 'solde', 'saldo contable'],
 };
-const normHead = (v: unknown) => String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[:*]+$/, '').replace(/\s+/g, ' ').trim();
+// Cabecera normalizada: sin acentos, sin ":" ni "*", sin la divisa ("Amount (GBP)", "Betrag in EUR" → "amount", "betrag")
+const normHead = (v: unknown) => String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[:*]+$/, '')
+  .replace(/\((eur|gbp|usd|chf|€|£|\$)\)|\b(in )?(eur|gbp|usd|chf|euros?)\b|[€£$]/g, '').replace(/\s+/g, ' ').trim();
 
 // Movimientos de una tabla (filas × celdas) de CSV o Excel: la cabecera es la primera fila (de las 40 primeras) con
 // columna de fecha y de importe (o de cargo/abono); los bancos ponen antes el titular, la cuenta, el periodo…
+// Cualquier extracto: primero por los nombres de las columnas; si no hay cabecera reconocible (o no sale ningún
+// movimiento), las columnas se deducen por su contenido (inferBankRows): fecha, descripción e importe siempre
 function parseBankRows(rows: unknown[][]): Movement[] {
+  let error: unknown = null;
+  try {
+    const out = parseBankRowsByHeader(rows);
+    if (out.length) return out;
+  } catch (e) { error = e; }
+  const inferred = inferBankRows(rows);
+  if (inferred.length) return inferred;
+  if (error) throw error;
+  return [];
+}
+
+// Columnas por su contenido: fecha = la que casi siempre es una fecha (la 2ª, si la hay, valor); importe = la numérica
+// con decimales que no es el saldo (el saldo es la que cambia en lo que suma otra), o cargo/abono = dos numéricas que
+// nunca van llenas a la vez; descripción = el texto más largo (el resto de textos se añaden al concepto)
+function inferBankRows(rows: unknown[][]): Movement[] {
+  const str = (v: unknown) => String(v ?? '').trim();
+  const width = Math.max(0, ...rows.map(r => r?.length || 0));
+  if (width < 2) return [];
+  const cols = Array.from({ length: width }, (_, j) => rows.map(r => (r || [])[j]));
+  const isNum = (v: unknown) => { const t = str(v); return typeof v === 'number' || (/\d/.test(t) && /^[-+(]?\s*[€£$]?\s*-?[\d.,' ]+\s*(?:[€£$]|eur|gbp|usd|chf)?\s*(?:-|\)|cr|dr|s|h)?$/i.test(t)); };
+  // Filas de datos: las que tienen una fecha en alguna columna
+  const dateCols = cols.map((c, j) => ({ j, mdy: detectMdy(c), hits: 0 })).map(x => ({ ...x, hits: cols[x.j].filter(v => cellDate(v, x.mdy)).length }))
+    .filter(x => x.hits >= 1).sort((a, b) => b.hits - a.hits || a.j - b.j);
+  if (!dateCols.length) return [];
+  const dc = dateCols[0];
+  const dataRows = rows.map((r, i) => ({ r: r || [], i })).filter(x => cellDate(x.r[dc.j], dc.mdy));
+  if (!dataRows.length) return [];
+  const vc = dateCols.find(x => x.j !== dc.j && x.hits >= dataRows.length * 0.8);
+  const used = new Set([dc.j, ...(vc ? [vc.j] : [])]);
+  const numCols = Array.from({ length: width }, (_, j) => j).filter(j => !used.has(j)).map(j => {
+    const vals = dataRows.map(x => x.r[j]);
+    const filled = vals.filter(v => str(v) !== '' && typeof v !== 'object');
+    const nums = filled.filter(v => isNum(v) && Number.isFinite(cellNumber(v)));
+    const decimals = nums.filter(v => typeof v === 'number' ? !Number.isInteger(v) || true : /[.,]\d{1,2}\s*(?:[€£$]|eur|gbp|usd|chf)?\s*(?:-|\)|cr|dr|s|h)?$/i.test(str(v))).length;
+    return { j, filled: filled.length, nums: nums.length, decimals, values: vals.map(v => (str(v) === '' ? null : cellNumber(v))) };
+  }).filter(c => c.nums >= Math.max(1, c.filled * 0.8) && c.decimals >= c.nums * 0.5 && c.nums > 0);
+  // Saldo: columna cuyo cambio entre filas es el importe de otra (en cualquier orden de las filas)
+  const close = (a: number, b: number) => Math.abs(a - b) < 0.015;
+  const balanceOf = (bal: typeof numCols[number], amt: (k: number) => number | null) => {
+    let ok = 0, n = 0;
+    for (let k = 1; k < dataRows.length; k++) {
+      const b0 = bal.values[k - 1], b1 = bal.values[k], a0 = amt(k - 1), a1 = amt(k);
+      if (b0 == null || b1 == null) continue;
+      n++;
+      if ((a1 != null && close(b1 - b0, a1)) || (a0 != null && close(b0 - b1, a0))) ok++;
+    }
+    return n > 0 && ok >= n * 0.7;
+  };
+  let amountOf: ((k: number) => number | null) | null = null, balanceCol: typeof numCols[number] | undefined;
+  // Cargo / abono: dos columnas numéricas que no van llenas a la vez
+  const pairs: [typeof numCols[number], typeof numCols[number]][] = [];
+  for (const a of numCols) for (const b of numCols) if (a.j < b.j && a.values.every((v, k) => v == null || b.values[k] == null) && a.filled + b.filled >= dataRows.length * 0.8) pairs.push([a, b]);
+  for (const [a, b] of pairs) {
+    for (const [out, inn] of [[a, b], [b, a]] as const) {
+      const amt = (k: number) => (out.values[k] != null ? -Math.abs(out.values[k]!) : inn.values[k] != null ? Math.abs(inn.values[k]!) : null);
+      const bal = numCols.find(c => c !== a && c !== b && balanceOf(c, amt));
+      if (bal || !amountOf) { amountOf = amt; balanceCol = bal; }
+      if (bal) break;
+    }
+    if (balanceCol) break;
+  }
+  if (!amountOf || !balanceCol) {
+    for (const c of numCols) {
+      const amt = (k: number) => c.values[k];
+      const bal = numCols.find(x => x !== c && balanceOf(x, amt));
+      if (bal) { amountOf = amt; balanceCol = bal; break; }
+    }
+  }
+  // Sin saldo: la primera numérica que está en (casi) todas las filas
+  if (!amountOf) {
+    const c = numCols.find(x => x.nums >= dataRows.length * 0.9) || numCols[0];
+    if (!c) return [];
+    amountOf = (k: number) => c.values[k];
+  }
+  const numSet = new Set(numCols.map(c => c.j));
+  const textCols = Array.from({ length: width }, (_, j) => j).filter(j => !used.has(j) && !numSet.has(j))
+    .map(j => ({ j, len: dataRows.reduce((a, x) => a + str(x.r[j]).length, 0) / dataRows.length })).filter(c => c.len > 0);
+  const desc = [...textCols].sort((a, b) => b.len - a.len)[0];
+  const shortText = textCols.filter(c => c !== desc && c.len <= 6).sort((a, b) => a.j - b.j)[0];
+  const others = textCols.filter(c => c !== desc && c !== shortText);
+  const out: Movement[] = [];
+  dataRows.forEach((x, k) => {
+    const amount = amountOf!(k);
+    if (amount == null || !Number.isFinite(amount) || amount === 0) return;
+    const purpose = [desc ? str(x.r[desc.j]) : '', ...others.map(c => str(x.r[c.j]))].filter(Boolean).join(' ').replace(/\s+/g, ' ');
+    const balance = balanceCol?.values[k];
+    out.push({
+      idx: out.length, date: cellDate(x.r[dc.j], dc.mdy), valueDate: vc ? cellDate(x.r[vc.j], vc.mdy) : '', text: shortText ? str(x.r[shortText.j]) : '',
+      purpose, name: '', iban: '', endToEnd: '', amount: Math.round(amount * 100) / 100, pending: false, account: '',
+      ...(balance != null && Number.isFinite(balance) ? { balance } : {}),
+    });
+  });
+  return out;
+}
+
+function parseBankRowsByHeader(rows: unknown[][]): Movement[] {
   let h = -1;
   let c: Record<keyof typeof COLUMNS, number> | null = null;
   // Columnas que completan el concepto (Sabadell: Más datos, Referencia 1, Referencia 2), todas
@@ -142,6 +266,7 @@ function parseBankRows(rows: unknown[][]): Movement[] {
   if (!c) throw new Error('Unrecognised format: there is no row with date and amount columns (e.g. Buchungstag/Betrag, Fecha/Importe or Cargo/Abono).');
   const cols = c;
   const get = (row: unknown[], i: number) => (i >= 0 ? String(row[i] ?? '').trim() : '');
+  const mdy = detectMdy(rows.slice(h + 1).map(r => r[cols.date]));
   // Si la fila de cabecera tiene la cuenta encima (Sabadell: "Cuenta: ES12 …"), es la del extracto
   const above = rows.slice(0, h).flat().map(x => String(x ?? '')).join(' ').match(/\b([A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){4,7}(?:\s?[A-Z0-9]{1,3})?)\b/)?.[1] || '';
   // Columna IBAN con el mismo valor en todas las filas (Acrevis: la cuenta del extracto, no la contrapartida)
@@ -159,7 +284,7 @@ function parseBankRows(rows: unknown[][]): Movement[] {
     const balance = cols.balance >= 0 ? cellNumber(row[cols.balance]) : NaN;
     const purpose = [get(row, cols.purpose), ...(multi ? lines.slice(1) : []), ...extras.map(j => get(row, j))].filter(Boolean).join(' ');
     return {
-      idx, date: cellDate(row[cols.date]), valueDate: cellDate(row[cols.value]), text: multi ? lines[0] : get(row, cols.text),
+      idx, date: cellDate(row[cols.date], mdy), valueDate: cellDate(row[cols.value], mdy), text: multi ? lines[0] : get(row, cols.text),
       purpose: purpose.replace(/\s+/g, ' '), name: get(row, cols.name) || (multi ? lines[1] : ''),
       iban: ownIban ? '' : get(row, cols.iban).replace(/\s/g, '').toUpperCase(),
       endToEnd: get(row, cols.e2e), amount, pending: /vorgemerkt|pendiente/i.test(get(row, cols.info)),
@@ -186,7 +311,13 @@ export function collapseGroups<T extends Movement>(movements: T[], matched: Map<
 export function parseBankCsv(text: string): Movement[] {
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter(l => l.trim());
   if (!lines.length) throw new Error('The file is empty.');
-  const sep = [';', '\t', ','].find(x => lines.slice(0, 40).some(l => l.includes(x))) || ';';
+  // Separador: el que da el mismo nº de columnas (≥ 2) en más líneas
+  const sample = lines.slice(0, 60);
+  const sep = [';', '\t', ',', '|'].map(x => {
+    const counts = sample.map(l => splitCsvLine(l, x).length).filter(n => n >= 2);
+    const freq = new Map<number, number>(); for (const n of counts) freq.set(n, (freq.get(n) || 0) + 1);
+    return { x, score: Math.max(0, ...freq.values()) };
+  }).sort((a, b) => b.score - a.score)[0]?.x || ';';
   return parseBankRows(lines.map(l => splitCsvLine(l, sep)));
 }
 
