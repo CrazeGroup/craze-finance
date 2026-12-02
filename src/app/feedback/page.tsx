@@ -9,7 +9,7 @@ import { useT } from '@/contexts/LanguageContext';
 // botón "Algo está mal". Claude los revisa, corrige la lógica y los marca como aplicados con una nota
 type Item = {
   id: string; at: string; by: string; company: string; area: 'ocr' | 'banco'; kind: 'auto' | 'manual';
-  title: string; message: string; changes: string[]; context: unknown; hasPdf: boolean; pdfName?: string; fileType?: string;
+  title: string; message: string; changes: string[]; context: unknown; hasPdf: boolean; pdfName?: string; fileType?: string; notifiedAt?: string;
   images?: { name: string; type: string }[];
   status: 'pending' | 'applied' | 'dismissed'; resolution?: string; resolvedBy?: string; resolvedAt?: string;
 };
@@ -41,7 +41,10 @@ export default function FeedbackPage() {
   const patch = async (id: string, body: { status?: Item['status']; resolution?: string }) => {
     const res = await fetch('/api/feedback', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, ...body }) });
     const d = await res.json();
-    if (res.ok) setItems(l => l.map(i => (i.id === id ? d.item : i)));
+    if (res.ok) {
+      setItems(l => l.map(i => (i.id === id ? d.item : i)));
+      if (d.notifyError) alert(t('Marked as applied, but the e-mail to the sender could not be sent: {error}', { error: tx(d.notifyError) }));
+    }
     else alert(d.error ? tx(d.error) : t('Could not save the changes'));
   };
 
@@ -157,7 +160,7 @@ function Card({ i, patch }: { i: Item; patch: (id: string, body: { status?: Item
         <div className="pt-2 border-t border-gray-100 flex flex-wrap items-end gap-2">
           <label className="flex-1 min-w-[280px] text-xs font-semibold text-gray-500">{t('Resolution')}
             <input value={note} onChange={e => setNote(e.target.value)} onBlur={() => note !== (i.resolution || '') && run({ resolution: note })}
-              placeholder={t('What was fixed in the logic (or why it is dismissed)')}
+              placeholder={t('What was fixed in the logic (or why it is dismissed). When applied, it is e-mailed to the sender with the file')}
               className="block mt-1 w-full border border-gray-200 rounded-md px-2 py-1.5 text-sm font-normal focus:outline-none focus:border-gray-900" />
           </label>
           {i.status === 'pending' ? (<>
@@ -167,6 +170,7 @@ function Card({ i, patch }: { i: Item; patch: (id: string, body: { status?: Item
             <button disabled={saving} onClick={() => run({ status: 'pending' })} className="inline-flex items-center gap-1 text-xs font-semibold text-gray-600 border border-gray-200 rounded-md px-2.5 py-1.5 hover:bg-gray-50"><RotateCcw size={13} /> {t('Reopen')}</button>
           )}
           {i.resolvedAt && <span className="text-[11px] text-gray-400">{i.resolvedBy || ''} · {when(i.resolvedAt, locale)}</span>}
+          {i.notifiedAt && <span className="text-[11px] text-emerald-700" title={t('The sender was told by e-mail, with the solution and the file')}>✉ {t('{user} notified {date}', { user: i.by.split('@')[0], date: when(i.notifiedAt, locale) })}</span>}
         </div>
       </div>
     </section>

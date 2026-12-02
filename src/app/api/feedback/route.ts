@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { getSession } from '@/lib/auth';
-import { getFeedback, listFeedback, saveFeedback, saveImage, savePdf, type Feedback, type FeedbackStatus } from '@/lib/feedback';
+import { getFeedback, listFeedback, notifyResolved, saveFeedback, saveImage, savePdf, type Feedback, type FeedbackStatus } from '@/lib/feedback';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -66,14 +66,20 @@ export async function PATCH(req: Request) {
     const body = await req.json();
     const f = await getFeedback(String(body?.id || ''));
     if (!f) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+    const wasApplied = f.status === 'applied';
     if (['pending', 'applied', 'dismissed'].includes(body.status)) {
       f.status = body.status as FeedbackStatus;
       if (f.status === 'pending') { delete f.resolvedBy; delete f.resolvedAt; }
       else { f.resolvedBy = String(body.by || (await user()) || ''); f.resolvedAt = new Date().toISOString(); }
     }
     if (typeof body.resolution === 'string') f.resolution = body.resolution.slice(0, 4000);
+    // Al marcarlo como aplicado: correo a quien lo envió con la solución y su fichero (una vez; notify: false lo evita)
+    let notifyError = '';
+    if (f.status === 'applied' && !wasApplied && body.notify !== false && !f.notifiedAt && /@/.test(f.by)) {
+      try { await notifyResolved(f); f.notifiedAt = new Date().toISOString(); } catch (e: any) { notifyError = e.message; }
+    }
     await saveFeedback(f);
-    return NextResponse.json({ item: f });
+    return NextResponse.json({ item: f, ...(notifyError ? { notifyError } : {}) });
   } catch (error: any) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
