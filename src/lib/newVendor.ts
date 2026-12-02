@@ -288,6 +288,11 @@ export async function createNewVendor(d: NewVendorDraft, invoice?: { company: st
     const want = { Country_Region_Code: d.country, Gen_Bus_Posting_Group: d.genBusPostingGroup, VAT_Bus_Posting_Group: d.vatBusPostingGroup, Vendor_Posting_Group: d.vendorPostingGroup, Payment_Terms_Code: d.paymentTermsCode, Payment_Method_Code: d.paymentMethodCode };
     const diff = Object.fromEntries(Object.entries(want).filter(([k, v]) => (c as any)[k] !== v));
     if (!viaCard || Object.keys(diff).length) await bcRequest('PATCH', card, ctx.token, diff);
+    // Poner el país puede borrar código postal / ciudad: se vuelven a poner los del PDF
+    if ('Country_Region_Code' in diff && (d.postCode || d.city)) {
+      const again = (await bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/Vendor_Card_Excel`, { $filter: `No eq '${number.replace(/'/g, "''")}'`, $select: 'No,Post_Code,City' }), ctx.token))[0];
+      if (again && (again.Post_Code !== d.postCode || again.City !== d.city)) await bcRequest('PATCH', card, ctx.token, { Post_Code: d.postCode, City: d.city });
+    }
   } catch (e: any) { warnings.push(`Posting groups / payment: ${e.message}`); }
   const options = await newVendorOptions();
   if (d.iban) {
