@@ -56,15 +56,15 @@ const gmbh = () => getBcContext(VENDOR_COMPANY);
 // Listas para el formulario (6 h) y qué páginas están publicadas
 export async function newVendorOptions(): Promise<NewVendorOptions> {
   const ctx = await gmbh();
-  return cached(`ocr:newvendor-options:v1`, 6 * HOUR, async () => {
-    const [terms, methods, countries, vendors, bank, approval, users] = await Promise.all([
+  // Las páginas publicadas se miran siempre (en cuanto se publican en Web Services se usan); las listas, 6 h
+  const [bank, approval] = await Promise.all([publishedPage(ctx, BANK_PAGES), publishedPage(ctx, APPROVAL_PAGES)]);
+  const lists = await cached(`ocr:newvendor-options:v2`, 6 * HOUR, async () => {
+    const [terms, methods, countries, vendors, users] = await Promise.all([
       bcFetchAll(odataUrl(`${ctx.apiBase}/paymentTerms`, { $select: 'code,displayName' }), ctx.token),
       bcFetchAll(odataUrl(`${ctx.apiBase}/paymentMethods`, { $select: 'code,displayName' }), ctx.token),
       bcFetchAll(odataUrl(`${ctx.apiBase}/countriesRegions`, { $select: 'code,displayName' }), ctx.token),
       bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/Vendor_Card_Excel`, { $select: 'Gen_Bus_Posting_Group,VAT_Bus_Posting_Group,Vendor_Posting_Group' }), ctx.token),
-      publishedPage(ctx, BANK_PAGES),
-      publishedPage(ctx, APPROVAL_PAGES),
-      bcFetchAll(odataUrl(`${ctx.apiBase}/users`, { $select: 'userName,state' }), ctx.token).catch(() => [] as any[]),
+      bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/UserCard`, { $select: 'User_Name,State' }), ctx.token).catch(() => [] as any[]),
     ]);
     const groups = new Set<string>();
     for (const v of vendors) for (const g of [v.Gen_Bus_Posting_Group, v.VAT_Bus_Posting_Group, v.Vendor_Posting_Group]) if (g) groups.add(g);
@@ -73,10 +73,10 @@ export async function newVendorOptions(): Promise<NewVendorOptions> {
       paymentMethods: methods.map((t: any) => ({ code: t.code, name: t.displayName || '' })),
       countries: countries.map((t: any) => ({ code: t.code, name: t.displayName || '' })).sort((a: any, b: any) => a.code.localeCompare(b.code)),
       postingGroups: [...groups].sort(),
-      users: users.filter((u: any) => u.state !== 'Disabled').map((u: any) => String(u.userName || '')).filter(Boolean).sort(),
-      bankPage: bank?.name || null, approvalPage: approval?.name || null, reasons: {},
+      users: users.filter((u: any) => u.State !== 'Disabled').map((u: any) => String(u.User_Name || '').toUpperCase()).filter(u => u && !/^(ADMIN|ACOUNTING|ACCOUNTING|BC_APP)$/.test(u) && !u.includes('#EXT#')).sort(),
     };
   });
+  return { ...lists, bankPage: bank?.name || null, approvalPage: approval?.name || null, reasons: {} };
 }
 
 // Siguiente nº libre de la serie de proveedores nuevos de GmbH (7301xxx)
@@ -129,7 +129,9 @@ export function issuerFromText(text: string, ownNames = /craze/i) {
   const ids = identifiers(text);
   const vats = [...ids].filter(i => i.startsWith('vat:')).map(i => i.slice(4));
   const ibans = [...ids].filter(i => i.startsWith('iban:')).map(i => i.slice(5));
-  const swift = text.match(/\b(?:BIC|SWIFT)(?:[-\s]?Code)?\s*[:.]?\s*([A-Z]{6}[A-Z0-9]{2}(?:[A-Z0-9]{3})?)\b/)?.[1] || '';
+  // BIC del país del IBAN ("BIC: RBOS GB 2L" con espacios; M+F trae un IBAN GB y otros DE)
+  const bics = [...text.matchAll(/\b(?:BIC|SWIFT)(?:[-\s]?Code)?\s*[:.]?\s*((?:[A-Z]\s?){4}(?:[A-Z]{2})\s?[A-Z0-9]{2}(?:\s?[A-Z0-9]{3})?)\b/g)].map(m => m[1].replace(/\s/g, ''));
+  const swift = bics.find(b => ibans[0] && b.slice(4, 6) === ibans[0].slice(0, 2)) || bics[0] || '';
   const bankName = text.match(/(?:Bankverbindung|Bank|Banco|Bank name)\s*:?\s*\n?\s*([^\n:]{3,40}?(?:Bank|Sparkasse|Volksbank|Banco|Banque|Caixa|Kasse)[^\n]{0,20})/i)?.[1]?.trim() || '';
   const mails = [...text.matchAll(/[\w.+-]+@((?:[\w-]+\.)+[a-z]{2,})/gi)].map(m => m[0]).filter(m => !/craze/i.test(m));
   const email = mails.find(m => /rechnung|invoice|billing|account|buchhaltung|abrechnung|factur|accounts|finance/i.test(m)) || mails[0] || '';
