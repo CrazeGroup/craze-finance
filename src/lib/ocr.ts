@@ -42,6 +42,8 @@ export type OcrResult = {
   // Nº / fecha dudosos: valor propuesto y opciones para elegir (solo los campos con dudas)
   fieldHelp?: FieldHelp; fieldValues?: { invoiceNo: string; invoiceDate: string };
   einvoice?: EInvoiceSummary | null;
+  // NIF del PDF que no tiene ningún proveedor: se ofrece crear el proveedor nuevo
+  unknownVat?: string;
 };
 
 const q = (s: string) => s.replace(/'/g, "''");
@@ -99,7 +101,7 @@ export function detectCurrency(text: string) {
 type VendorRow = { number: string; name: string; email: string; website: string; vat: string; currency: string; blocked: boolean; invoices: number };
 
 // Proveedores de la empresa con su nº de facturas del último año y nuestro propio VAT (caché 6 h)
-async function vendorIndex(ctx: BcContext): Promise<{ vendors: VendorRow[]; ownVat: string }> {
+async function vendorIndex(ctx: BcContext, force = false): Promise<{ vendors: VendorRow[]; ownVat: string }> {
   return cached(`ocr:vendors2:${ctx.companyName}`, 6 * HOUR, async () => {
     const since = new Date(Date.now() - 365 * 24 * HOUR).toISOString().substring(0, 10);
     const [vendors, invoices, info] = await Promise.all([
@@ -114,8 +116,10 @@ async function vendorIndex(ctx: BcContext): Promise<{ vendors: VendorRow[]; ownV
       currency: v.currencyCode || '', blocked: !!v.blocked && v.blocked.trim?.() !== '' && v.blocked !== '_x0020_', invoices: count.get(v.number) || 0,
     }));
     return { vendors: rows, ownVat: squash(info[0]?.taxRegistrationNumber || '') };
-  });
+  }, force);
 }
+// Tras crear un proveedor (proveedor nuevo desde el OCR): la lista de proveedores se vuelve a leer
+export const refreshVendorIndex = (ctx: BcContext) => vendorIndex(ctx, true);
 
 // Palabras que no distinguen a un proveedor
 const STOP = new Set(['gmbh', 'co', 'kg', 'ltd', 'limited', 'llc', 'inc', 'sl', 'slu', 'sa', 'sas', 'sarl', 'srl', 'ag', 'se', 'bv', 'nv', 'ab', 'oy', 'as',
@@ -968,7 +972,7 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
   const checkNo = suggestion?.invoiceNo || fieldValues?.invoiceNo || '';
   const existing = vendor && checkNo ? await existingFor(ctx, vendor.number, checkNo, suggestion?.documentType === 'credit_note') : [];
   const einvoice = einv ? eInvoiceSummary(einv.invoice, einv.file) : null;
-  return { file, scanned, ocr, currency, ids, vatRates: rates, candidates, vendor, history, suggestion, existing, warnings, einvoice, fieldHelp, fieldValues };
+  return { file, scanned, ocr, currency, ids, vatRates: rates, candidates, vendor, history, suggestion, existing, warnings, einvoice, fieldHelp, fieldValues, unknownVat: unknownVat || undefined };
 }
 
 // ---------- Nº y fecha de factura: opciones cuando hay dudas y etiquetas aprendidas ----------

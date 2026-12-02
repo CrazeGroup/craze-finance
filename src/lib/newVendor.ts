@@ -1,0 +1,244 @@
+import { bcFetchAll, getBcContext, odataUrl, type BcContext } from '@/lib/bcClient';
+import { bcRequest } from '@/lib/bcWrite';
+import { cached, HOUR } from '@/lib/reporting/cache';
+import { identifiers, learnVendor, refreshVendorIndex } from '@/lib/ocr';
+
+// Proveedor nuevo desde el OCR: cuando el PDF no es de ningún proveedor de BC, se propone la ficha con los datos del
+// emisor (cabecera / pie: nombre, dirección, NIF, IBAN, correo) y se crea SIEMPRE en CRAZE GmbH, aunque la factura sea
+// de otra empresa: los grupos contables van desde el punto de vista alemán (DE → NAC, UE → UE, resto → NO UE) y BC los
+// pasa a cada empresa al replicar el proveedor. Además: Payment Terms / Method, cuenta bancaria preferida "1" con el
+// IBAN del PDF (página 425 publicada) y los Approval Users (página 50041 "Users Entity Posted Doc CRZ" publicada).
+export const VENDOR_COMPANY = 'CRAZE';
+
+export type ApprovalUser = { userId: string; weight: number };
+export type NewVendorDraft = {
+  number: string; name: string; address: string; address2: string; postCode: string; city: string; country: string;
+  vatNo: string; email: string; website: string; currency: string;
+  genBusPostingGroup: string; vatBusPostingGroup: string; vendorPostingGroup: string;
+  paymentTermsCode: string; paymentMethodCode: string;
+  iban: string; swift: string; bankName: string; bankCode: string;
+  approvalUsers: ApprovalUser[];
+};
+export type NewVendorOptions = {
+  paymentTerms: { code: string; name: string }[]; paymentMethods: { code: string; name: string }[];
+  countries: { code: string; name: string }[]; postingGroups: string[]; users: string[];
+  bankPage: string | null; approvalPage: string | null; reasons: Record<string, string>;
+};
+
+const EU = new Set('AT BE BG CY CZ DK EE ES FI FR GR HR HU IE IT LT LU LV MT NL PL PT RO SE SI SK'.split(' '));
+// Grupo contable desde el punto de vista de CRAZE GmbH (Alemania)
+export const groupForCountry = (country: string) => (!country || country === 'DE' ? 'NAC' : EU.has(country) ? 'UE' : 'NO UE');
+
+// Páginas publicadas en Web Services (cualquiera de estos nombres)
+const BANK_PAGES = ['Vendor_Bank_Account_Card', 'VendorBankAccountCard', 'Vendor_Bank_Account_List', 'VendorBankAccounts'];
+const APPROVAL_PAGES = ['Approval_Users', 'ApprovalUsers', 'Users_Entity_Posted_Doc_CRZ', 'UsersEntityPostedDocCRZ', 'Vendor_Approval_Users'];
+async function publishedPage(ctx: BcContext, names: string[]) {
+  for (const n of names) {
+    const r = await fetch(`${ctx.odataCompanyBase}/${n}?$top=1`, { headers: { Authorization: `Bearer ${ctx.token}`, Accept: 'application/json' } });
+    if (r.ok) return { name: n, sample: ((await r.json()).value || [])[0] as Record<string, unknown> | undefined };
+  }
+  return null;
+}
+// Campos de la página de Approval Users (los nombres de OData salen de los controles de la página)
+async function approvalFields(ctx: BcContext, page: string) {
+  const meta = await fetch(`${ctx.odataCompanyBase.replace(/\/Company\('[^']*'\)$/, '')}/$metadata`, { headers: { Authorization: `Bearer ${ctx.token}` } }).then(r => r.text());
+  const block = meta.match(new RegExp(`<EntityType Name="${page}">([\\s\\S]*?)</EntityType>`))?.[1] || '';
+  const props = [...block.matchAll(/Property Name="([^"]+)"/g)].map(m => m[1]);
+  return {
+    no: props.find(p => /^(No|Vendor_No|No_)$/i.test(p)) || props.find(p => /^no/i.test(p)) || 'No',
+    user: props.find(p => /user_?id/i.test(p)) || props.find(p => /user/i.test(p)) || 'User_ID',
+    weight: props.find(p => /weight/i.test(p)) || '',
+  };
+}
+
+const gmbh = () => getBcContext(VENDOR_COMPANY);
+
+// Listas para el formulario (6 h) y qué páginas están publicadas
+export async function newVendorOptions(): Promise<NewVendorOptions> {
+  const ctx = await gmbh();
+  return cached(`ocr:newvendor-options:v1`, 6 * HOUR, async () => {
+    const [terms, methods, countries, vendors, bank, approval, users] = await Promise.all([
+      bcFetchAll(odataUrl(`${ctx.apiBase}/paymentTerms`, { $select: 'code,displayName' }), ctx.token),
+      bcFetchAll(odataUrl(`${ctx.apiBase}/paymentMethods`, { $select: 'code,displayName' }), ctx.token),
+      bcFetchAll(odataUrl(`${ctx.apiBase}/countriesRegions`, { $select: 'code,displayName' }), ctx.token),
+      bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/Vendor_Card_Excel`, { $select: 'Gen_Bus_Posting_Group,VAT_Bus_Posting_Group,Vendor_Posting_Group' }), ctx.token),
+      publishedPage(ctx, BANK_PAGES),
+      publishedPage(ctx, APPROVAL_PAGES),
+      bcFetchAll(odataUrl(`${ctx.apiBase}/users`, { $select: 'userName,state' }), ctx.token).catch(() => [] as any[]),
+    ]);
+    const groups = new Set<string>();
+    for (const v of vendors) for (const g of [v.Gen_Bus_Posting_Group, v.VAT_Bus_Posting_Group, v.Vendor_Posting_Group]) if (g) groups.add(g);
+    return {
+      paymentTerms: terms.map((t: any) => ({ code: t.code, name: t.displayName || '' })),
+      paymentMethods: methods.map((t: any) => ({ code: t.code, name: t.displayName || '' })),
+      countries: countries.map((t: any) => ({ code: t.code, name: t.displayName || '' })).sort((a: any, b: any) => a.code.localeCompare(b.code)),
+      postingGroups: [...groups].sort(),
+      users: users.filter((u: any) => u.state !== 'Disabled').map((u: any) => String(u.userName || '')).filter(Boolean).sort(),
+      bankPage: bank?.name || null, approvalPage: approval?.name || null, reasons: {},
+    };
+  });
+}
+
+// Siguiente nº libre de la serie de proveedores nuevos de GmbH (7301xxx)
+async function nextVendorNo(ctx: BcContext) {
+  const rows = await bcFetchAll(odataUrl(`${ctx.apiBase}/vendors`, { $filter: `startswith(number,'7301')`, $select: 'number' }), ctx.token);
+  const max = Math.max(7301000, ...rows.map((r: any) => Number(r.number)).filter(n => Number.isFinite(n) && n < 7302000));
+  return String(max + 1);
+}
+
+// Approval Users más habituales en los proveedores de GmbH (el conjunto que más se repite)
+async function usualApprovers(ctx: BcContext, page: string): Promise<ApprovalUser[]> {
+  const f = await approvalFields(ctx, page);
+  const rows = await bcFetchAll(`${ctx.odataCompanyBase}/${page}`, ctx.token).catch(() => [] as any[]);
+  const byVendor = new Map<string, ApprovalUser[]>();
+  for (const r of rows) {
+    const k = String(r[f.no] || '');
+    if (!k) continue;
+    byVendor.set(k, [...(byVendor.get(k) || []), { userId: String(r[f.user] || ''), weight: Number(f.weight ? r[f.weight] : 0) || 0 }]);
+  }
+  const count = new Map<string, { n: number; users: ApprovalUser[] }>();
+  for (const users of byVendor.values()) {
+    const key = users.map(u => `${u.userId}:${u.weight}`).sort().join('|');
+    count.set(key, { n: (count.get(key)?.n || 0) + 1, users });
+  }
+  return [...count.values()].sort((a, b) => b.n - a.n)[0]?.users.sort((a, b) => a.userId.localeCompare(b.userId)) || [];
+}
+
+const COUNTRY_WORDS: [RegExp, string][] = [
+  [/\b(deutschland|germany|alemania)\b/i, 'DE'], [/\b(österreich|austria)\b/i, 'AT'], [/\b(schweiz|switzerland|suiza)\b/i, 'CH'],
+  [/\b(españa|spain|spanien)\b/i, 'ES'], [/\b(france|frankreich|francia)\b/i, 'FR'], [/\b(italia|italy|italien)\b/i, 'IT'],
+  [/\b(nederland|netherlands|niederlande)\b/i, 'NL'], [/\b(united kingdom|großbritannien|reino unido|england)\b/i, 'GB'],
+  [/\b(polska|poland|polen)\b/i, 'PL'], [/\b(china|hong kong|macau)\b/i, 'CN'], [/\b(usa|united states)\b/i, 'US'],
+];
+const LEGAL = /(GmbH|AG|KG|OHG|e\.?K\.?|S\.?L\.?U?\.?|S\.?A\.?U?\.?|Ltd\.?|Limited|LLC|Inc\.?|SARL|SAS|S\.?r\.?l\.?|S\.?p\.?A\.?|B\.?V\.?|N\.?V\.?|sp\. ?z ?o\.?o\.?|ApS|AB|Oy|GmbH & Co\.? KG)\b/;
+
+// Datos del emisor leídos en el PDF (sin pedir nada a BC)
+export function issuerFromText(text: string, ownNames = /craze/i) {
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const zone = text.length > 5000 ? [...lines.slice(0, 80), ...lines.slice(-60)] : lines;
+  const nameIdx = zone.findIndex(l => LEGAL.test(l) && !ownNames.test(l) && l.length <= 80 && !/[:@]/.test(l.replace(/^[^:]*GmbH.*$/, '')));
+  const name = nameIdx >= 0 ? zone[nameIdx].replace(/\s+[-|·]\s+.*$/, '').replace(/\s{2,}.*$/, '').trim() : '';
+  // Dirección: en la misma línea tras el nombre ("Kaufland Marketplace GmbH - Stiftsbergstraße 1 - 74172 Neckarsulm") o en las siguientes
+  let address = '', postCode = '', city = '';
+  const near = nameIdx >= 0 ? [zone[nameIdx].slice(name.length), ...zone.slice(nameIdx + 1, nameIdx + 5)].join('\n') : '';
+  const pc = near.match(/(?:^|[\n,|·-]\s*)(?:([A-Z]{1,2})-)?(\d{4,5})\s+([A-ZÄÖÜa-zäöüßéèàáíóúñç][\wÄÖÜäöüßéèàáíóúñç .'-]{1,40}?)(?=\s*(?:$|\n|,|\||·| - ))/m);
+  if (pc) { postCode = pc[2]; city = pc[3].trim(); }
+  const street = near.match(/([A-ZÄÖÜa-zäöüß][\wÄÖÜäöüßéèàáíóúñç.' -]{2,50}?(?:straße|strasse|str\.|weg|platz|allee|gasse|ring|damm|ufer|calle|c\/|avda\.?|avenida|plaza|paseo|road|street|st\.|avenue|lane|rue|via)\s*\d+[a-z]?(?:\s*[-/]\s*\d+[a-z]?)?)/i)
+    || near.match(/([A-ZÄÖÜ][\wÄÖÜäöüß.' -]{3,40}\s\d{1,4}[a-z]?)(?=\s*(?:,|\n|$| - ))/);
+  if (street) address = street[1].replace(/^[\s,|·-]+/, '').trim();
+  const ids = identifiers(text);
+  const vats = [...ids].filter(i => i.startsWith('vat:')).map(i => i.slice(4));
+  const ibans = [...ids].filter(i => i.startsWith('iban:')).map(i => i.slice(5));
+  const swift = text.match(/\b(?:BIC|SWIFT)(?:[-\s]?Code)?\s*[:.]?\s*([A-Z]{6}[A-Z0-9]{2}(?:[A-Z0-9]{3})?)\b/)?.[1] || '';
+  const bankName = text.match(/(?:Bankverbindung|Bank|Banco|Bank name)\s*:?\s*\n?\s*([^\n:]{3,40}?(?:Bank|Sparkasse|Volksbank|Banco|Banque|Caixa|Kasse)[^\n]{0,20})/i)?.[1]?.trim() || '';
+  const mails = [...text.matchAll(/[\w.+-]+@((?:[\w-]+\.)+[a-z]{2,})/gi)].map(m => m[0]).filter(m => !/craze/i.test(m));
+  const email = mails.find(m => /rechnung|invoice|billing|account|buchhaltung|abrechnung|factur|accounts|finance/i.test(m)) || mails[0] || '';
+  const website = text.match(/\b(?:https?:\/\/)?(www\.[\w-]+(?:\.[\w-]+)+)/i)?.[1] || '';
+  return { name, address, postCode, city, vats, ibans, swift, bankName, email, website };
+}
+
+// Borrador del proveedor nuevo a partir del PDF (la empresa de la factura solo sirve para quitar nuestro propio NIF)
+export async function suggestNewVendor(text: string, ownVat = ''): Promise<{ draft: NewVendorDraft; options: NewVendorOptions; reasons: Record<string, string> }> {
+  const ctx = await gmbh();
+  const options = await newVendorOptions();
+  const i = issuerFromText(text);
+  const reasons: Record<string, string> = {};
+  const vat = i.vats.find(v => v !== ownVat && v !== 'DE281461152') || '';
+  const iban = i.ibans[0] || '';
+  let country = vat ? vat.slice(0, 2).replace('EL', 'GR').replace('CH', 'CH') : iban ? iban.slice(0, 2) : '';
+  if (vat.startsWith('CHE')) country = 'CH';
+  if (!country) country = COUNTRY_WORDS.find(([re]) => re.test(text.slice(0, 3000) + text.slice(-1500)))?.[1] || 'DE';
+  reasons.country = vat ? `VAT ID ${vat}` : iban ? `IBAN ${iban.slice(0, 2)}…` : 'address';
+  const group = groupForCountry(country);
+  reasons.postingGroups = `${country} from CRAZE GmbH (Germany): ${group}`;
+  const has = (list: { code: string }[], code: string) => list.some(x => x.code === code);
+  // Forma de pago: tarjeta / domiciliación / transferencia según el PDF
+  let paymentMethodCode = 'TRANSFER';
+  if (/kreditkarte|credit ?card|tarjeta de cr[eé]dito|bezahlt mit|paid (?:by|with)|amex|mastercard|visa\b/i.test(text)) { paymentMethodCode = 'CREDITCARD'; reasons.paymentMethod = 'the PDF says it was paid by card'; }
+  else if (/lastschrift|direct debit|domiciliaci|sepa[- ]mandat|mandatsreferenz|gläubiger-id|creditor id/i.test(text)) { paymentMethodCode = 'SEPA'; reasons.paymentMethod = 'the PDF mentions a direct debit / SEPA mandate'; }
+  else reasons.paymentMethod = iban ? 'bank transfer to the IBAN of the PDF' : 'most common';
+  if (!has(options.paymentMethods, paymentMethodCode)) paymentMethodCode = '';
+  // Términos: "innerhalb von 30 Tagen", "within 14 days", "a 30 días" → NETn si existe; tarjeta → NET0
+  let paymentTermsCode = 'NET0';
+  const days = paymentMethodCode === 'CREDITCARD' ? null : text.match(/(?:innerhalb|binnen|within|zahlbar|payable|plazo|a)\D{0,25}?(\d{1,3})\s*(?:Tage|Tagen|days|d[ií]as)/i)?.[1];
+  if (days && has(options.paymentTerms, `NET${Number(days)}`)) { paymentTermsCode = `NET${Number(days)}`; reasons.paymentTerms = `the PDF says ${days} days`; }
+  else reasons.paymentTerms = days ? `the PDF says ${days} days, but NET${days} does not exist: NET0` : 'no payment term in the PDF: NET0 (most common)';
+  if (!has(options.paymentTerms, paymentTermsCode)) paymentTermsCode = '';
+  const approvalUsers = options.approvalPage ? await usualApprovers(ctx, options.approvalPage).catch(() => []) : [];
+  if (approvalUsers.length) reasons.approvalUsers = 'the most common set of approvers of the GmbH vendors';
+  const currency = /\bUSD\b|\$\s?\d/.test(text) ? 'USD' : /\bGBP\b|£/.test(text) ? 'GBP' : /\bCHF\b/.test(text) ? 'CHF' : '';
+  return {
+    draft: {
+      number: await nextVendorNo(ctx), name: i.name, address: i.address, address2: '', postCode: i.postCode, city: i.city, country,
+      vatNo: vat, email: i.email, website: i.website, currency,
+      genBusPostingGroup: group, vatBusPostingGroup: group, vendorPostingGroup: group, paymentTermsCode, paymentMethodCode,
+      iban, swift: i.swift, bankName: i.bankName, bankCode: iban ? '1' : '', approvalUsers,
+    },
+    options, reasons,
+  };
+}
+
+// Crea el proveedor en CRAZE GmbH: ficha (API v2), grupos y pagos (Vendor_Card_Excel), cuenta bancaria preferida y
+// Approval Users. Si falla la ficha no se crea nada; si falla un paso posterior, el proveedor queda creado y se avisa.
+export async function createNewVendor(d: NewVendorDraft, invoice?: { company: string; ids: string[] }) {
+  const ctx = await gmbh();
+  const number = d.number.trim();
+  if (!number || !d.name.trim()) throw new Error('The vendor no. and name are required.');
+  const exists = await bcFetchAll(odataUrl(`${ctx.apiBase}/vendors`, { $filter: `number eq '${number.replace(/'/g, "''")}'`, $select: 'number,displayName' }), ctx.token);
+  if (exists.length) throw new Error(`Vendor ${number} already exists in CRAZE GmbH (${exists[0].displayName}).`);
+  if (d.vatNo) {
+    const same = await bcFetchAll(odataUrl(`${ctx.apiBase}/vendors`, { $filter: `taxRegistrationNumber eq '${d.vatNo.replace(/'/g, "''")}'`, $select: 'number,displayName' }), ctx.token);
+    if (same.length) throw new Error(`There is already a vendor with VAT ID ${d.vatNo}: ${same[0].number} ${same[0].displayName}.`);
+  }
+  await bcRequest('POST', `${ctx.apiBase}/vendors`, ctx.token, {
+    number, displayName: d.name.trim().slice(0, 100), addressLine1: d.address.slice(0, 100), addressLine2: d.address2.slice(0, 50),
+    city: d.city.slice(0, 30), postalCode: d.postCode.slice(0, 20), country: d.country, email: d.email.slice(0, 80),
+    website: d.website.slice(0, 80), taxRegistrationNumber: d.vatNo.slice(0, 20), ...(d.currency ? { currencyCode: d.currency } : {}),
+  });
+  const warnings: string[] = [];
+  const card = `${ctx.odataCompanyBase}/Vendor_Card_Excel('${encodeURIComponent(number.replace(/'/g, "''"))}')`;
+  try {
+    await bcRequest('PATCH', card, ctx.token, {
+      Gen_Bus_Posting_Group: d.genBusPostingGroup, VAT_Bus_Posting_Group: d.vatBusPostingGroup, Vendor_Posting_Group: d.vendorPostingGroup,
+      Payment_Terms_Code: d.paymentTermsCode, Payment_Method_Code: d.paymentMethodCode,
+    });
+  } catch (e: any) { warnings.push(`Posting groups / payment: ${e.message}`); }
+  const options = await newVendorOptions();
+  if (d.iban) {
+    if (!options.bankPage) warnings.push('The bank account was not created: publish page 425 "Vendor Bank Account Card" in Web Services as Vendor_Bank_Account_Card, or add it by hand.');
+    else {
+      try {
+        const code = d.bankCode || '1';
+        await bcRequest('POST', `${ctx.odataCompanyBase}/${options.bankPage}`, ctx.token, {
+          Vendor_No: number, Code: code, Name: (d.bankName || 'Bank').slice(0, 100), IBAN: d.iban.replace(/\s/g, ''), ...(d.swift ? { SWIFT_Code: d.swift } : {}),
+        });
+        await bcRequest('PATCH', card, ctx.token, { Preferred_Bank_Account_Code: code });
+      } catch (e: any) { warnings.push(`Bank account: ${e.message}`); }
+    }
+  }
+  if (d.approvalUsers.length) {
+    if (!options.approvalPage) warnings.push('The Approval Users were not created: publish page 50041 "Users Entity Posted Doc CRZ" in Web Services as Approval_Users, or add them by hand.');
+    else {
+      const f = await approvalFields(ctx, options.approvalPage);
+      for (const u of d.approvalUsers.filter(u => u.userId.trim())) {
+        try {
+          await bcRequest('POST', `${ctx.odataCompanyBase}/${options.approvalPage}`, ctx.token, { [f.no]: number, [f.user]: u.userId.trim().toUpperCase(), ...(f.weight ? { [f.weight]: u.weight } : {}) });
+        } catch (e: any) { warnings.push(`Approval user ${u.userId}: ${e.message}`); }
+      }
+    }
+  }
+  // Para que el OCR lo reconozca: sus identificadores apuntan al proveedor nuevo (GmbH y la empresa de la factura)
+  const ids = invoice?.ids || [];
+  await learnVendor(VENDOR_COMPANY, ids, number).catch(() => {});
+  if (invoice?.company && invoice.company !== VENDOR_COMPANY) await learnVendor(invoice.company, ids, number).catch(() => {});
+  await refreshVendorIndex(ctx).catch(() => {});
+  return { number, warnings, ...(invoice?.company ? await vendorIn(invoice.company, number) : { available: true }) };
+}
+
+// ¿Está ya el proveedor en la empresa de la factura? (BC lo replica desde GmbH)
+export async function vendorIn(company: string, number: string) {
+  const ctx = await getBcContext(company);
+  const rows = await bcFetchAll(odataUrl(`${ctx.apiBase}/vendors`, { $filter: `number eq '${number.replace(/'/g, "''")}'`, $select: 'number' }), ctx.token).catch(() => []);
+  if (rows.length) await refreshVendorIndex(ctx).catch(() => {});
+  return { available: rows.length > 0 };
+}

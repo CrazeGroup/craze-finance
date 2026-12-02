@@ -1,13 +1,14 @@
 'use client';
 
 import { Fragment, useEffect, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, Eye, EyeOff, FileText, Paperclip, Plus, RefreshCw, ScanText, Search, Trash2, Upload, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, Eye, EyeOff, FileText, Paperclip, Plus, RefreshCw, ScanText, Search, Trash2, Upload, UserPlus, X } from 'lucide-react';
 import DocPdfLink from '@/components/DocPdfLink';
 import FeedbackButton, { sendFeedback, type FeedbackIssue } from '@/components/FeedbackButton';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useT } from '@/contexts/LanguageContext';
 import { ACCEPT, droppedFiles, expandFiles, isDoc, isXml, pickInvoice } from './emailFiles';
 import { ocrPdf } from './tesseract';
+import NewVendorDialog from './NewVendorDialog';
 
 type Line = { lineType: string; number: string; description: string; description2: string; quantity: number; unitCost: number; taxCode: string };
 type Candidate = { number: string; name: string; currency: string; score: number; reasons: string[]; invoices: number };
@@ -22,6 +23,8 @@ type Doc = {
   existing: { no: string; status: string }[]; warnings: string[]; einvoice?: EInvoice | null;
   // Nº / fecha dudosos: opciones leídas en el PDF (valor + texto de alrededor) y valores propuestos aunque no haya modelo
   fieldHelp?: { invoiceNo?: FieldOption[]; invoiceDate?: FieldOption[] }; fieldValues?: { invoiceNo: string; invoiceDate: string };
+  // NIF del PDF que no tiene ningún proveedor en BC: se propone crear el proveedor
+  unknownVat?: string;
 };
 type FieldOption = { value: string; context: string };
 // Factura electrónica leída del XML (ZUGFeRD / Factur-X dentro del PDF, o XRechnung)
@@ -413,7 +416,7 @@ export default function OcrPage() {
         {docs.map(d => (
           <DocCard key={d.file} d={d} f={forms[d.file]} attachments={attachments.filter(a => a.target === d.file)}
             onAttachNow={() => status[d.file]?.created && uploadAttachments(d.file, status[d.file].created!.id)} st={status[d.file] || {}} selected={selected.has(d.file)}
-            onToggle={() => toggle(d.file)} onRemove={() => remove(d.file)} onVendor={v => changeVendor(d, v)} onCreate={() => create(d)}
+            onToggle={() => toggle(d.file)} onRemove={() => remove(d.file)} onVendor={v => changeVendor(d, v)} onCreate={() => create(d)} ocrText={ocrTexts.current[d.file]}
             setField={(k, v) => setField(d.file, k, v)} setLine={(i, k, v) => setLine(d.file, i, k, v)}
             addLine={l => addLine(d.file, l)} removeLine={i => removeLine(d.file, i)} pdf={files.find(x => x.name === d.file)} />
         ))}
@@ -422,11 +425,11 @@ export default function OcrPage() {
   );
 }
 
-function DocCard({ d, f, attachments, onAttachNow, st, selected, onToggle, onRemove, onVendor, onCreate, setField, setLine, addLine, removeLine, pdf }: {
+function DocCard({ d, f, attachments, onAttachNow, st, selected, onToggle, onRemove, onVendor, onCreate, setField, setLine, addLine, removeLine, pdf, ocrText }: {
   d: Doc; f?: Form; attachments: Attachment[]; onAttachNow: () => void; st: Status; selected: boolean;
   onToggle: () => void; onRemove: () => void; onVendor: (v: string) => void; onCreate: () => void;
   setField: (k: Exclude<keyof Form, 'lines'>, v: string) => void; setLine: (i: number, k: keyof FormLine, v: string) => void;
-  addLine: (l?: Line) => void; removeLine: (i: number) => void; pdf?: File;
+  addLine: (l?: Line) => void; removeLine: (i: number) => void; pdf?: File; ocrText?: string;
 }) {
   const { t, tx, locale } = useT();
   const fmt = fmtNum(locale);
@@ -476,7 +479,7 @@ function DocCard({ d, f, attachments, onAttachNow, st, selected, onToggle, onRem
     <section className="bg-white border border-gray-200 rounded-xl shadow-sm">
       {head}
       <div className="p-4 space-y-3">
-        <VendorPicker d={d} onVendor={onVendor} />
+        <VendorPicker d={d} onVendor={onVendor} pdf={pdf} ocrText={ocrText} />
         <div className="flex flex-wrap gap-3 items-end">
           <label className="text-xs font-semibold text-gray-500">{t('Document type')}
             <select value={f.documentType} onChange={e => setField('documentType', e.target.value)}
@@ -640,8 +643,12 @@ function VatSelect({ value, onChange, disabled }: { value: string; onChange: (v:
   );
 }
 
-function VendorPicker({ d, onVendor }: { d: Doc; onVendor: (v: string) => void }) {
+function VendorPicker({ d, onVendor, pdf, ocrText }: { d: Doc; onVendor: (v: string) => void; pdf?: File; ocrText?: string }) {
   const { t, tx } = useT();
+  const { selectedCompany } = useCompany();
+  const [newVendor, setNewVendor] = useState(false);
+  // Sin proveedor reconocido o con un NIF que no tiene ningún proveedor: se propone crearlo
+  const suggestNew = !!d.unknownVat || !d.vendor;
   const [term, setTerm] = useState('');
   const [results, setResults] = useState<{ number: string; name: string; currency: string; invoices: number }[]>([]);
   const [searching, setSearching] = useState(false);
@@ -676,6 +683,14 @@ function VendorPicker({ d, onVendor }: { d: Doc; onVendor: (v: string) => void }
         </button>
       </div>
       {results.length > 0 && <span className="text-xs text-gray-500">{t('{n} found: pick it in the drop-down', { n: results.length })}</span>}
+      <button onClick={() => setNewVendor(true)} title={t('Create the vendor in CRAZE GmbH with the data of the PDF')}
+        className={`inline-flex items-center gap-1.5 text-sm font-semibold rounded-lg px-3 py-2 border ${suggestNew ? 'border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100' : 'border-gray-300 text-gray-700 hover:bg-gray-50'}`}>
+        <UserPlus size={14} /> {t('New vendor')}
+      </button>
+      {suggestNew && (
+        <span className="text-xs text-amber-800 max-w-md">{d.unknownVat ? t('VAT ID {vat} is not on any vendor in BC: create it?', { vat: d.unknownVat }) : t('No vendor found with the data of the PDF: create it?')}</span>
+      )}
+      {newVendor && <NewVendorDialog file={pdf} ocrText={ocrText} ids={d.ids} company={selectedCompany} onClose={() => setNewVendor(false)} onCreated={no => { setNewVendor(false); onVendor(no); }} />}
     </div>
   );
 }
