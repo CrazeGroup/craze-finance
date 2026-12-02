@@ -192,5 +192,6 @@ const es: Record<string, string> = {
   "no totals found in the PDF": "no hay totales en el PDF",
   "lines differ from the PDF net": "las líneas no suman el neto del PDF",
   "net + VAT = total found in the PDF": "neto + IVA = total encontrado en el PDF",
+  "clear label in the PDF": "etiqueta clara en el PDF",
 };
 export default es;

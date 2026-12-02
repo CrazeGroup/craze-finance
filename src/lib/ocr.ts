@@ -1166,7 +1166,8 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
     if (!(fieldValues?.[k] || suggestion?.[k])) return { level: 'low', why: 'not found in the PDF' };
     if (einv || src === 'rule' || src === 'learned') return { level: 'high', why: einv ? 'e-invoice' : src === 'rule' ? 'rule' : 'label learned for this vendor' };
     if (src === 'model') return { level: 'high', why: 'same spot as in the model invoice' };
-    return { level: 'medium', why: src === 'label' ? 'generic label' : 'guessed' };
+    // Sin dudas en el PDF (fieldHelpFor no dio opciones): una etiqueta concreta es segura; adivinado, revisar
+    return src === 'label' ? { level: 'high', why: 'clear label in the PDF' } : { level: 'medium', why: 'guessed' };
   };
   if (suggestion) {
     conf.invoiceNo = fieldConf('invoiceNo'); conf.invoiceDate = fieldConf('invoiceDate');
