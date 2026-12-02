@@ -131,8 +131,12 @@ export async function matchVendors(ctx: BcContext, text: string, ids: string[], 
   const [{ vendors, ownVat }, hints] = await Promise.all([vendorIndex(ctx), readSetting<Hints>(hintsKey(ctx.companyName), {})]);
   // Nuestro VAT sale en todas las facturas: no identifica al proveedor
   ids = ids.filter(id => id !== `vat:${ownVat}`);
-  const words = new Set(norm(text).split(/[^a-z0-9]+/));
-  const flat = norm(text).replace(/[^a-z0-9]+/g, ' ');
+  // El nombre del emisor está en la cabecera / el pie de la primera página, no en las líneas: en un PDF de 209 páginas
+  // de Kaufland Marketplace "Magic", "Rainbow" y "Stadt" salían en títulos de producto (Magic Rainbow, Stadt Karlsruhe)
+  const zone = text.length > 5000 ? `${text.slice(0, 3000)}\n${text.slice(-1500)}` : text;
+  const words = new Set(norm(zone).split(/[^a-z0-9]+/));
+  const flat = norm(zone).replace(/[^a-z0-9]+/g, ' ');
+  const pdfVats = ids.filter(id => id.startsWith('vat:')).map(id => id.slice(4));
   const lcy = companyCurrency(ctx.companyName);
   const out: VendorCandidate[] = [];
   for (const v of vendors) {
@@ -142,6 +146,8 @@ export async function matchVendors(ctx: BcContext, text: string, ids: string[], 
     const learnt = ids.filter(id => hints[id] === v.number);
     if (learnt.length) { score += 5; reasons.push(`recognised by ${learnt.map(i => i.split(':')[1]).join(', ')} (previous invoices)`); }
     if (v.vat.length >= 8 && ids.includes(`vat:${v.vat}`)) { score += 4; reasons.push(`VAT ${v.vat}`); }
+    // El proveedor tiene otro NIF en BC que no está en el PDF: es otra sociedad (Kaufland Dienstleistung ≠ Kaufland Marketplace)
+    else if (v.vat.length >= 8 && pdfVats.length && !learnt.length) { score -= 2; reasons.push(`VAT in BC ${v.vat} is not in the PDF`); }
     const doms = [v.email.split('@')[1], v.website.replace(/^https?:\/\//, '').replace(/^www\./, '').split('/')[0]]
       .filter(Boolean).map(d => d!.toLowerCase().split('.').slice(-2).join('.'));
     const dom = doms.find(d => !GENERIC_DOMAINS.test(d) && ids.includes(`dom:${d}`));
@@ -167,6 +173,15 @@ export async function matchVendors(ctx: BcContext, text: string, ids: string[], 
     out.push({ number: v.number, name: v.name, currency: cur, score: Math.round(score * 100) / 100, reasons, invoices: v.invoices });
   }
   return out.sort((a, b) => b.score - a.score || b.invoices - a.invoices).slice(0, 8);
+}
+
+// NIF del PDF (no el nuestro) que no está en ningún proveedor ni aprendido con uno: '' si todos son conocidos
+async function unknownVendorVat(ctx: BcContext, ids: string[]) {
+  const [{ vendors, ownVat }, hints] = await Promise.all([vendorIndex(ctx), readSetting<Hints>(hintsKey(ctx.companyName), {})]);
+  const known = new Set(vendors.map(v => v.vat).filter(Boolean));
+  const vats = ids.filter(id => id.startsWith('vat:') && id !== `vat:${ownVat}`);
+  if (vats.some(id => known.has(id.slice(4)) || hints[id])) return '';
+  return vats[0]?.slice(4) || '';
 }
 
 // Guarda los identificadores del PDF con el proveedor elegido. Uno que ya apunte a otro proveedor (p. ej. nuestro
@@ -859,7 +874,17 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
   const ids = [...new Set([...identifiers(text), ...(einv ? eInvoiceIds(einv.invoice) : [])])];
   const currency = einv?.invoice.currency || detectCurrency(text);
   const candidates = text ? await matchVendors(ctx, text, ids, currency) : [];
-  const vendor = vendorNo ? await vendorByNumber(ctx, vendorNo) : candidates[0] || null;
+  // NIF del PDF que no tiene ningún proveedor (ni aprendido): el emisor no está dado de alta. Si el candidato solo
+  // coincide por parte del nombre, no se propone (Kaufland Marketplace GmbH DE340451093 salía como Magic Rainbow)
+  const unknownVat = text && !vendorNo ? await unknownVendorVat(ctx, ids) : '';
+  const nameOnly = (c?: VendorCandidate) => !!c && c.reasons.every(r => r.startsWith('name') || r.startsWith('VAT in BC') || r.startsWith('currency'));
+  const partialName = (c?: VendorCandidate) => !!c && c.reasons.some(r => { const m = r.match(/^name \((\d+)\/(\d+)/); return !!m && m[1] !== m[2]; });
+  const dropTop = !!unknownVat && nameOnly(candidates[0]) && (partialName(candidates[0]) || candidates[0].reasons.some(r => r.startsWith('VAT in BC')));
+  const vendor = vendorNo ? await vendorByNumber(ctx, vendorNo) : dropTop ? null : candidates[0] || null;
+  if (unknownVat && (!vendor || nameOnly(vendor as VendorCandidate))) {
+    const issuer = (text.match(/^\s*([^\n]{3,60}?(?:GmbH|AG|KG|S\.?L\.?U?|S\.?A\.?|Ltd\.?|Limited|SARL|S\.?r\.?l\.?|B\.?V\.?|Inc\.?)[^\n]{0,20})$/m)?.[1] || '').trim();
+    warnings.push(`The PDF's VAT ID ${unknownVat}${issuer ? ` (${issuer})` : ''} is not on any vendor in BC: if it is a new vendor, create it with that VAT ID${vendor ? '; the proposed vendor only matches by name, check it' : ' and choose it here'}.`);
+  }
   if (vendorNo && !vendor) warnings.push(`Vendor ${vendorNo} does not exist in ${ctx.companyName}.`);
   if (!vendor && text) warnings.push('The vendor was not recognised: choose it manually.');
   else if (vendor && !vendorNo && candidates[1] && candidates[1].score >= candidates[0].score - 0.5) {
