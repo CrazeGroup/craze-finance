@@ -894,7 +894,8 @@ const DOC_STOP = new Set(('rechnung invoice factura facture fattura datum date f
   'zeitraum period periodo leistung service servicio beschreibung description descripción kontakt contact handelsregister amtsgericht ' +
   'geschäftsführer director registro mercantil verwendungszweck bankverbindung swift kinder einhorn spielzeug adventskalender figuren').split(' '));
 const CONCEPTS: [RegExp, RegExp][] = [
-  [/\b(provision\w*|kommission\w*|comisi[oó]n\w*|commission\w*|courtage|vermittlung\w*)\b/i, /comm?iss?i?on|provision/i],
+  // (en alemán Provision = comisión; en los nombres de artículo "provision" es una provisión contable: no cuenta)
+  [/\b(provision\w*|kommission\w*|comisi[oó]n\w*|commission\w*|courtage|vermittlung\w*)\b/i, /comm?iss?i?on/i],
   [/\b(fracht\w*|spedition\w*|transport\w*|freight|porte|env[ií]o|versand\w*|shipping|logist\w*)\b/i, /freight|transport|logistic|shipping/i],
   [/\b(miete\w*|alquiler|rent|leasing)\b/i, /rent|lease|leasing|alquiler/i],
   [/\b(versicherung\w*|seguro\w*|insurance)\b/i, /insurance|versicher|seguro/i],
@@ -908,6 +909,7 @@ const CONCEPTS: [RegExp, RegExp][] = [
   [/\b(lager\w*|storage|almac[eé]n\w*|warehous\w*|einlagerung)\b/i, /storage|warehous|lager/i],
   [/\b(druck\w*|printing|impresi[oó]n|imprenta)\b/i, /print/i],
 ];
+const FALSE_FRIENDS = new Set(['provision', 'provisions', 'conditions', 'services', 'external', 'expenses', 'costs']);
 const docWords = (text: string) => {
   const t = norm(text.slice(0, 6000) + ' ' + text.slice(-1500));
   return new Set(t.split(/[^a-z]+/).filter(w => w.length >= 4 && !DOC_STOP.has(w)));
@@ -945,7 +947,8 @@ export async function itemSuggestions(ctx: BcContext, text: string): Promise<Ite
   }
   // 3) Palabras del nombre del artículo que están en el PDF
   for (const it of items) {
-    const nw = norm(it.name).split(/[^a-z]+/).filter(w => w.length >= 5 && !DOC_STOP.has(w));
+    // Falsos amigos entre idiomas: "provision" (comisión en alemán, provisión contable en los artículos)
+    const nw = norm(it.name).split(/[^a-z]+/).filter(w => w.length >= 5 && !DOC_STOP.has(w) && !FALSE_FRIENDS.has(w));
     const hit = nw.filter(w => words.has(w));
     if (hit.length) add(it.no, it.name, hit.length, `the PDF has ${hit.join(', ')}`);
   }
