@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CheckCircle2, ImagePlus, Loader2, MessageSquareWarning, X } from 'lucide-react';
 import { useT } from '@/contexts/LanguageContext';
 
@@ -57,25 +57,17 @@ export default function FeedbackButton({ build, issues, className = '' }: {
   const [images, setImages] = useState<{ blob: Blob; url: string }[]>([]);
   const [options, setOptions] = useState<FeedbackIssue[]>([]);
   const [marked, setMarked] = useState<Set<string>>(new Set());
-  // El panel flota sobre la página (position fixed), para que las tablas con scroll no lo recorten
-  const btnRef = useRef<HTMLButtonElement>(null);
-  const [pos, setPos] = useState<{ top: number; left: number; maxHeight: number } | null>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
-  // Si se desplaza la página, el panel fijo se quedaría lejos del botón: se cierra (no al desplazarse dentro del panel)
+  // Ventana en el centro de la pantalla (sobre un fondo oscuro), con el caso en la cabecera; Esc la cierra
+  const [caseTitle, setCaseTitle] = useState('');
   useEffect(() => {
-    if (!open || !pos) return;
-    const close = (e: Event) => { if (!panelRef.current?.contains(e.target as Node)) setOpen(false); };
-    window.addEventListener('scroll', close, true);
-    return () => window.removeEventListener('scroll', close, true);
-  }, [open, pos]);
+    if (!open) return;
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    window.addEventListener('keydown', esc);
+    return () => window.removeEventListener('keydown', esc);
+  }, [open]);
   const openPanel = () => {
-    const r = btnRef.current?.getBoundingClientRect();
-    if (r) {
-      const below = window.innerHeight - r.bottom - 12, above = r.top - 12;
-      const up = below < 420 && above > below;
-      setPos({ left: Math.max(8, Math.min(r.right - 384, window.innerWidth - 392)), top: up ? Math.max(8, r.top - Math.min(above, 640) - 4) : r.bottom + 4, maxHeight: Math.min(up ? above : below, 640) });
-    }
-    const list = issues ? issues().filter((x, i, a) => x.label && a.findIndex(y => y.label === x.label) === i).slice(0, 12) : [];
+    try { setCaseTitle(build().title); } catch { setCaseTitle(''); }
+    const list = issues ? issues().filter((x, i, a) => x.label && a.findIndex(y => y.label === x.label) === i).slice(0, 30) : [];
     setOptions(list);
     setMarked(new Set(list.filter(x => x.checked).map(x => x.label)));
     setOpen(true);
@@ -104,28 +96,37 @@ export default function FeedbackButton({ build, issues, className = '' }: {
   );
   return (
     <span className={`relative inline-flex ${className}`}>
-      <button ref={btnRef} onClick={() => (open ? setOpen(false) : openPanel())} title={t('Report an error in the proposal so the logic can be fixed')}
+      <button onClick={() => (open ? setOpen(false) : openPanel())} title={t('Report an error in the proposal so the logic can be fixed')}
         className="inline-flex items-center gap-1 text-xs font-semibold text-gray-500 hover:text-amber-700"><MessageSquareWarning size={13} /> {t('Feedback')}</button>
       {open && (
-        <div ref={panelRef} style={pos ? { top: pos.top, left: pos.left, maxHeight: pos.maxHeight } : undefined}
-          className={`${pos ? 'fixed overflow-auto' : 'absolute right-0 top-6'} z-50 w-96 bg-white border border-gray-200 rounded-lg shadow-xl p-3 space-y-2 text-left`}
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onMouseDown={e => { if (e.target === e.currentTarget) setOpen(false); }}>
+        <div className="w-full max-w-4xl max-h-[90vh] overflow-auto bg-white rounded-xl shadow-2xl p-5 space-y-4 text-left"
           onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); addImages(Array.from(e.dataTransfer.files)); }}>
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-bold text-gray-900">{t('What is wrong?')}</span>
-            <button onClick={() => setOpen(false)} className="text-gray-400 hover:text-gray-700"><X size={14} /></button>
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <p className="text-lg font-bold text-gray-900 flex items-center gap-2"><MessageSquareWarning size={18} /> {t('What is wrong?')}</p>
+              {caseTitle && <p className="text-sm text-gray-500 break-all">{caseTitle}</p>}
+            </div>
+            <button onClick={() => setOpen(false)} className="text-gray-400 hover:text-gray-700"><X size={18} /></button>
           </div>
           {options.length > 0 && (
-            <div className="space-y-1 max-h-56 overflow-auto">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-500">{t('Possible errors (mark the ones that apply)')}</p>
-              {options.map(o => (
-                <label key={o.label} className={`flex items-start gap-2 text-xs rounded-md px-2 py-1 cursor-pointer border ${marked.has(o.label) ? 'bg-amber-50 border-amber-300 text-amber-900' : 'border-gray-200 text-gray-700 hover:bg-gray-50'}`}>
-                  <input type="checkbox" checked={marked.has(o.label)} onChange={() => toggle(o.label)} className="mt-0.5" />
-                  <span className="break-words">{tx(o.label)}</span>
-                </label>
-              ))}
+            <div className="space-y-2">
+              <p className="text-xs font-semibold uppercase tracking-wider text-gray-500">{t('Possible errors (click the ones that apply)')}</p>
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
+                {options.map(o => {
+                  const on = marked.has(o.label);
+                  return (
+                    <button key={o.label} type="button" onClick={() => toggle(o.label)} aria-pressed={on}
+                      className={`relative text-left text-sm rounded-lg border px-3 py-2.5 min-h-[56px] transition-colors ${on ? 'bg-amber-50 border-amber-400 text-amber-900 ring-1 ring-amber-300' : 'bg-white border-gray-200 text-gray-700 hover:border-gray-400 hover:bg-gray-50'}`}>
+                      {on && <CheckCircle2 size={15} className="absolute top-2 right-2 text-amber-600" />}
+                      <span className="block pr-5 break-words">{tx(o.label)}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
-          <textarea autoFocus={!options.length} value={text} onChange={e => setText(e.target.value)} rows={4} maxLength={4000}
+          <textarea autoFocus={!options.length} value={text} onChange={e => setText(e.target.value)} rows={3} maxLength={4000}
             placeholder={options.length ? t('Details: what it should be (e.g. the vendor is VE-00066 / the item is AA-00031)') : t('E.g.: the vendor is VE-00066, not VE-00078 / it is a credit memo / the invoice no. is the one at the top right')}
             onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(); }}
             onPaste={e => { const files = Array.from(e.clipboardData.files); if (files.some(f => /^image\//.test(f.type))) { e.preventDefault(); addImages(files); } }}
@@ -149,10 +150,11 @@ export default function FeedbackButton({ build, issues, className = '' }: {
           {error && <p className="text-xs text-red-700">{tx(error)}</p>}
           <div className="flex justify-end">
             <button onClick={send} disabled={(!text.trim() && !images.length && !marked.size) || state === 'sending'}
-              className="inline-flex items-center gap-1.5 bg-black text-white text-xs font-semibold rounded-md px-3 py-1.5 disabled:opacity-40">
+              className="inline-flex items-center gap-1.5 bg-black text-white text-sm font-semibold rounded-lg px-4 py-2 disabled:opacity-40">
               {state === 'sending' && <Loader2 size={12} className="animate-spin" />} {t('Send feedback')}
             </button>
           </div>
+        </div>
         </div>
       )}
     </span>

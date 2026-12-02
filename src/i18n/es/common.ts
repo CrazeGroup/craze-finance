@@ -51,6 +51,7 @@ const es: Record<string, string> = {
   'Corrections made when sending to BC and "Feedback" comments, with their file, to fix the logic of the proposals': 'Correcciones hechas al enviar a BC y comentarios del botón "Feedback", con su fichero, para corregir la lógica de las propuestas',
   'It is saved automatically when a changed proposal is sent to BC, or with the "Feedback" button of each invoice (OCR) and transaction (Bank).': 'Se guarda solo al enviar a BC una propuesta cambiada, o con el botón "Feedback" de cada factura (OCR) y movimiento (Banco).',
   'Possible errors (mark the ones that apply)': 'Posibles errores (marca los que apliquen)',
+  'Possible errors (click the ones that apply)': 'Posibles errores (haz clic en los que apliquen)',
   'Details: what it should be (e.g. the vendor is VE-00066 / the item is AA-00031)': 'Detalle: qué debería ser (p. ej. el proveedor es VE-00066 / el artículo es AA-00031)',
   'Paste a screenshot with Cmd/Ctrl+V in the text, drag it here or attach it (up to 6). What is on screen and the file (invoice PDF / bank statement) are attached too.': 'Pega una captura con Cmd/Ctrl+V en el texto, arrástrala aquí o adjúntala (hasta 6). También se adjunta lo que hay en pantalla y el fichero (PDF de la factura / extracto del banco).',
   'Wrong vendor: {vendor}': 'Proveedor incorrecto: {vendor}',
