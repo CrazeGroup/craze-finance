@@ -366,6 +366,8 @@ function columnDate(t: string, start: number, end: number) {
 // El valor como palabra entera del texto
 const token = (v: string) => new RegExp(`(?<![A-Za-z\\d])${v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z\\d])`);
 
+// Nº pegado a la palabra que sigue en el texto del PDF ("88327852Craze GmbH" → 88327852)
+const UNGLUE = /^(\d{4,})([A-Z][a-z]{2,})$/;
 // Etiquetas genéricas, si no hay PDF modelo o no se encuentra su etiqueta
 export function guessHeader(t: string) {
   // (el nº lleva alguna cifra: "Bitte Rechnungsnummer angeben:" no es un nº)
@@ -375,7 +377,7 @@ export function guessHeader(t: string) {
     // Italiano: "Numero Fattura: 2222652428" (Amazon EU SARL, Succursale Italiana), "Fattura n. 123"
     || t.match(/(?:Numero (?:della )?Fattura|N\. ?Fattura|Fattura (?:n\.?|nr\.?|numero))\s*:?\s*((?=[A-Z\-\/.]*\d)[A-Z0-9][A-Z0-9\-\/.]{3,})/i))?.[1]?.replace(/\.$/, '')
     // Nº pegado al nombre que sigue en el texto del PDF (M+F Spedition: "Rechnung-Nr: 88327852Craze GmbH")
-    .replace(/^(\d{4,})([A-Z][a-z]{2,})$/, '$1') || '';
+    .replace(UNGLUE, '$1') || '';
   let invoiceDate = '', dateSpecific = false;
   // Las etiquetas concretas, en todas sus apariciones (la primera puede ser texto: "der Monat des Rechnungsdatums");
   // la genérica, solo la primera
@@ -974,7 +976,7 @@ function readLearned(t: string, labels: string[] | undefined, kind: 'no' | 'date
     for (const m of t.matchAll(labelRe(label))) {
       const rest = t.slice(m.index! + m[0].length, m.index! + m[0].length + 40);
       if (kind === 'date') { const d = dates(rest)[0]; if (d && d.index <= 2) return d.iso; continue; }
-      const v = rest.match(/^(?:n[º°o.]\s*)?([A-Z0-9][A-Z0-9\-\/._]{2,30})(?![\p{L}\d])/iu)?.[1]?.replace(/[._\-\/]+$/, '');
+      const v = rest.match(/^(?:n[º°o.]\s*)?([A-Z0-9][A-Z0-9\-\/._]{2,30})(?![\p{L}\d])/iu)?.[1]?.replace(/[._\-\/]+$/, '').replace(UNGLUE, '$1');
       if (v && /\d/.test(v)) return v;
     }
   }
@@ -1009,7 +1011,7 @@ function noOptions(t: string, history: HistoryInvoice[], ids: string[]) {
   const shapes = [...new Set(history.slice(0, 10).map(h => h.vendorInvoiceNumber).filter(Boolean))];
   const best = new Map<string, { value: string; score: number; context: string }>();
   for (const m of t.matchAll(NO_TOKEN)) {
-    const v = m[0].replace(/[._\-\/]+$/, '');
+    const v = m[0].replace(/[._\-\/]+$/, '').replace(UNGLUE, '$1');
     if (v.length < 4 || !/\d/.test(v) || idSet.has(squash(v))) continue;
     // Importes ("1.234,50" → "1.234") y miles sueltos no son nº
     if (/^\d+[.,]\d{1,2}$/.test(v) || new RegExp(`^(?:${DATE_RE.source})`).test(v) || /^\d{1,3}(?:[.,]\d{3})+$/.test(v) || /^[.,]\d{2}(?!\d)/.test(t.slice(m.index! + m[0].length))) continue;
