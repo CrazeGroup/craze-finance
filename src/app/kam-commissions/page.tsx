@@ -194,7 +194,13 @@ export default function KamCommissionsPage() {
     return (
       <td key={k} className={`${td} ${k === 'amount' || k === 'turnover' || k === 'hhrr' ? 'font-semibold' : ''}`}>
         <div>{eur(a[k])}</div>
-        {cond ? <div className="text-[11px] text-[#1F5FA8]" title={cond.title}>{cond.text}</div>
+        {cond ? (
+          <div className="text-[11px]" title={cond.title}>
+            {eff !== null && a[k] && !cond.text.includes('/') && Math.abs(eff - (COND[k]!(data!.conditions[group!][0]))) > 0.05
+              && <span className="text-gray-400" title={t('Effective %: provision ÷ Amount (LCY)')}>{pct(eff, 2)} · </span>}
+            <span className="text-[#1F5FA8]">{cond.text}</span>
+          </div>
+        )
           : eff !== null && a[k] ? <div className="text-[11px] text-gray-400" title={k === 'hhrr' ? t('Effective %: Provision HHRR ÷ Turnover Net of Provision Sales') : t('Effective %: provision ÷ Amount (LCY)')}>{pct(eff, 2)}</div> : null}
       </td>
     );
