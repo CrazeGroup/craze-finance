@@ -406,7 +406,8 @@ function columnDate(t: string, start: number, end: number) {
 const token = (v: string) => new RegExp(`(?<![A-Za-z\\d])${v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z\\d])`);
 
 // Nº pegado a la palabra que sigue en el texto del PDF ("88327852Craze GmbH" → 88327852)
-const UNGLUE = /^(\d{4,})([A-Z][a-z]{2,})$/;
+// (también nuestro nombre en mayúsculas: "88327823CRAZE Toys Limited", M+F a Craze UK)
+const UNGLUE = /^(\d{4,})(CRAZE\w*|[A-Z][a-z]{2,})$/;
 // Etiquetas genéricas, si no hay PDF modelo o no se encuentra su etiqueta
 export function guessHeader(t: string) {
   // (el nº lleva alguna cifra: "Bitte Rechnungsnummer angeben:" no es un nº)
@@ -622,7 +623,8 @@ export function propose(text: string, history: HistoryInvoice[], examples: Examp
   const invoiceDate = modelDate || generic.invoiceDate || (ocr ? dates(t).pop()?.iso || '' : '');
   const dateSource: FieldSource = modelDate ? 'model' : generic.invoiceDate && generic.dateSpecific ? 'label' : 'guess';
   // Vencimiento solo si el PDF del modelo lo traía; si no, BC lo calcula con los términos de pago
-  const dueDate = dateAt(model.dueDate);
+  // Si en el modelo el vencimiento era la fecha de factura (M+F a Craze UK, siempre), igual en la nueva
+  const dueDate = dateAt(model.dueDate) || (model.dueDate && model.dueDate === model.invoiceDate ? invoiceDate : '');
   // Fecha de registro: la del sitio del PDF donde estaba la del modelo (p. ej. Meyer's Sohn GmbH: ETS/ATS), si no la
   // fecha de factura
   const postingDate = (model.postingDate !== model.invoiceDate && dateAt(model.postingDate)) || invoiceDate;
