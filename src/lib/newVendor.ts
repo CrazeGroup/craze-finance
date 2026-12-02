@@ -282,9 +282,10 @@ export async function createNewVendor(d: NewVendorDraft, invoice?: { company: st
   const card = `${ctx.odataCompanyBase}/Vendor_Card_Excel('${encodeURIComponent(number.replace(/'/g, "''"))}')`;
   // Grupos y pagos: en la ficha ya van; con la API v2 se ponen después (y se comprueba que la plantilla no los cambió)
   try {
-    const now = await bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/Vendor_Card_Excel`, { $filter: `No eq '${number.replace(/'/g, "''")}'`, $select: 'No,Gen_Bus_Posting_Group,VAT_Bus_Posting_Group,Vendor_Posting_Group,Payment_Terms_Code,Payment_Method_Code' }), ctx.token);
+    const now = await bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/Vendor_Card_Excel`, { $filter: `No eq '${number.replace(/'/g, "''")}'`, $select: 'No,Country_Region_Code,Gen_Bus_Posting_Group,VAT_Bus_Posting_Group,Vendor_Posting_Group,Payment_Terms_Code,Payment_Method_Code' }), ctx.token);
     const c = now[0] || {};
-    const want = { Gen_Bus_Posting_Group: d.genBusPostingGroup, VAT_Bus_Posting_Group: d.vatBusPostingGroup, Vendor_Posting_Group: d.vendorPostingGroup, Payment_Terms_Code: d.paymentTermsCode, Payment_Method_Code: d.paymentMethodCode };
+    // (el código postal borra el país al validarse: se vuelve a poner)
+    const want = { Country_Region_Code: d.country, Gen_Bus_Posting_Group: d.genBusPostingGroup, VAT_Bus_Posting_Group: d.vatBusPostingGroup, Vendor_Posting_Group: d.vendorPostingGroup, Payment_Terms_Code: d.paymentTermsCode, Payment_Method_Code: d.paymentMethodCode };
     const diff = Object.fromEntries(Object.entries(want).filter(([k, v]) => (c as any)[k] !== v));
     if (!viaCard || Object.keys(diff).length) await bcRequest('PATCH', card, ctx.token, diff);
   } catch (e: any) { warnings.push(`Posting groups / payment: ${e.message}`); }
