@@ -188,6 +188,23 @@ export default function NewVendorDialog({ file, ocrText, ids, company, onClose, 
               <button onClick={() => set({ approvalUsers: [...draft.approvalUsers, { userId: '', weight: 100 }] })} className="inline-flex items-center gap-1 text-xs font-semibold text-gray-700 hover:text-gray-900"><Plus size={12} /> {t('Add')}</button>
               {hint('approvalUsers')}
             </div>
+            {(options.approverSets || []).length > 0 && (
+              <div className="space-y-1">
+                <p className="text-[11px] text-gray-500">{t('Most used approver groups in the GmbH vendors (they depend on who manages the cost): click one to use it')}</p>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                  {options.approverSets!.map((g, i) => {
+                    const on = draft.approvalUsers.map(u => `${u.userId}:${u.weight}`).join('|') === g.users.map(u => `${u.userId}:${u.weight}`).join('|');
+                    return (
+                      <button key={i} type="button" onClick={() => set({ approvalUsers: g.users.map(u => ({ ...u })) })}
+                        className={`text-left text-xs rounded-lg border px-3 py-2 ${on ? 'bg-amber-50 border-amber-400 ring-1 ring-amber-300' : 'border-gray-200 hover:border-gray-400 hover:bg-gray-50'}`}>
+                        <span className="block font-semibold text-gray-900">{g.users.map(u => `${u.userId} ${u.weight} %`).join(' · ')}</span>
+                        <span className="block text-gray-500">{t('{n} vendors', { n: g.vendors })}{g.examples.length ? `: ${g.examples.join(', ')}` : ''}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
             {draft.approvalUsers.length === 0 && <p className="text-xs text-gray-500">{t('None: add them if this vendor\'s invoices need approval.')}</p>}
             {draft.approvalUsers.map((u, i) => (
               <div key={i} className="flex items-center gap-2">

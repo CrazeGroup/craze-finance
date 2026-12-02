@@ -23,6 +23,7 @@ export type NewVendorOptions = {
   paymentTerms: { code: string; name: string }[]; paymentMethods: { code: string; name: string }[];
   countries: { code: string; name: string }[]; postingGroups: string[]; users: string[];
   bankPage: string | null; approvalPage: string | null; reasons: Record<string, string>;
+  approverSets?: { users: { userId: string; weight: number }[]; vendors: number; examples: string[] }[];
 };
 
 const EU = new Set('AT BE BG CY CZ DK EE ES FI FR GR HR HU IE IT LT LU LV MT NL PL PT RO SE SI SK'.split(' '));
@@ -86,8 +87,10 @@ async function nextVendorNo(ctx: BcContext) {
   return String(max + 1);
 }
 
-// Approval Users más habituales en los proveedores de GmbH (el conjunto que más se repite)
-async function usualApprovers(ctx: BcContext, page: string): Promise<ApprovalUser[]> {
+// Grupos de Approval Users más usados en los proveedores de GmbH (dependen de quién gestiona el gasto, así que no se
+// elige uno: se ofrecen para aplicarlos con un clic), con algunos proveedores de ejemplo
+export type ApproverSet = { users: ApprovalUser[]; vendors: number; examples: string[] };
+async function approverSets(ctx: BcContext, page: string): Promise<ApproverSet[]> {
   const f = await approvalFields(ctx, page);
   const rows = await bcFetchAll(`${ctx.odataCompanyBase}/${page}`, ctx.token).catch(() => [] as any[]);
   const byVendor = new Map<string, ApprovalUser[]>();
@@ -96,12 +99,17 @@ async function usualApprovers(ctx: BcContext, page: string): Promise<ApprovalUse
     if (!k) continue;
     byVendor.set(k, [...(byVendor.get(k) || []), { userId: String(r[f.user] || ''), weight: Number(f.weight ? r[f.weight] : 0) || 0 }]);
   }
-  const count = new Map<string, { n: number; users: ApprovalUser[] }>();
-  for (const users of byVendor.values()) {
-    const key = users.map(u => `${u.userId}:${u.weight}`).sort().join('|');
-    count.set(key, { n: (count.get(key)?.n || 0) + 1, users });
+  const names = new Map<string, string>((await bcFetchAll(odataUrl(`${ctx.apiBase}/vendors`, { $select: 'number,displayName' }), ctx.token).catch(() => [] as any[])).map((v: any) => [v.number, v.displayName]));
+  const count = new Map<string, ApproverSet>();
+  for (const [vendor, users] of byVendor) {
+    const sorted = [...users].sort((a, b) => b.weight - a.weight || a.userId.localeCompare(b.userId));
+    const key = sorted.map(u => `${u.userId}:${u.weight}`).join('|');
+    const set = count.get(key) || { users: sorted, vendors: 0, examples: [] };
+    set.vendors++;
+    if (set.examples.length < 3 && names.get(vendor)) set.examples.push(names.get(vendor)!);
+    count.set(key, set);
   }
-  return [...count.values()].sort((a, b) => b.n - a.n)[0]?.users.sort((a, b) => a.userId.localeCompare(b.userId)) || [];
+  return [...count.values()].sort((a, b) => b.vendors - a.vendors).slice(0, 6);
 }
 
 const COUNTRY_WORDS: [RegExp, string][] = [
@@ -166,8 +174,8 @@ export async function suggestNewVendor(text: string, ownVat = ''): Promise<{ dra
   if (days && has(options.paymentTerms, `NET${Number(days)}`)) { paymentTermsCode = `NET${Number(days)}`; reasons.paymentTerms = `the PDF says ${days} days`; }
   else reasons.paymentTerms = days ? `the PDF says ${days} days, but NET${days} does not exist: NET0` : 'no payment term in the PDF: NET0 (most common)';
   if (!has(options.paymentTerms, paymentTermsCode)) paymentTermsCode = '';
-  const approvalUsers = options.approvalPage ? await usualApprovers(ctx, options.approvalPage).catch(() => []) : [];
-  if (approvalUsers.length) reasons.approvalUsers = 'the most common set of approvers of the GmbH vendors';
+  const sets = options.approvalPage ? await approverSets(ctx, options.approvalPage).catch(() => [] as ApproverSet[]) : [];
+  const approvalUsers: ApprovalUser[] = [];
   const currency = /\bUSD\b|\$\s?\d/.test(text) ? 'USD' : /\bGBP\b|£/.test(text) ? 'GBP' : /\bCHF\b/.test(text) ? 'CHF' : '';
   return {
     draft: {
@@ -176,7 +184,7 @@ export async function suggestNewVendor(text: string, ownVat = ''): Promise<{ dra
       genBusPostingGroup: group, vatBusPostingGroup: group, vendorPostingGroup: group, paymentTermsCode, paymentMethodCode,
       iban, swift: i.swift, bankName: i.bankName, bankCode: iban ? '1' : '', approvalUsers,
     },
-    options, reasons,
+    options: { ...options, approverSets: sets }, reasons,
   };
 }
 

@@ -152,5 +152,7 @@ const es: Record<string, string> = {
   "the PDF says {days} days, but NET{days} does not exist: NET0": "el PDF dice {days} días, pero NET{days} no existe: NET0",
   "no payment term in the PDF: NET0 (most common)": "sin plazo de pago en el PDF: NET0 (el más habitual)",
   "the most common set of approvers of the GmbH vendors": "el grupo de aprobadores más habitual en los proveedores de GmbH",
+  "Most used approver groups in the GmbH vendors (they depend on who manages the cost): click one to use it": "Grupos de aprobadores más usados en los proveedores de GmbH (dependen de quién gestiona el gasto): haz clic en uno para usarlo",
+  "{n} vendors": "{n} proveedores",
 };
 export default es;

@@ -51,29 +51,27 @@ export async function readPdf(id: string) {
 const esc = (t: string) => t.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 const COMPANY_NAMES: Record<string, string> = { CRAZE: 'CRAZE GmbH' };
 // Aviso a quien envió el feedback de que está resuelto: qué se ha corregido y su fichero (PDF / extracto) adjunto
-// para volver a subirlo. Desde el buzón común (invoice@), en español y en inglés
+// para volver a subirlo. Desde el buzón común (invoice@), siempre en inglés
 export async function notifyResolved(f: Feedback) {
   const file = f.hasPdf ? await readPdf(f.id) : null;
-  const area = f.area === 'ocr' ? 'OCR' : 'Banco';
-  const when = new Date(f.at).toLocaleDateString('es-ES');
+  const area = f.area === 'ocr' ? 'OCR' : 'Bank';
+  const when = new Date(f.at).toLocaleDateString('en-GB');
   const company = COMPANY_NAMES[f.company] || f.company;
   const what = [f.message, ...f.changes].filter(Boolean).slice(0, 8).map(x => `<li>${esc(x)}</li>`).join('');
   const html = `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#111">
-<p>Hola,</p>
-<p>El feedback que enviaste el ${when} desde <b>${area}</b> (${esc(company)}) ya está solucionado:</p>
+<p>Hello,</p>
+<p>The feedback you sent on ${when} from <b>${area}</b> (${esc(company)}) has been fixed:</p>
 <p style="margin-left:12px"><b>${esc(f.title)}</b></p>
-${what ? `<p>Lo que indicaste:</p><ul>${what}</ul>` : ''}
-<p><b>Solución:</b></p>
-<p style="border-left:3px solid #10b981;padding-left:10px;white-space:pre-wrap">${esc(f.resolution || 'Corregido en la lógica de la app.')}</p>
-${file ? `<p>Te adjuntamos el fichero (${esc(f.pdfName || 'fichero')}) para que puedas volver a subirlo en ${area} y comprobar la nueva propuesta.</p>` : '<p>Puedes volver a subir el documento en la app para comprobar la nueva propuesta.</p>'}
-<p>¡Gracias por avisar!</p>
-<hr style="border:none;border-top:1px solid #ddd;margin:18px 0">
-<p style="color:#555">Your feedback of ${new Date(f.at).toLocaleDateString('en-GB')} from ${area} (${esc(company)}) has been fixed. Solution: see above. ${file ? 'The file is attached so you can upload it again and check the new proposal.' : ''}</p>
+${what ? `<p>What you reported:</p><ul>${what}</ul>` : ''}
+<p><b>Solution:</b></p>
+<p style="border-left:3px solid #10b981;padding-left:10px;white-space:pre-wrap">${esc(f.resolution || 'Fixed in the logic of the app.')}</p>
+${file ? `<p>The file (${esc(f.pdfName || 'file')}) is attached so you can upload it again in ${area} and check the new proposal.</p>` : '<p>You can upload the document again in the app to check the new proposal.</p>'}
+<p>Thank you for reporting it!</p>
 </div>`;
   await sendAsMailbox({
     to: f.by,
-    subject: `Feedback solucionado: ${f.title}`.slice(0, 200),
+    subject: `Feedback fixed: ${f.title}`.slice(0, 200),
     html,
-    attachments: file ? [{ name: f.pdfName || 'fichero.pdf', contentType: f.fileType || 'application/pdf', content: file }] : [],
+    attachments: file ? [{ name: f.pdfName || 'file.pdf', contentType: f.fileType || 'application/pdf', content: file }] : [],
   });
 }
