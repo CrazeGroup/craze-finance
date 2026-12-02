@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, ImagePlus, Loader2, MessageSquareWarning, X } from 'lucide-react';
 import { useT } from '@/contexts/LanguageContext';
 
@@ -57,7 +57,24 @@ export default function FeedbackButton({ build, issues, className = '' }: {
   const [images, setImages] = useState<{ blob: Blob; url: string }[]>([]);
   const [options, setOptions] = useState<FeedbackIssue[]>([]);
   const [marked, setMarked] = useState<Set<string>>(new Set());
+  // El panel flota sobre la página (position fixed), para que las tablas con scroll no lo recorten
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const [pos, setPos] = useState<{ top: number; left: number; maxHeight: number } | null>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  // Si se desplaza la página, el panel fijo se quedaría lejos del botón: se cierra (no al desplazarse dentro del panel)
+  useEffect(() => {
+    if (!open || !pos) return;
+    const close = (e: Event) => { if (!panelRef.current?.contains(e.target as Node)) setOpen(false); };
+    window.addEventListener('scroll', close, true);
+    return () => window.removeEventListener('scroll', close, true);
+  }, [open, pos]);
   const openPanel = () => {
+    const r = btnRef.current?.getBoundingClientRect();
+    if (r) {
+      const below = window.innerHeight - r.bottom - 12, above = r.top - 12;
+      const up = below < 420 && above > below;
+      setPos({ left: Math.max(8, Math.min(r.right - 384, window.innerWidth - 392)), top: up ? Math.max(8, r.top - Math.min(above, 640) - 4) : r.bottom + 4, maxHeight: Math.min(up ? above : below, 640) });
+    }
     const list = issues ? issues().filter((x, i, a) => x.label && a.findIndex(y => y.label === x.label) === i).slice(0, 12) : [];
     setOptions(list);
     setMarked(new Set(list.filter(x => x.checked).map(x => x.label)));
@@ -87,10 +104,11 @@ export default function FeedbackButton({ build, issues, className = '' }: {
   );
   return (
     <span className={`relative inline-flex ${className}`}>
-      <button onClick={() => (open ? setOpen(false) : openPanel())} title={t('Report an error in the proposal so the logic can be fixed')}
+      <button ref={btnRef} onClick={() => (open ? setOpen(false) : openPanel())} title={t('Report an error in the proposal so the logic can be fixed')}
         className="inline-flex items-center gap-1 text-xs font-semibold text-gray-500 hover:text-amber-700"><MessageSquareWarning size={13} /> {t('Feedback')}</button>
       {open && (
-        <div className="absolute z-40 right-0 top-6 w-96 bg-white border border-gray-200 rounded-lg shadow-xl p-3 space-y-2 text-left"
+        <div ref={panelRef} style={pos ? { top: pos.top, left: pos.left, maxHeight: pos.maxHeight } : undefined}
+          className={`${pos ? 'fixed overflow-auto' : 'absolute right-0 top-6'} z-50 w-96 bg-white border border-gray-200 rounded-lg shadow-xl p-3 space-y-2 text-left`}
           onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); addImages(Array.from(e.dataTransfer.files)); }}>
           <div className="flex items-center justify-between">
             <span className="text-sm font-bold text-gray-900">{t('What is wrong?')}</span>
