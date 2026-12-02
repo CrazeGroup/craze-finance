@@ -953,7 +953,9 @@ export async function itemSuggestions(ctx: BcContext, text: string): Promise<Ite
     if (hit.length) add(it.no, it.name, hit.length, `the PDF has ${hit.join(', ')}`);
   }
   return [...scores.entries()].map(([no, x]) => ({ no, name: x.name, why: x.why.join(' · '), score: Math.round(x.score * 10) / 10 }))
-    .sort((a, b) => b.score - a.score).slice(0, 4);
+    .sort((a, b) => b.score - a.score)
+    // Sin ruido: fuera las de poca puntuación (una palabra suelta del nombre, p. ej. INKEE en los títulos de producto)
+    .filter((x, i, all) => i === 0 || x.score >= Math.max(2, all[0].score * 0.5)).slice(0, 4);
 }
 // Al enviar una factura: las palabras de su PDF quedan asociadas al artículo de la línea principal (la de más importe)
 export async function learnItemWords(company: string, text: string, lines: { lineType: string; number: string; description: string; quantity: number; unitCost: number }[]) {
