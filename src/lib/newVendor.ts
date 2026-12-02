@@ -307,7 +307,8 @@ export async function createNewVendor(d: NewVendorDraft, invoice?: { company: st
       const f = await approvalFields(ctx, options.approvalPage);
       for (const u of d.approvalUsers.filter(u => u.userId.trim())) {
         try {
-          await bcRequest('POST', `${ctx.odataCompanyBase}/${options.approvalPage}`, ctx.token, { [f.no]: number, [f.user]: u.userId.trim().toUpperCase(), ...(f.weight ? { [f.weight]: u.weight } : {}) });
+          // (el % Weight es de solo lectura en la página: lo pone BC; solo se envían el proveedor y el usuario)
+          await bcRequest('POST', `${ctx.odataCompanyBase}/${options.approvalPage}`, ctx.token, { [f.no]: number, [f.user]: u.userId.trim().toUpperCase() });
         } catch (e: any) { warnings.push(`Approval user ${u.userId}: ${e.message}`); }
       }
     }
