@@ -3,6 +3,7 @@ import { cookies } from 'next/headers';
 import { bcFetchAll, getBcContext, odataUrl } from '@/lib/bcClient';
 import { journalByCode, sendToBatch, type SendMovement } from '@/lib/banco';
 import { logAction } from '@/lib/logger';
+import { recordBank } from '@/lib/learningStats';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -17,7 +18,7 @@ export async function POST(req: Request) {
   try {
     const companyId = (await cookies()).get('craze_selected_company')?.value || 'CRAZE';
     if (companyId === 'ALL') return NextResponse.json({ error: 'Select a specific company.' }, { status: 400 });
-    const body = await req.json() as { journalCode: string; bankNo: string; movements: SendMovement[] };
+    const body = await req.json() as { journalCode: string; bankNo: string; movements: SendMovement[]; stats?: { source: string; accepted: boolean; proposal: boolean }[] };
     if (!body.journalCode || !body.bankNo) return NextResponse.json({ error: 'Choose the bank account and the batch.' }, { status: 400 });
     if (!Array.isArray(body.movements) || !body.movements.length) return NextResponse.json({ error: 'There are no transactions to send.' }, { status: 400 });
     for (const m of body.movements) {
@@ -32,6 +33,8 @@ export async function POST(req: Request) {
     // Contrapartida: la cuenta de banco, o la cuenta contable de la tarjeta (lote C.C.ASCHEN → 4600998)
     const isBank = (await bcFetchAll(odataUrl(`${ctx.apiBase}/bankAccounts`, { $filter: `number eq '${body.bankNo.replace(/'/g, "''")}'`, $select: 'number' }), ctx.token).catch(() => [])).length > 0;
     const result = await sendToBatch(ctx, journal, body.bankNo, body.movements, isBank ? 'Bank Account' : 'G/L Account');
+    // Acierto de las propuestas enviadas (por origen: History, Rule, Card…), para /feedback › Accuracy
+    if (Array.isArray(body.stats)) await recordBank(ctx.companyName, body.bankNo, body.stats).catch(() => {});
     await logAction('BANCO: lines sent to the General Journal', `${journal.code} · bank ${body.bankNo} · transactions: ${body.movements.length} · lines: ${result.lines}`, companyId);
     return NextResponse.json(result);
   } catch (error: any) {

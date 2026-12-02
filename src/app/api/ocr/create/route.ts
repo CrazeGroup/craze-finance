@@ -3,6 +3,7 @@ import { cookies } from 'next/headers';
 import { getBcContext } from '@/lib/bcClient';
 import { createOcrInvoice, existingFor, learnFields, learnItemWords, learnVendor, docText, pdfText, type OcrCreateInput } from '@/lib/ocr';
 import { logAction } from '@/lib/logger';
+import { recordOcr, type OcrFields } from '@/lib/learningStats';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -39,6 +40,9 @@ export async function POST(req: Request) {
     await learnFields(ctx.companyName, body.vendor, text, invoiceNo, body.invoiceDate).catch(() => {});
     // Palabras del PDF → artículo de la línea principal, para sugerirlo con cualquier proveedor (también nuevos)
     await learnItemWords(ctx.companyName, text, body.lines).catch(() => {});
+    // Acierto de la propuesta (qué se envió sin cambiar), para /feedback › Accuracy
+    const stats = form.get('stats');
+    if (typeof stats === 'string' && stats) await recordOcr(ctx.companyName, { no: body.vendor, name: String(form.get('vendorName') || '') }, JSON.parse(stats) as OcrFields).catch(() => {});
     await logAction(credit ? 'OCR: purchase credit memo created in BC' : 'OCR: purchase invoice created in BC', `${result.no} · vendor ${body.vendor}, ${credit ? 'credit memo' : 'invoice'} ${invoiceNo} · ${result.net ?? ''} ${result.currency}${body.force ? ' (already existed)' : ''}`);
     return NextResponse.json(result);
   } catch (error: any) {

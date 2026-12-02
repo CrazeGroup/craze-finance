@@ -30,7 +30,11 @@ export type OcrSuggestion = {
   // De dónde sale el nº / la fecha: rule (regla o e-factura), model (sitio del PDF modelo), learned (etiqueta confirmada
   // antes para el proveedor), label (etiqueta genérica concreta), guess (adivinado o vacío)
   source?: { invoiceNo: FieldSource; invoiceDate: FieldSource };
+  // Parecido del PDF con el de la factura modelo (0–1); 'generic' = sin modelo (línea con el neto y artículo sugerido)
+  modelSimilarity?: number; generic?: boolean;
 };
+// Confianza de cada parte de la propuesta, para que se revise solo lo dudoso (verde / ámbar / rojo en la página)
+export type Confidence = { level: 'high' | 'medium' | 'low'; why: string };
 export type FieldSource = 'rule' | 'model' | 'learned' | 'label' | 'guess';
 // Opciones leídas en el PDF para un campo dudoso: el valor y la etiqueta que lo precede
 export type FieldOption = { value: string; context: string };
@@ -46,6 +50,7 @@ export type OcrResult = {
   itemOptions?: ItemOption[];
   // NIF del PDF que no tiene ningún proveedor: se ofrece crear el proveedor nuevo
   unknownVat?: string;
+  confidence?: Partial<Record<'vendor' | 'invoiceNo' | 'invoiceDate' | 'lines' | 'amounts', Confidence>>;
 };
 
 const q = (s: string) => s.replace(/'/g, "''");
@@ -690,6 +695,7 @@ export function propose(text: string, history: HistoryInvoice[], examples: Examp
     documentType: creditNote ? 'credit_note' : 'invoice',
     invoiceNo: docNo, invoiceDate, postingDate, dueDate, postingDescription,
     currency: model.currency, net, vat, total, lines, itemFromPdf, source: { invoiceNo: noSource, invoiceDate: dateSource },
+    ...(best && oldText ? { modelSimilarity: best.s } : {}),
     comment: [`Model: invoice ${model.number} (${model.postingDate})${best && oldText ? `, the closest to the PDF (${Math.round(best.s * 100)} %)` : ', the most recent'}.`, ...warnings].join(' · '),
   };
 }
@@ -896,8 +902,9 @@ async function amazonSiblings(ctx: BcContext, exclude: string) {
 //    ApiConfig ocr:item-words:<empresa>), y 2) el nombre de los artículos Service, también a través de conceptos en
 //    varios idiomas ("Provision zu Bestell-Nr." → commission → AA-00005 Sales comissions). Se dan opciones para elegir
 //    con un clic; lo enviado se aprende.
-export type ItemOption = { no: string; name: string; why: string; score: number; taxCode?: string };
-type ItemWords = Record<string, { name: string; n: number; words: Record<string, number> }>;
+export type ItemOption = { no: string; name: string; why: string; score: number; taxCode?: string; lineType?: string };
+// Clave = "<tipo>|<nº>" (Item|AA-00005, Account|6800 00); las antiguas solo con el nº son artículos. tax = grupos de IVA enviados
+type ItemWords = Record<string, { name: string; n: number; words: Record<string, number>; tax?: Record<string, number>; type?: string }>;
 const itemWordsKey = (company: string) => `ocr:item-words:${company}`;
 const DOC_STOP = new Set(('rechnung invoice factura facture fattura datum date fecha seite page pagina página summe total gesamt netto brutto ' +
   'mwst ust iva vat steuer tax betrag amount importe euro eur bitte please gmbh limited craze karlsruhe moltkestrasse moltkestraße ' +
@@ -945,11 +952,18 @@ export async function itemSuggestions(ctx: BcContext, text: string): Promise<Ite
   const df = new Map<string, number>();
   for (const it of Object.values(learned)) for (const w of Object.keys(it.words)) df.set(w, (df.get(w) || 0) + 1);
   const nItems = Object.keys(learned).length || 1;
-  for (const [no, it] of Object.entries(learned)) {
+  const learnedTax = new Map<string, string>(), learnedType = new Map<string, string>();
+  for (const [key, it] of Object.entries(learned)) {
     const hits = [...words].filter(w => it.words[w] && it.words[w] / it.n >= 0.5);
     if (!hits.length) continue;
     const pts = hits.reduce((a, w) => a + Math.log(1 + nItems / (df.get(w) || 1)), 0);
-    if (pts >= 1.5) add(no, it.name, pts, `learned from ${it.n} invoice(s) sent with it: ${hits.slice(0, 4).join(', ')}`);
+    const no = key.includes('|') ? key.split('|')[1] : key;
+    if (pts >= 1.5) {
+      add(no, it.name, pts, `learned from ${it.n} invoice(s) sent with it: ${hits.slice(0, 4).join(', ')}`);
+      const tax = Object.entries(it.tax || {}).sort((a, b) => b[1] - a[1])[0]?.[0];
+      if (tax) learnedTax.set(no, tax);
+      learnedType.set(no, it.type || (key.includes('|') ? key.split('|')[0] : 'Item'));
+    }
   }
   // 2) Conceptos del PDF que coinciden con el nombre del artículo (en otro idioma)
   const head = text.slice(0, 6000);
@@ -965,22 +979,25 @@ export async function itemSuggestions(ctx: BcContext, text: string): Promise<Ite
     const hit = nw.filter(w => words.has(w));
     if (hit.length) add(it.no, it.name, hit.length, `the PDF has ${hit.join(', ')}`);
   }
-  return [...scores.entries()].map(([no, x]) => ({ no, name: x.name, why: x.why.join(' · '), score: Math.round(x.score * 10) / 10 }))
+  return [...scores.entries()].map(([no, x]) => ({ no, name: x.name, why: x.why.join(' · '), score: Math.round(x.score * 10) / 10, lineType: learnedType.get(no) || 'Item', ...(learnedTax.get(no) ? { taxCode: learnedTax.get(no) } : {}) }))
     .sort((a, b) => b.score - a.score)
     // Sin ruido: fuera las de poca puntuación (una palabra suelta del nombre, p. ej. INKEE en los títulos de producto)
     .filter((x, i, all) => i === 0 || x.score >= Math.max(2, all[0].score * 0.5)).slice(0, 4);
 }
 // Al enviar una factura: las palabras de su PDF quedan asociadas al artículo de la línea principal (la de más importe)
-export async function learnItemWords(company: string, text: string, lines: { lineType: string; number: string; description: string; quantity: number; unitCost: number }[]) {
-  const main = lines.filter(l => l.lineType === 'Item' && l.number).sort((a, b) => Math.abs(b.quantity * b.unitCost) - Math.abs(a.quantity * a.unitCost))[0];
+export async function learnItemWords(company: string, text: string, lines: { lineType: string; number: string; description: string; quantity: number; unitCost: number; taxCode?: string }[]) {
+  const main = lines.filter(l => (l.lineType === 'Item' || l.lineType === 'Account') && l.number).sort((a, b) => Math.abs(b.quantity * b.unitCost) - Math.abs(a.quantity * a.unitCost))[0];
   if (!main || !text) return;
   const all = await readSetting<ItemWords>(itemWordsKey(company), {});
-  const it = all[main.number] || { name: main.description, n: 0, words: {} };
-  it.n++; it.name = main.description || it.name;
+  const key = main.lineType === 'Item' && all[main.number] ? main.number : `${main.lineType}|${main.number}`;
+  const it = all[key] || { name: main.description, n: 0, words: {}, type: main.lineType };
+  it.n++; it.name = main.description || it.name; it.type = main.lineType;
+  // Grupo de IVA con que se envió (se propone igual con cualquier proveedor)
+  if (main.taxCode) it.tax = { ...(it.tax || {}), [main.taxCode]: ((it.tax || {})[main.taxCode] || 0) + 1 };
   for (const w of docWords(text)) it.words[w] = (it.words[w] || 0) + 1;
   // Se quedan las 300 palabras más repetidas del artículo
   it.words = Object.fromEntries(Object.entries(it.words).sort((a, b) => b[1] - a[1]).slice(0, 300));
-  all[main.number] = it;
+  all[key] = it;
   await writeSetting(itemWordsKey(company), all);
 }
 // Grupo de IVA habitual de un artículo en las facturas registradas
@@ -996,13 +1013,15 @@ async function genericSuggestion(ctx: BcContext, text: string, currency: string,
   const tot = totals(t, undefined);
   const g = guessHeader(t);
   const top = options[0];
-  const taxCode = top ? await usualTaxCode(ctx, top.no) : '';
+  // Grupo de IVA: el aprendido con ese artículo / cuenta, si no el habitual en sus facturas registradas
+  const taxCode = top ? top.taxCode || await usualTaxCode(ctx, top.no) : '';
   if (top) top.taxCode = taxCode;
   return {
     documentType: isCreditNote(t) ? 'credit_note' : 'invoice', invoiceNo: g.invoiceNo, invoiceDate: g.invoiceDate, postingDate: g.invoiceDate, dueDate: '',
     postingDescription: '', currency, net: tot.net, vat: tot.vat, total: tot.total,
-    lines: [{ lineType: 'Item', number: top?.no || '', description: top?.name || '', description2: '', quantity: 1, unitCost: tot.net ?? 0, taxCode }],
+    lines: [{ lineType: top?.lineType || 'Item', number: top?.no || '', description: top?.name || '', description2: '', quantity: 1, unitCost: tot.net ?? 0, taxCode }],
     source: { invoiceNo: g.invoiceNo ? 'label' : 'guess', invoiceDate: g.invoiceDate && g.dateSpecific ? 'label' : 'guess' },
+    generic: true,
     comment: `No previous invoices of this vendor: one line with the PDF net${top ? ` and the suggested item ${top.no} (${top.why})` : ''}. Check it.`,
   };
 }
@@ -1133,7 +1152,35 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
   const checkNo = suggestion?.invoiceNo || fieldValues?.invoiceNo || '';
   const existing = vendor && checkNo ? await existingFor(ctx, vendor.number, checkNo, suggestion?.documentType === 'credit_note') : [];
   const einvoice = einv ? eInvoiceSummary(einv.invoice, einv.file) : null;
-  return { file, scanned, ocr, currency, ids, vatRates: rates, candidates, vendor, history, suggestion, existing, warnings, einvoice, fieldHelp, fieldValues, unknownVat: unknownVat || undefined, itemOptions };
+  // Confianza por campo
+  const conf: OcrResult['confidence'] = {};
+  if (vendor) {
+    const strong = vendor.reasons.some(r => /^(recognised|VAT |domain|chosen manually)/.test(r));
+    const uncertain = warnings.some(w => w.startsWith('Uncertain vendor'));
+    conf.vendor = strong && !uncertain ? { level: 'high', why: vendor.reasons.filter(r => /^(recognised|VAT |domain|chosen)/.test(r)).join(', ') }
+      : { level: uncertain ? 'low' : 'medium', why: uncertain ? 'another vendor also fits' : 'only by name' };
+  } else conf.vendor = { level: 'low', why: 'not recognised' };
+  const fieldConf = (k: 'invoiceNo' | 'invoiceDate'): Confidence => {
+    const src = suggestion?.source?.[k];
+    if (fieldHelp?.[k]) return { level: 'low', why: 'doubt between several values of the PDF' };
+    if (!(fieldValues?.[k] || suggestion?.[k])) return { level: 'low', why: 'not found in the PDF' };
+    if (einv || src === 'rule' || src === 'learned') return { level: 'high', why: einv ? 'e-invoice' : src === 'rule' ? 'rule' : 'label learned for this vendor' };
+    if (src === 'model') return { level: 'high', why: 'same spot as in the model invoice' };
+    return { level: 'medium', why: src === 'label' ? 'generic label' : 'guessed' };
+  };
+  if (suggestion) {
+    conf.invoiceNo = fieldConf('invoiceNo'); conf.invoiceDate = fieldConf('invoiceDate');
+    const sim = suggestion.modelSimilarity;
+    conf.lines = einv ? { level: 'high', why: 'e-invoice' }
+      : suggestion.generic ? { level: 'low', why: 'no previous invoices of this vendor: suggested item' }
+      : sim != null && sim >= 0.6 ? { level: 'high', why: `model invoice ${Math.round(sim * 100)} % similar` }
+      : { level: 'medium', why: sim != null ? `model invoice only ${Math.round(sim * 100)} % similar` : 'most recent invoice as model' };
+    const sum = suggestion.lines.filter(l => l.lineType !== 'Comment').reduce((a, l) => a + l.quantity * l.unitCost, 0);
+    conf.amounts = suggestion.net == null ? { level: 'low', why: 'no totals found in the PDF' }
+      : Math.abs(sum - suggestion.net) > 0.02 ? { level: 'medium', why: 'lines differ from the PDF net' }
+      : { level: 'high', why: 'net + VAT = total found in the PDF' };
+  }
+  return { file, scanned, ocr, currency, ids, vatRates: rates, confidence: conf, candidates, vendor, history, suggestion, existing, warnings, einvoice, fieldHelp, fieldValues, unknownVat: unknownVat || undefined, itemOptions };
 }
 
 // ---------- Nº y fecha de factura: opciones cuando hay dudas y etiquetas aprendidas ----------

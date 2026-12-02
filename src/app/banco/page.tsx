@@ -192,7 +192,11 @@ export default function BancoPage() {
     try {
       const res = await fetch('/api/banco/send', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ journalCode, bankNo, movements: toSend.map(r => ({ date: r.date, documentNo: r.documentNo, lines: r.lines })) }),
+        body: JSON.stringify({
+          journalCode, bankNo, movements: toSend.map(r => ({ date: r.date, documentNo: r.documentNo, lines: r.lines })),
+          // Acierto: por movimiento, si había propuesta y si se envió sin cambiarla
+          stats: toSend.map(r => { const proposal = (r.suggestion?.lines || []).some(l => l.accountNo); return { source: r.suggestion?.source || '', proposal, accepted: proposal && !rowChange(r) }; }),
+        }),
       });
       const d = await res.json();
       if (!res.ok) throw new Error(d.error || t('Error sending to BC'));

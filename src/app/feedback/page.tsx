@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, ChevronDown, ChevronRight, Download, Eye, EyeOff, FileSpreadsheet, FileText, Loader2, MessageSquareWarning, RefreshCw, RotateCcw, Wand2, XCircle } from 'lucide-react';
 import { companyLabel } from '@/contexts/CompanyContext';
+import AccuracyView from './AccuracyView';
 import { useT } from '@/contexts/LanguageContext';
 
 // FEEDBACK de OCR y BANCO: correcciones guardadas al enviar a BC (lo que se cambió de la propuesta) y comentarios del
@@ -26,6 +27,8 @@ const STATUS: Record<Item['status'], { label: string; plural: string; cls: strin
 export default function FeedbackPage() {
   const { t, tx } = useT();
   const [items, setItems] = useState<Item[]>([]);
+  // Pestañas: casos de feedback o acierto de las propuestas
+  const [tab, setTab] = useState<'cases' | 'accuracy'>('cases');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [status, setStatus] = useState<StatusFilter>('pending');
@@ -61,12 +64,18 @@ export default function FeedbackPage() {
             <p className="font-bold text-gray-900 leading-tight text-lg flex items-center gap-2"><MessageSquareWarning size={18} /> {t('OCR / BANK FEEDBACK')}</p>
             <p className="text-xs text-gray-500">{t('Corrections made when sending to BC and "Feedback" comments, with their file, to fix the logic of the proposals')}</p>
           </div>
+          <div className="flex bg-gray-100 rounded-lg p-1">
+            {([['cases', 'Cases'], ['accuracy', 'Accuracy']] as const).map(([k, label]) => (
+              <button key={k} onClick={() => setTab(k)} className={`px-3 py-1.5 rounded-md text-sm font-semibold ${tab === k ? 'bg-white shadow-sm text-gray-900' : 'text-gray-500 hover:text-gray-800'}`}>{t(label)}</button>
+            ))}
+          </div>
           <button onClick={load} className="flex items-center gap-1.5 text-sm font-semibold text-gray-700 border border-gray-300 rounded-lg px-3 py-1.5 hover:bg-gray-50">
             <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> {t('Refresh')}
           </button>
         </div>
       </header>
 
+      {tab === 'accuracy' ? <main className="w-full px-4 md:px-8 pt-5"><AccuracyView /></main> :
       <main className="w-full px-4 md:px-8 pt-5 space-y-4">
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex bg-gray-100 rounded-lg p-1">
@@ -92,7 +101,7 @@ export default function FeedbackPage() {
           </div>
         )}
         {shown.map(i => <Card key={i.id} i={i} patch={patch} />)}
-      </main>
+      </main>}
     </div>
   );
 }

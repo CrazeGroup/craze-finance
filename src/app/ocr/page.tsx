@@ -26,7 +26,8 @@ type Doc = {
   // NIF del PDF que no tiene ningún proveedor en BC: se propone crear el proveedor
   unknownVat?: string;
   // Artículos sugeridos sin historial del proveedor (aprendidos de facturas de cualquier proveedor)
-  itemOptions?: { no: string; name: string; why: string; score: number; taxCode?: string }[];
+  itemOptions?: { no: string; name: string; why: string; score: number; taxCode?: string; lineType?: string }[];
+  confidence?: Partial<Record<'vendor' | 'invoiceNo' | 'invoiceDate' | 'lines' | 'amounts', { level: 'high' | 'medium' | 'low'; why: string }>>;
 };
 type FieldOption = { value: string; context: string };
 // Factura electrónica leída del XML (ZUGFeRD / Factur-X dentro del PDF, o XRechnung)
@@ -102,6 +103,22 @@ function ocrIssues(t: Tr, d: Doc, f?: Form): FeedbackIssue[] {
   if (diff('vatBusPostingGroup')) out.push({ label: t('Wrong VAT Bus. Posting Group: {group}', { group: p.vatBusPostingGroup || '—' }), checked: true });
   if (d.existing.length) out.push({ label: t('It is not a duplicate (it says it exists: {list})', { list: d.existing.map(e => e.no).join(', ') }) });
   return out;
+}
+
+// Qué partes de la propuesta se envían sin cambiar (true) o cambiadas (false): acierto del OCR (/feedback › Accuracy)
+function proposalStats(detected: string | undefined, d: Doc, sent: Form) {
+  const p = toForm(d.suggestion, d.fieldValues);
+  const eq = (k: keyof Form) => String(p[k] || '').trim() === String(sent[k] || '').trim();
+  const ls = (f: Form) => f.lines.filter(l => l.lineType !== 'Comment');
+  const a = ls(p), b = ls(sent);
+  const same = (fn: (l: FormLine) => string) => a.length === b.length && a.every((l, i) => fn(l) === fn(b[i]));
+  return {
+    vendor: detected === undefined ? undefined : detected === (d.vendor?.number || ''),
+    documentType: eq('documentType'), invoiceNo: eq('invoiceNo'), invoiceDate: eq('invoiceDate'), dueDate: eq('dueDate'),
+    vatBusPostingGroup: eq('vatBusPostingGroup'), currency: eq('currency'),
+    items: same(l => `${l.lineType}|${l.number.trim()}`), vatGroups: same(l => l.taxCode),
+    amounts: same(l => (toNum(l.quantity) * toNum(l.unitCost)).toFixed(2)),
+  };
 }
 
 const toForm = (s: Suggestion | null, fv?: Doc['fieldValues']): Form => ({
@@ -269,6 +286,8 @@ export default function OcrPage() {
       }));
       const pdf = files.find(x => x.name === d.file);
       if (pdf) form.append('pdf', pdf);
+      form.append('stats', JSON.stringify(proposalStats(detected.current[d.file], d, f)));
+      form.append('vendorName', d.vendor.name);
       // Texto leído con OCR (PDF escaneado): para aprender dónde estaban el nº y la fecha
       if (ocrTexts.current[d.file]) form.append('text', ocrTexts.current[d.file]);
       const res = await fetch('/api/ocr/create', { method: 'POST', body: form });
@@ -461,7 +480,7 @@ function DocCard({ d, f, attachments, onAttachNow, st, selected, onToggle, onRem
       <span className="font-bold text-gray-900">{d.vendor ? `${d.vendor.number} · ${d.vendor.name}` : t('Vendor not recognised')}</span>
       <span className="text-xs text-gray-500">{d.file}{d.ocr ? ` · ${t('no text, read with OCR')}` : d.scanned ? ` · ${t('scanned (no text)')}` : ''}</span>
       {d.einvoice && <span title={d.einvoice.profile} className="text-xs font-semibold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">{t('E-invoice')} · {d.einvoice.format}</span>}
-      {s && <span className="ml-auto text-sm text-gray-600">{d.einvoice ? 'XML' : excel ? 'Excel' : 'PDF'}: {t('net')} <b>{fmt(s.net)}</b> · {t('VAT')} {fmt(s.vat)} · {t('total')} <b>{fmt(s.total)} {s.currency || d.currency}</b></span>}
+      {s && <span className="ml-auto text-sm text-gray-600">{d.einvoice ? 'XML' : excel ? 'Excel' : 'PDF'}: {t('net')} <b>{fmt(s.net)}</b> · {t('VAT')} {fmt(s.vat)} · {t('total')} <b>{fmt(s.total)} {s.currency || d.currency}</b><Conf c={d.confidence?.amounts} /></span>}
       {pdf && (
         <button onClick={togglePdf} className={`${s ? '' : 'ml-auto '}inline-flex items-center gap-1 text-xs font-semibold px-2 py-1 rounded-lg border ${pdfUrl ? 'border-indigo-300 bg-indigo-50 text-indigo-800' : 'border-gray-300 text-gray-700 hover:bg-gray-50'}`}>
           {pdfUrl || sheetHtml != null ? <EyeOff size={14} /> : <Eye size={14} />} {excel ? (sheetHtml != null ? t('Hide Excel') : t('View Excel')) : pdf && isXml(pdf) ? (pdfUrl ? t('Hide XML') : t('View XML')) : pdfUrl ? t('Hide PDF') : t('View PDF')}
@@ -511,11 +530,11 @@ function DocCard({ d, f, attachments, onAttachNow, st, selected, onToggle, onRem
               <option value="credit_note">{t('Purchase Credit Memo')}</option>
             </select>
           </label>
-          <label className="text-xs font-semibold text-gray-500">{f.documentType === 'credit_note' ? t('Vendor Cr. Memo No.') : t('Vendor Invoice No.')}
+          <label className="text-xs font-semibold text-gray-500">{f.documentType === 'credit_note' ? t('Vendor Cr. Memo No.') : t('Vendor Invoice No.')}<Conf c={d.confidence?.invoiceNo} />
             <input value={f.invoiceNo} onChange={e => setField('invoiceNo', e.target.value)} className={`${input} block mt-1 w-64 font-mono ${d.fieldHelp?.invoiceNo ? 'border-amber-400 bg-amber-50' : ''}`} />
             {d.fieldHelp?.invoiceNo && <FieldChoices options={d.fieldHelp.invoiceNo} value={f.invoiceNo} onPick={v => setField('invoiceNo', v)} />}
           </label>
-          <label className="text-xs font-semibold text-gray-500">{t('Invoice date')}
+          <label className="text-xs font-semibold text-gray-500">{t('Invoice date')}<Conf c={d.confidence?.invoiceDate} />
             <input type="date" value={f.invoiceDate} onChange={e => setField('invoiceDate', e.target.value)} className={`${input} block mt-1 ${d.fieldHelp?.invoiceDate ? 'border-amber-400 bg-amber-50' : ''}`} />
             {d.fieldHelp?.invoiceDate && <FieldChoices options={d.fieldHelp.invoiceDate} value={f.invoiceDate} date onPick={v => setField('invoiceDate', v)} />}
           </label>
@@ -544,8 +563,8 @@ function DocCard({ d, f, attachments, onAttachNow, st, selected, onToggle, onRem
                 const on = f.lines[0]?.number === o.no;
                 return (
                   <button key={o.no} type="button" onClick={() => {
-                    if (!f.lines.length) addLine({ lineType: 'Item', number: o.no, description: o.name, description2: '', quantity: 1, unitCost: s?.net ?? 0, taxCode: o.taxCode || '' });
-                    else { setLine(0, 'lineType', 'Item'); setLine(0, 'number', o.no); setLine(0, 'description', o.name.slice(0, 100)); if (o.taxCode) setLine(0, 'taxCode', o.taxCode); }
+                    if (!f.lines.length) addLine({ lineType: o.lineType || 'Item', number: o.no, description: o.name, description2: '', quantity: 1, unitCost: s?.net ?? 0, taxCode: o.taxCode || '' });
+                    else { setLine(0, 'lineType', o.lineType || 'Item'); setLine(0, 'number', o.no); setLine(0, 'description', o.name.slice(0, 100)); if (o.taxCode) setLine(0, 'taxCode', o.taxCode); }
                   }} className={`text-left text-xs rounded-lg border px-3 py-2 ${on ? 'bg-amber-50 border-amber-400 ring-1 ring-amber-300' : 'bg-white border-gray-200 hover:border-gray-400'}`}>
                     <span className="block font-semibold text-gray-900">{o.no} · {o.name}</span>
                     <span className="block text-gray-500">{tx(o.why)}</span>
@@ -558,7 +577,7 @@ function DocCard({ d, f, attachments, onAttachNow, st, selected, onToggle, onRem
         <table className="w-full text-sm">
           <thead className="text-xs uppercase tracking-wider text-gray-500 bg-gray-50">
             <tr>
-              <th className="p-2 text-left">{t('Type')}</th><th className="p-2 text-left">{t('No.')}</th><th className="p-2 text-left">{t('Description')}</th><th className="p-2 text-left">Description 2</th>
+              <th className="p-2 text-left whitespace-nowrap">{t('Type')}<Conf c={d.confidence?.lines} /></th><th className="p-2 text-left">{t('No.')}</th><th className="p-2 text-left">{t('Description')}</th><th className="p-2 text-left">Description 2</th>
               <th className="p-2 text-right">{t('Quantity')}</th><th className="p-2 text-right">{t('Unit cost ({currency})', { currency: f.currency || d.vendor?.currency || '' })}</th><th className="p-2 text-left">{t('VAT group')}</th>
               <th className="p-2 text-right">{t('Amount')}</th><th />
             </tr>
@@ -713,6 +732,15 @@ function useLookups() {
   return { items, accounts };
 }
 
+// Punto de confianza de un campo: verde (seguro), ámbar (revisar), rojo (dudoso), con el porqué
+function Conf({ c }: { c?: { level: 'high' | 'medium' | 'low'; why: string } }) {
+  const { t, tx } = useT();
+  if (!c) return null;
+  const cls = c.level === 'high' ? 'bg-emerald-500' : c.level === 'medium' ? 'bg-amber-400' : 'bg-red-500';
+  const label = c.level === 'high' ? t('Sure') : c.level === 'medium' ? t('Check') : t('Doubtful');
+  return <span title={`${label}: ${tx(c.why)}`} className="inline-flex items-center gap-1 ml-1.5 align-middle normal-case"><span className={`inline-block w-2 h-2 rounded-full ${cls}`} /><span className={`text-[10px] font-semibold ${c.level === 'high' ? 'text-emerald-700' : c.level === 'medium' ? 'text-amber-700' : 'text-red-700'}`}>{label}</span></span>;
+}
+
 function VendorPicker({ d, onVendor, pdf, ocrText, items }: { d: Doc; onVendor: (v: string) => void; pdf?: File; ocrText?: string; items: string[] }) {
   const { t, tx } = useT();
   const { selectedCompany } = useCompany();
@@ -734,7 +762,7 @@ function VendorPicker({ d, onVendor, pdf, ocrText, items }: { d: Doc; onVendor: 
   };
   return (
     <div className="flex flex-wrap items-end gap-3">
-      <label className="text-xs font-semibold text-gray-500">{t('Vendor')}
+      <label className="text-xs font-semibold text-gray-500">{t('Vendor')}<Conf c={d.confidence?.vendor} />
         <select value={d.vendor?.number || ''} onChange={e => onVendor(e.target.value)} className={`${input} block mt-1 max-w-[520px]`}>
           {!d.vendor && <option value="">{t('— choose a vendor —')}</option>}
           {d.vendor && !d.candidates.some(c => c.number === d.vendor!.number) && <option value={d.vendor.number}>{d.vendor.number} · {d.vendor.name}</option>}
