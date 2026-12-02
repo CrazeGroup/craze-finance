@@ -7,6 +7,8 @@ import SroReminderDialog from './SroReminderDialog';
 import { useCompany, companyLabel } from '@/contexts/CompanyContext';
 import { useT } from '@/contexts/LanguageContext';
 
+type Duplicate = { kind: 'openSro' | 'archivedSro' | 'creditMemo' | 'postedCreditMemo'; no: string; customerNo: string; customerName: string; date: string; status: string; amount: number | null };
+const DUP_LABEL: Record<Duplicate['kind'], string> = { openSro: 'Open SRO', archivedSro: 'Archived SRO', creditMemo: 'Credit memo (not posted)', postedCreditMemo: 'Posted credit memo' };
 type Comment = { source: 'bc' | 'app'; id?: number; date: string; text: string; author: string };
 type Sro = {
   company: string; no: string; customerNo: string; customerName: string; externalDocumentNo: string;
@@ -14,6 +16,7 @@ type Sro = {
   assignedUserId: string; campaignNo: string; salespersonCode: string; typeOfReturn: string; xmlStatus: string;
   amount: number; amountInclVat: number; currency: string; comments: Comment[];
   lastReminder?: { at: string; by: string; user: string } | null;
+  duplicates?: Duplicate[];
 };
 type GroupBy = 'none' | 'customer' | 'user' | 'campaign';
 type Since = 'any' | 'today' | 'yesterday' | 'week' | 'month';
@@ -44,6 +47,8 @@ export default function SalesReturnsPage() {
   const [error, setError] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [commentsError, setCommentsError] = useState<string | null>(null);
+  const [duplicatesError, setDuplicatesError] = useState<string | null>(null);
+  const [onlyDup, setOnlyDup] = useState(false);
   const [q, setQ] = useState('');
   const [groupBy, setGroupBy] = useState<GroupBy>('none');
   const [since, setSince] = useState<Since>('any');
@@ -63,7 +68,7 @@ export default function SalesReturnsPage() {
     try {
       const d = await fetch('/api/sales-returns', { cache: 'no-store' }).then(r => r.json());
       if (d.error) { setError(d.error); setRows([]); }
-      else { setRows(d.rows || []); setWarnings(d.errors || []); setCommentsError(d.commentsError || null); }
+      else { setRows(d.rows || []); setWarnings(d.errors || []); setCommentsError(d.commentsError || null); setDuplicatesError(d.duplicatesError || null); }
     } catch (e: any) { setError(e.message); } finally { setLoading(false); }
   };
   useEffect(() => { load(); }, [selectedCompany]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -85,6 +90,7 @@ export default function SalesReturnsPage() {
       }
     };
     return rows
+      .filter(r => !onlyDup || r.duplicates?.length)
       .filter(r => !from || r.comments.some(c => dayOf(c) >= from))
       .filter(r => !term || [r.no, r.customerNo, r.customerName, r.externalDocumentNo, r.assignedUserId, r.campaignNo, r.xmlStatus, r.status, r.typeOfReturn, ...r.comments.map(c => c.text)]
         .some(v => v.toLowerCase().includes(term)))
@@ -95,7 +101,7 @@ export default function SalesReturnsPage() {
         if (x === '') return 1; if (y === '') return -1;
         return (x < y ? -1 : 1) * sort.dir;
       });
-  }, [rows, q, from, sort]);
+  }, [rows, q, from, sort, onlyDup]);
 
   const groups = useMemo(() => {
     if (groupBy === 'none') return [{ label: '', rows: visible }];
@@ -114,6 +120,8 @@ export default function SalesReturnsPage() {
   const commentDays = (r: Sro) => Array.from(new Set(r.comments.map(dayOf))).sort().reverse();
 
   const withComments = rows.filter(r => r.comments.length).length;
+  const dupCount = rows.filter(r => r.duplicates?.length).length;
+  const dupText = (d: Duplicate) => `${t(DUP_LABEL[d.kind])} ${d.no}`;
   const recent = rows.filter(r => r.comments.some(c => dayOf(c) >= yesterday)).length;
 
   const toggleSort = (k: SortKey) => setSort(s => (s.key === k ? { key: k, dir: (s.dir === 1 ? -1 : 1) as 1 | -1 } : { key: k, dir: k === 'lastComment' || k === 'comments' || k === 'amount' ? -1 : 1 }));
@@ -148,6 +156,7 @@ export default function SalesReturnsPage() {
       'Document Date': r.documentDate, 'Posting Date': r.postingDate, Status: r.status, 'Assigned User ID': r.assignedUserId,
       'Campaign No.': r.campaignNo, 'Type of Return': r.typeOfReturn, 'XML Status': r.xmlStatus, Amount: r.amount, Currency: r.currency,
       Comments: r.comments.length, 'Last comment': lastDay(r), 'Comment dates': commentDays(r).join(', '),
+      'Same External Document No.': (r.duplicates || []).map(dupText).join(', '),
       'Last reminder': r.lastReminder ? iso(new Date(r.lastReminder.at)) : '',
       'Comment texts': r.comments.map(c => `${dayOf(c)} ${c.author ? c.author + ': ' : ''}${c.text}`).join('\n'),
     }));
@@ -202,6 +211,12 @@ export default function SalesReturnsPage() {
             <option value="month">{t('Last 30 days')}</option>
           </select>
         </label>
+        {dupCount > 0 && (
+          <label className="text-sm font-semibold text-amber-800 flex items-center gap-1.5 cursor-pointer">
+            <input type="checkbox" checked={onlyDup} onChange={e => setOnlyDup(e.target.checked)} />
+            <AlertTriangle size={14} /> {t('Only with the same External Document No. elsewhere ({n})', { n: dupCount })}
+          </label>
+        )}
         <div className="flex-1" />
         <button onClick={() => setRemind({})} disabled={!rows.some(r => r.assignedUserId)} className="flex items-center gap-1.5 px-3 py-2 text-sm font-bold rounded-lg border border-gray-200 bg-white hover:bg-gray-50 disabled:opacity-50">
           <Mail size={14} /> {t('Remind assigned users')}
@@ -216,6 +231,7 @@ export default function SalesReturnsPage() {
 
       {error && <div className="mb-4 p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-sm">{tx(error)}</div>}
       {warnings.map(w => <div key={w} className="mb-2 p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-sm">{tx(w)}</div>)}
+      {duplicatesError && <div className="mb-2 p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-sm">{tx(duplicatesError)}</div>}
       {commentsError && (
         <div className="mb-4 p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-sm flex gap-2">
           <AlertTriangle size={16} className="shrink-0 mt-0.5" />
@@ -277,7 +293,13 @@ export default function SalesReturnsPage() {
                           {all && <td className="px-3 py-2 whitespace-nowrap">{companyLabel(r.company)}</td>}
                           <td className="px-3 py-2 font-bold whitespace-nowrap">{r.no}</td>
                           <td className="px-3 py-2"><div className="font-semibold">{r.customerName}</div><div className="text-[11px] text-gray-500">{r.customerNo}</div></td>
-                          <td className="px-3 py-2 whitespace-nowrap">{r.externalDocumentNo}</td>
+                          <td className="px-3 py-2 whitespace-nowrap">{r.externalDocumentNo}
+                            {!!r.duplicates?.length && (
+                              <div className="text-[10px] font-bold text-amber-800 flex items-center gap-1" title={r.duplicates.map(d => `${dupText(d)} · ${d.customerName || d.customerNo}${d.date ? ' · ' + fmtDay(d.date) : ''}`).join('\n')}>
+                                <AlertTriangle size={11} /> {r.duplicates.length === 1 ? dupText(r.duplicates[0]) : t('{n} other documents', { n: r.duplicates.length })}
+                              </div>
+                            )}
+                          </td>
                           <td className="px-3 py-2 whitespace-nowrap">{fmtDay(r.documentDate)}</td>
                           <td className="px-3 py-2"><span className={`px-1.5 py-0.5 rounded text-[11px] font-bold ${r.status === 'Released' ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-700'}`}>{r.status}</span></td>
                           <td className="px-3 py-2 whitespace-nowrap">{r.assignedUserId}
@@ -301,6 +323,16 @@ export default function SalesReturnsPage() {
                             <td />
                             <td colSpan={cols - 1} className="px-3 py-3">
                               <div className="space-y-2 max-w-3xl">
+                                {!!r.duplicates?.length && (
+                                  <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-sm text-amber-900">
+                                    <div className="font-bold flex items-center gap-1.5 mb-1"><AlertTriangle size={14} /> {t('Same External Document No. ({ext}) in other documents: check that this return order is not a duplicate', { ext: r.externalDocumentNo })}</div>
+                                    <ul className="text-xs space-y-0.5">
+                                      {r.duplicates.map(d => (
+                                        <li key={d.kind + d.no}><b>{t(DUP_LABEL[d.kind])} {d.no}</b> · {d.customerName || d.customerNo}{d.customerNo && d.customerNo !== r.customerNo ? ` (${d.customerNo})` : ''}{d.date ? ` · ${fmtDay(d.date)}` : ''}{d.status ? ` · ${d.status}` : ''}{d.amount != null ? ` · ${money(d.amount)}` : ''}</li>
+                                      ))}
+                                    </ul>
+                                  </div>
+                                )}
                                 {r.comments.length === 0 && <p className="text-xs text-gray-500">{t('No comments yet.')}</p>}
                                 {[...r.comments].reverse().map((c, i) => (
                                   <div key={`${c.source}-${c.id ?? i}`} className="group/c bg-white border border-gray-200 rounded-lg px-3 py-2 flex justify-between gap-3">

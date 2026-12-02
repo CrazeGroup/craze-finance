@@ -16,6 +16,13 @@ export type SalesReturn = {
   assignedUserId: string; campaignNo: string; salespersonCode: string; typeOfReturn: string; xmlStatus: string;
   amount: number; amountInclVat: number; currency: string; comments: SroComment[];
   lastReminder?: { at: string; by: string; user: string } | null;
+  duplicates: SroDuplicate[];
+};
+// Otro documento con el mismo External Document No. que una SRO abierta (para no crear una SRO de más):
+// otra SRO abierta, una SRO archivada (Sales Header Archive) o un abono de venta (borrador o registrado).
+export type SroDuplicate = {
+  kind: 'openSro' | 'archivedSro' | 'creditMemo' | 'postedCreditMemo';
+  no: string; customerNo: string; customerName: string; date: string; status: string; amount: number | null;
 };
 
 const s = (v: any) => (v == null ? '' : String(v).trim());
@@ -26,7 +33,7 @@ const dateOnly = (v: any) => { const d = s(v).slice(0, 10); return d.startsWith(
 
 const SELECT = 'no,sellToCustomerNo,sellToCustomerName,externalDocumentNo,documentDate,postingDate,orderDate,status,assignedUserID,campaignNo,salespersonCode,aitTypeOfReturn,aitXMLStatus,amount,amountIncludingVAT,currencyCode';
 
-async function headers(ctx: BcContext): Promise<Omit<SalesReturn, 'company' | 'comments'>[]> {
+async function headers(ctx: BcContext): Promise<Omit<SalesReturn, 'company' | 'comments' | 'duplicates'>[]> {
   const rows = await bcFetchAll(odataUrl(`${ctx.customApiBase}/salesHeaders`, {
     $filter: "documentType eq 'Return Order'", $select: SELECT,
   }), ctx.token);
@@ -69,7 +76,86 @@ async function bcComments(ctx: BcContext): Promise<Map<string, SroComment[]>> {
   return out;
 }
 
-export async function salesReturns(company: string): Promise<{ rows: SalesReturn[]; commentsError: string | null }> {
+const extKey = (v: string) => v.trim().toUpperCase();
+const q = (v: string) => v.replace(/'/g, "''");
+// Los External Document No. demasiado cortos ("RET", "1") darían falsos avisos
+const usableExt = (v: string) => extKey(v).length >= 4;
+
+// Lee una entidad filtrando por una lista de External Document No. (en trozos, el filtro OData tiene un límite de longitud)
+async function byExtDocs(urlFor: (filter: string) => string, field: string, exts: string[], token: string): Promise<any[]> {
+  const out: any[] = [];
+  for (let i = 0; i < exts.length; i += 15) {
+    const chunk = exts.slice(i, i + 15);
+    out.push(...await bcFetchAll(urlFor(`(${chunk.map(e => `${field} eq '${q(e)}'`).join(' or ')})`), token));
+  }
+  return out;
+}
+
+// Abonos de venta (v2 salesCreditMemos: los Draft son abonos sin registrar, el resto registrados)
+async function creditMemos(ctx: BcContext, exts: string[]): Promise<{ ext: string; d: SroDuplicate }[]> {
+  const rows = await byExtDocs(f => odataUrl(`${ctx.apiBase}/salesCreditMemos`, {
+    $filter: f, $select: 'number,externalDocumentNumber,customerNumber,customerName,creditMemoDate,postingDate,status,totalAmountExcludingTax',
+  }), 'externalDocumentNumber', exts, ctx.token);
+  return rows.map(r => {
+    const draft = s(r.status) === 'Draft';
+    return { ext: s(r.externalDocumentNumber), d: {
+      kind: draft ? 'creditMemo' : 'postedCreditMemo', no: s(r.number), customerNo: s(r.customerNumber), customerName: s(r.customerName),
+      date: dateOnly(draft ? r.creditMemoDate : (r.postingDate || r.creditMemoDate)), status: s(r.status), amount: Number(r.totalAmountExcludingTax) || 0,
+    } as SroDuplicate };
+  });
+}
+
+// SRO archivadas: Sales Header Archive por OData. BC no lo trae en la API, hay que publicar en Web Services la página
+// 6627 "Sales Return Order Archive" (setting sroArchiveService para otro nombre). Varias versiones por SRO → la última.
+export const SRO_ARCHIVE_HINT = 'To also check archived return orders, publish page 6627 "Sales Return Order Archive" in Web Services as Sales_Return_Order_Archive.';
+async function archivedSros(ctx: BcContext, exts: string[]): Promise<{ ext: string; d: SroDuplicate }[]> {
+  const configured = await readSetting<string>('sroArchiveService', '');
+  const services = configured ? [configured] : ['Sales_Return_Order_Archive', 'SalesReturnOrderArchive', 'Sales_Return_List_Archive'];
+  let rows: any[] | null = null;
+  let lastErr = '';
+  for (const svc of services) {
+    try {
+      rows = await byExtDocs(f => odataUrl(`${ctx.odataCompanyBase}/${svc}`, {
+        $filter: f, $select: 'No,Version_No,Sell_to_Customer_No,Sell_to_Customer_Name,External_Document_No,Date_Archived,Status,Document_Type',
+      }), 'External_Document_No', exts, ctx.token);
+      break;
+    } catch (e: any) { lastErr = String(e.message || e); }
+  }
+  if (!rows) throw new Error(/404|not found|No HTTP resource|BadRequest_NotFound/i.test(lastErr) ? SRO_ARCHIVE_HINT : `Archived return orders: ${lastErr}`);
+  const last = new Map<string, any>();
+  for (const r of rows) {
+    if (r.Document_Type && !/return/i.test(s(r.Document_Type))) continue;
+    const prev = last.get(s(r.No));
+    if (!prev || Number(r.Version_No) > Number(prev.Version_No)) last.set(s(r.No), r);
+  }
+  return Array.from(last.values()).map(r => ({ ext: s(r.External_Document_No), d: {
+    kind: 'archivedSro', no: s(r.No), customerNo: s(r.Sell_to_Customer_No), customerName: s(r.Sell_to_Customer_Name),
+    date: dateOnly(r.Date_Archived), status: enumText(r.Status), amount: null,
+  } as SroDuplicate }));
+}
+
+// Para cada SRO abierta, los demás documentos con su External Document No.
+async function duplicates(ctx: BcContext, heads: Omit<SalesReturn, 'company' | 'comments' | 'duplicates'>[]) {
+  const exts = Array.from(new Set(heads.map(h => h.externalDocumentNo.trim()).filter(usableExt)));
+  const errors: string[] = [];
+  const [cms, arch] = exts.length ? await Promise.all([
+    creditMemos(ctx, exts).catch((e: any) => { errors.push(`Credit memos: ${e.message || e}`); return []; }),
+    archivedSros(ctx, exts).catch((e: any) => { errors.push(String(e.message || e)); return []; }),
+  ]) : [[], []];
+  const others = [
+    ...heads.map(h => ({ ext: h.externalDocumentNo, d: {
+      kind: 'openSro', no: h.no, customerNo: h.customerNo, customerName: h.customerName, date: h.documentDate, status: h.status, amount: h.amount,
+    } as SroDuplicate })),
+    ...arch, ...cms,
+  ].filter(x => usableExt(x.ext));
+  const byExt = new Map<string, SroDuplicate[]>();
+  for (const x of others) byExt.set(extKey(x.ext), [...(byExt.get(extKey(x.ext)) || []), x.d]);
+  // Una SRO abierta también puede tener versiones archivadas de sí misma (BC archiva al imprimir/lanzar): no cuentan
+  const map = new Map(heads.map(h => [h.no, usableExt(h.externalDocumentNo) ? (byExt.get(extKey(h.externalDocumentNo)) || []).filter(d => d.no !== h.no) : []]));
+  return { map, error: errors.length ? errors.join(' · ') : null };
+}
+
+export async function salesReturns(company: string, withDuplicates = true): Promise<{ rows: SalesReturn[]; commentsError: string | null; duplicatesError: string | null }> {
   const ctx = await getBcContext(company);
   const [heads, bc, app, log] = await Promise.all([
     headers(ctx),
@@ -77,14 +163,15 @@ export async function salesReturns(company: string): Promise<{ rows: SalesReturn
     prisma.cashflowComment.findMany({ where: { companyId: company, targetKey: { startsWith: 'sro:' } }, orderBy: { createdAt: 'asc' } }),
     sroReminderLog(company).catch(() => ({ users: {}, sros: {} } as Awaited<ReturnType<typeof sroReminderLog>>)),
   ]);
+  const dup = withDuplicates ? await duplicates(ctx, heads) : { map: new Map<string, SroDuplicate[]>(), error: null };
   const appBy = new Map<string, SroComment[]>();
   for (const c of app) {
     const no = c.targetKey.slice(4);
     appBy.set(no, [...(appBy.get(no) || []), { source: 'app', id: c.id, date: c.createdAt.toISOString(), text: c.text, author: c.author || '' }]);
   }
   const rows = heads.map(h => ({
-    ...h, company, lastReminder: log.sros?.[h.no] || null,
+    ...h, company, lastReminder: log.sros?.[h.no] || null, duplicates: dup.map.get(h.no) || [],
     comments: [...(bc.m.get(h.no) || []), ...(appBy.get(h.no) || [])].sort((a, b) => a.date.localeCompare(b.date)),
   }));
-  return { rows, commentsError: bc.error };
+  return { rows, commentsError: bc.error, duplicatesError: dup.error };
 }

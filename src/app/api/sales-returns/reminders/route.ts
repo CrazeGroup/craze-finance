@@ -43,7 +43,7 @@ export async function POST(req: Request) {
     if (wanted.length > 300) return NextResponse.json({ error: 'At most 300 return orders at a time.' }, { status: 400 });
     const lang: Lang = body.lang === 'es' || body.lang === 'en' ? body.lang : await serverLang();
     const companies = Array.from(new Set(wanted.map(w => String(w.company))));
-    const [list, ...data] = await Promise.all([users(company), ...companies.map(c => salesReturns(c))]);
+    const [list, ...data] = await Promise.all([users(company), ...companies.map(c => salesReturns(c, false))]);
     const keys = new Set(wanted.map(w => `${w.company}|${w.no}`));
     const sros = data.flatMap(d => d.rows).filter(r => keys.has(`${r.company}|${r.no}`));
     if (sros.length < wanted.length) {
