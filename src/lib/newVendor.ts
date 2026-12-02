@@ -247,8 +247,12 @@ export async function createNewVendor(d: NewVendorDraft, invoice?: { company: st
     if (exists.length) throw new Error(`Vendor ${number} already exists in CRAZE GmbH (${exists[0].displayName}).`);
   }
   if (d.vatNo) {
-    const same = await bcFetchAll(odataUrl(`${ctx.apiBase}/vendors`, { $filter: `taxRegistrationNumber eq '${d.vatNo.replace(/'/g, "''")}'`, $select: 'number,displayName' }), ctx.token);
-    if (same.length) throw new Error(`There is already a vendor with VAT ID ${d.vatNo}: ${same[0].number} ${same[0].displayName}.`);
+    // (v2 no deja filtrar por taxRegistrationNumber: se mira en la ficha, Vendor_Card_Excel)
+    const same = await bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/Vendor_Card_Excel`, { $filter: `VAT_Registration_No eq '${d.vatNo.replace(/'/g, "''")}'`, $select: 'No,Name' }), ctx.token)
+      .catch(async () => (await bcFetchAll(odataUrl(`${ctx.apiBase}/vendors`, { $select: 'number,displayName,taxRegistrationNumber' }), ctx.token))
+        .filter((v: any) => String(v.taxRegistrationNumber || '').replace(/[\s.-]/g, '').toUpperCase() === d.vatNo.replace(/[\s.-]/g, '').toUpperCase())
+        .map((v: any) => ({ No: v.number, Name: v.displayName })));
+    if (same.length) throw new Error(`There is already a vendor with VAT ID ${d.vatNo}: ${same[0].No} ${same[0].Name}.`);
   }
   // Sin nº: BC lo toma de la serie VENDOR (VE-…)
   const created = await bcRequest('POST', `${ctx.apiBase}/vendors`, ctx.token, {
