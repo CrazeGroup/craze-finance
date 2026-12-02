@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, ChevronDown, FileText, Loader2, Plus, Send, Trash2, Upload } from 'lucide-react';
 import { companyLabel, useCompany } from '@/contexts/CompanyContext';
 import { useT } from '@/contexts/LanguageContext';
-import FeedbackButton, { sendFeedback } from '@/components/FeedbackButton';
+import FeedbackButton, { sendFeedback, type FeedbackIssue } from '@/components/FeedbackButton';
 import type { AccountType, MovementResult, SuggestedLine } from '@/lib/banco';
 
 // BANCO: sube el extracto del banco (CSV o Excel), cuadra los movimientos con las Bank Account Ledger Entries de la cuenta elegida
@@ -32,6 +32,34 @@ const rowChange = (r: Row) => {
 const movementContext = (r: Row) => ({
   date: r.date, name: r.name, purpose: r.purpose, text: r.text, iban: r.iban, amount: r.amount, suggestion: r.suggestion, doubtful: r.doubtful, sent: r.lines, documentNo: r.documentNo,
 });
+// Posibles errores de un movimiento para el botón Feedback. Marcados los que ya se han cambiado respecto a la propuesta
+type Tr = (key: string, vars?: Record<string, string | number>) => string;
+function bancoIssues(t: Tr, r: Row, names: Record<string, string>): FeedbackIssue[] {
+  const out: FeedbackIssue[] = [];
+  const acc = (l: SuggestedLine) => `${l.accountType} ${l.accountNo} ${names[`${l.accountType}|${l.accountNo}`] || l.accountName || ''}`.trim();
+  if (r.status === 'posted') {
+    out.push({ label: r.matched.length ? t('It is not in BC: wrongly matched with {doc}', { doc: r.matched.map(e => e.docNo).join(', ') }) : t('It is not in BC: wrongly taken as posted by the balance') });
+    if (r.matched.length) out.push({ label: t('Matched with the wrong BC entry ({doc})', { doc: r.matched.map(e => `${e.docNo} ${e.balNo}`).join(', ') }) });
+    return out;
+  }
+  if (r.status === 'batch') return [{ label: t('It is not in the batch (wrongly matched with a batch line)') }];
+  const proposed = (r.suggestion?.lines || []).filter(l => l.accountNo);
+  const changed = proposed.length > 0 && proposed.map(acc).join('+') !== r.lines.map(acc).join('+');
+  if (proposed.length) for (const l of proposed) out.push({ label: t('Wrong account: {account}', { account: acc(l) }), checked: changed });
+  else out.push({ label: t('No proposal: it should have found the account'), checked: r.lines.some(l => l.accountNo) });
+  const applied = proposed.filter(l => l.appliesToDocNo);
+  if (applied.length) out.push({ label: t('Wrong invoice applied: {doc}', { doc: applied.map(l => l.appliesToDocNo).join(', ') }), checked: !r.lines.some(l => l.appliesToDocNo) });
+  else if (proposed.some(l => l.accountType === 'Vendor' || l.accountType === 'Customer') || r.lines.some(l => l.accountType === 'Vendor' || l.accountType === 'Customer')) out.push({ label: t('It should be applied to an open invoice') });
+  if (proposed.length > 1 || r.lines.length > 1) out.push({ label: t('Wrong split between the lines'), checked: proposed.length !== r.lines.length });
+  if (r.suggestion?.note && /Already posted\?/.test(r.suggestion.note)) {
+    out.push({ label: t('It is already posted in BC (duplicate)') });
+    out.push({ label: t('It is not posted yet: the "Already posted?" note is wrong') });
+  }
+  out.push({ label: t('Wrong description') });
+  out.push({ label: t('Wrong document no.') });
+  return out;
+}
+
 const linesOk = (r: Row) => r.lines.length > 0 && r.lines.every(l => l.accountType && l.accountNo.trim() && l.amount)
   && cents(r.lines.reduce((t, l) => t + l.amount, 0)) === cents(r.amount);
 
@@ -172,7 +200,7 @@ export default function BancoPage() {
       // Feedback automático: los movimientos en los que se cambió la cuenta o el reparto propuestos
       const changed = toSend.filter(r => rowChange(r));
       if (changed.length) sendFeedback({
-        area: 'banco', kind: 'auto', title: `${bankNo} → batch ${journalCode}: ${changed.length} of ${toSend.length} movements corrected`,
+        area: 'banco', kind: 'auto', pdf: file, title: `${bankNo} → batch ${journalCode}: ${changed.length} of ${toSend.length} movements corrected`,
         changes: changed.map(r => rowChange(r)!), context: { bankNo, journalCode, movements: changed.map(movementContext) },
       }).catch(() => { /* el feedback no impide el envío */ });
       const done = new Set(toSend.map(r => r.idx));
@@ -329,9 +357,15 @@ export default function BancoPage() {
                             {r.matched.map((e, i) => (
                               <p key={i}>{e.docNo} · {fdate(e.date)} · {e.balType ? `${e.balType} ${e.balNo} · ` : ''}{e.description}{r.matched.length > 1 ? ` · ${fmt(e.amount)}` : ''}</p>
                             ))}
+                            <div className="flex justify-end">
+                              <FeedbackButton issues={() => bancoIssues(t, r, names)} build={() => ({
+                                area: 'banco', pdf: file, title: `${bankNo} · ${fdate(r.date)} · ${(r.name || r.purpose).slice(0, 60)} · ${fmt(r.amount)}`,
+                                changes: [], context: { bankNo, journalCode, movement: { ...movementContext(r), status: r.status, matched: r.matched, byBalance: r.byBalance } },
+                              })} />
+                            </div>
                           </div>
                         ) : (
-                          <LinesEditor row={r} bankNo={bankNo} input={input} names={names} lists={accountLists} setLine={(i, p) => setLine(r.idx, i, p)}
+                          <LinesEditor row={r} bankNo={bankNo} file={file} input={input} names={names} lists={accountLists} setLine={(i, p) => setLine(r.idx, i, p)}
                             setDoc={v => update(r.idx, x => ({ ...x, documentNo: v }))}
                             addLine={() => update(r.idx, x => ({ ...x, lines: [...x.lines, { accountType: x.lines[0]?.accountType || '', accountNo: x.lines[0]?.accountNo || '', accountName: '', description: x.lines[0]?.description || '', amount: Math.round((x.amount - x.lines.reduce((t, l) => t + l.amount, 0)) * 100) / 100 }] }))}
                             removeLine={i => update(r.idx, x => ({ ...x, lines: x.lines.filter((_, j) => j !== i) }))} />
@@ -363,8 +397,8 @@ export default function BancoPage() {
   );
 }
 
-function LinesEditor({ row, bankNo, input, names, lists, setLine, setDoc, addLine, removeLine }: {
-  row: Row; bankNo: string; input: string; names: Record<string, string>; lists: Record<string, [string, string][]>; setLine: (i: number, patch: Partial<SuggestedLine>) => void; setDoc: (v: string) => void;
+function LinesEditor({ row, bankNo, file, input, names, lists, setLine, setDoc, addLine, removeLine }: {
+  row: Row; bankNo: string; file: File | null; input: string; names: Record<string, string>; lists: Record<string, [string, string][]>; setLine: (i: number, patch: Partial<SuggestedLine>) => void; setDoc: (v: string) => void;
   addLine: () => void; removeLine: (i: number) => void;
 }) {
   const { t, tx, locale } = useT();
@@ -403,8 +437,8 @@ function LinesEditor({ row, bankNo, input, names, lists, setLine, setDoc, addLin
         {s?.source && <span className="bg-gray-100 text-gray-600 rounded px-1.5 py-0.5 font-semibold">{tx(s.source)}</span>}
         {s?.note && <span className={row.doubtful ? 'text-amber-700 font-semibold' : 'text-gray-500'}>{tx(s.note)}</span>}
         {cents(diff) !== 0 && <span className="text-red-700 font-semibold">{t('{amount} missing', { amount: fmt(diff) })}</span>}
-        <FeedbackButton className="ml-auto" build={() => ({
-          area: 'banco', title: `${bankNo} · ${fdate(row.date)} · ${(row.name || row.purpose).slice(0, 60)} · ${fmt(row.amount)}`,
+        <FeedbackButton className="ml-auto" issues={() => bancoIssues(t, row, names)} build={() => ({
+          area: 'banco', pdf: file, title: `${bankNo} · ${fdate(row.date)} · ${(row.name || row.purpose).slice(0, 60)} · ${fmt(row.amount)}`,
           changes: [rowChange(row)].filter((c): c is string => !!c), context: { bankNo, movement: movementContext(row) },
         })} />
       </div>

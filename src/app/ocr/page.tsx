@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, Eye, EyeOff, FileText, Paperclip, Plus, RefreshCw, ScanText, Search, Trash2, Upload, X } from 'lucide-react';
 import DocPdfLink from '@/components/DocPdfLink';
-import FeedbackButton, { sendFeedback } from '@/components/FeedbackButton';
+import FeedbackButton, { sendFeedback, type FeedbackIssue } from '@/components/FeedbackButton';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useT } from '@/contexts/LanguageContext';
 import { ACCEPT, droppedFiles, expandFiles, isDoc, isXml, pickInvoice } from './emailFiles';
@@ -65,6 +65,37 @@ function formChanges(detected: string | undefined, d: Doc, sent: Form): string[]
     else if (!b) out.push(`Línea ${i + 1} quitada: ${fmtLine(a)}`);
     else if (fmtLine(a) !== fmtLine(b)) out.push(`Línea ${i + 1}: propuesta ${fmtLine(a)} → enviada ${fmtLine(b)}`);
   }
+  return out;
+}
+
+// Posibles errores de una factura para el botón Feedback: proveedor, tipo, nº, fechas, cada línea (artículo / cuenta,
+// grupo de IVA, importe), totales, divisa… Marcados los que ya se han cambiado en pantalla respecto a la propuesta
+type Tr = (key: string, vars?: Record<string, string | number>) => string;
+function ocrIssues(t: Tr, d: Doc, f?: Form): FeedbackIssue[] {
+  const p = toForm(d.suggestion, d.fieldValues);
+  const cur = f || p;
+  const diff = (k: keyof Form) => String(p[k] || '').trim() !== String(cur[k] || '').trim();
+  const out: FeedbackIssue[] = [];
+  if (d.vendor) out.push({ label: t('Wrong vendor: {vendor}', { vendor: `${d.vendor.number} ${d.vendor.name}` }) });
+  else out.push({ label: t('The vendor was not recognised') , checked: true });
+  for (const c of d.candidates.filter(c => c.number !== d.vendor?.number).slice(0, 2)) out.push({ label: t('The vendor is {vendor}', { vendor: `${c.number} ${c.name}` }) });
+  out.push({ label: cur.documentType === 'credit_note' ? t('It is an invoice, not a credit memo') : t('It is a credit memo, not an invoice'), checked: diff('documentType') });
+  out.push({ label: t('Wrong invoice no.: {no}', { no: p.invoiceNo || '—' }), checked: diff('invoiceNo') || !p.invoiceNo });
+  out.push({ label: t('Wrong invoice date: {date}', { date: p.invoiceDate || '—' }), checked: diff('invoiceDate') || !p.invoiceDate });
+  if (diff('dueDate')) out.push({ label: t('Wrong due date: {date}', { date: p.dueDate || '—' }), checked: true });
+  cur.lines.slice(0, 4).forEach((l, i) => {
+    const a = p.lines[i];
+    const what = `${l.lineType} ${l.number || '—'}${l.description ? ` ${l.description.slice(0, 40)}` : ''}`;
+    out.push({ label: t('Line {n}: wrong item / account ({what})', { n: i + 1, what: a ? `${a.lineType} ${a.number || '—'}${a.description ? ` ${a.description.slice(0, 40)}` : ''}` : what }), checked: !!a && (a.number !== l.number || a.lineType !== l.lineType) });
+    out.push({ label: t('Line {n}: wrong VAT group ({vat})', { n: i + 1, vat: (a || l).taxCode || '—' }), checked: !!a && a.taxCode !== l.taxCode });
+    out.push({ label: t('Line {n}: wrong amount ({qty} × {cost})', { n: i + 1, qty: (a || l).quantity, cost: (a || l).unitCost }), checked: !!a && (toNum(a.quantity) !== toNum(l.quantity) || toNum(a.unitCost) !== toNum(l.unitCost)) });
+  });
+  if (cur.lines.length !== p.lines.length) out.push({ label: t('Lines missing or to split (proposed {a}, now {b})', { a: p.lines.length, b: cur.lines.length }), checked: true });
+  else out.push({ label: t('Lines missing or to split') });
+  if (d.suggestion) out.push({ label: t('Wrong totals (net {net}, VAT {vat}, total {total})', { net: d.suggestion.net ?? '—', vat: d.suggestion.vat ?? '—', total: d.suggestion.total ?? '—' }) });
+  out.push({ label: t('Wrong currency: {currency}', { currency: p.currency || d.currency || 'LCY' }), checked: diff('currency') });
+  if (diff('vatBusPostingGroup')) out.push({ label: t('Wrong VAT Bus. Posting Group: {group}', { group: p.vatBusPostingGroup || '—' }), checked: true });
+  if (d.existing.length) out.push({ label: t('It is not a duplicate (it says it exists: {list})', { list: d.existing.map(e => e.no).join(', ') }) });
   return out;
 }
 
@@ -419,7 +450,7 @@ function DocCard({ d, f, attachments, onAttachNow, st, selected, onToggle, onRem
         </button>
       )}
       {!d.loading && (
-        <FeedbackButton build={() => ({
+        <FeedbackButton issues={() => ocrIssues(t, d, f)} build={() => ({
           area: 'ocr', title: `${d.file} · ${d.vendor ? `${d.vendor.number} ${d.vendor.name}` : 'proveedor sin reconocer'}`, pdf,
           changes: f ? formChanges(undefined, d, f) : [],
           context: { file: d.file, vendor: d.vendor, candidates: d.candidates.slice(0, 5), suggestion: d.suggestion, current: f, warnings: d.warnings, existing: d.existing, error: d.error, created: st.created?.no },

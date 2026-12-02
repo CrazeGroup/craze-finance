@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, ChevronDown, ChevronRight, FileText, Loader2, MessageSquareWarning, RefreshCw, RotateCcw, Wand2, XCircle } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ChevronRight, Download, Eye, EyeOff, FileSpreadsheet, FileText, Loader2, MessageSquareWarning, RefreshCw, RotateCcw, Wand2, XCircle } from 'lucide-react';
 import { companyLabel } from '@/contexts/CompanyContext';
 import { useT } from '@/contexts/LanguageContext';
 
@@ -9,7 +9,7 @@ import { useT } from '@/contexts/LanguageContext';
 // botón "Algo está mal". Claude los revisa, corrige la lógica y los marca como aplicados con una nota
 type Item = {
   id: string; at: string; by: string; company: string; area: 'ocr' | 'banco'; kind: 'auto' | 'manual';
-  title: string; message: string; changes: string[]; context: unknown; hasPdf: boolean; pdfName?: string;
+  title: string; message: string; changes: string[]; context: unknown; hasPdf: boolean; pdfName?: string; fileType?: string;
   images?: { name: string; type: string }[];
   status: 'pending' | 'applied' | 'dismissed'; resolution?: string; resolvedBy?: string; resolvedAt?: string;
 };
@@ -56,7 +56,7 @@ export default function FeedbackPage() {
         <div className="w-full px-4 md:px-8 py-3 flex flex-wrap items-center gap-x-6 gap-y-3">
           <div className="mr-auto">
             <p className="font-bold text-gray-900 leading-tight text-lg flex items-center gap-2"><MessageSquareWarning size={18} /> {t('OCR / BANK FEEDBACK')}</p>
-            <p className="text-xs text-gray-500">{t('Corrections made when sending to BC and "Something is wrong" comments, to fix the logic of the proposals')}</p>
+            <p className="text-xs text-gray-500">{t('Corrections made when sending to BC and "Feedback" comments, with their file, to fix the logic of the proposals')}</p>
           </div>
           <button onClick={load} className="flex items-center gap-1.5 text-sm font-semibold text-gray-700 border border-gray-300 rounded-lg px-3 py-1.5 hover:bg-gray-50">
             <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> {t('Refresh')}
@@ -85,7 +85,7 @@ export default function FeedbackPage() {
         {!loading && !shown.length && !error && (
           <div className="bg-white border border-gray-200 rounded-xl p-8 text-center text-sm text-gray-500">
             {status === 'pending' ? t('There is no pending feedback.') : t('Nothing in this view.')}
-            <p className="mt-1 text-xs">{t('It is saved automatically when a changed proposal is sent to BC, or with the "Something is wrong" button of each invoice (OCR) and transaction (Bank).')}</p>
+            <p className="mt-1 text-xs">{t('It is saved automatically when a changed proposal is sent to BC, or with the "Feedback" button of each invoice (OCR) and transaction (Bank).')}</p>
           </div>
         )}
         {shown.map(i => <Card key={i.id} i={i} patch={patch} />)}
@@ -97,6 +97,12 @@ export default function FeedbackPage() {
 function Card({ i, patch }: { i: Item; patch: (id: string, body: { status?: Item['status']; resolution?: string }) => Promise<void> }) {
   const { t, tx, locale } = useT();
   const [showContext, setShowContext] = useState(false);
+  const [showFile, setShowFile] = useState(false);
+  const fileUrl = `/api/feedback/pdf?id=${encodeURIComponent(i.id)}`;
+  const type = i.fileType || 'application/pdf';
+  // Se ve aquí lo que el navegador sabe mostrar (PDF, XML); el Excel / CSV del banco se descarga
+  const viewable = /^(application\/pdf|application\/xml|text\/xml)/.test(type);
+  const sheet = /excel|spreadsheet|csv/.test(type);
   const [note, setNote] = useState(i.resolution || '');
   const [saving, setSaving] = useState(false);
   const run = async (body: { status?: Item['status']; resolution?: string }) => { setSaving(true); await patch(i.id, body); setSaving(false); };
@@ -106,7 +112,7 @@ function Card({ i, patch }: { i: Item; patch: (id: string, body: { status?: Item
       <div className="px-4 py-3 border-b border-gray-100 flex flex-wrap items-center gap-2">
         <span className={`text-[11px] font-bold uppercase tracking-wider rounded px-1.5 py-0.5 ${i.area === 'ocr' ? 'bg-indigo-50 text-indigo-700' : 'bg-sky-50 text-sky-700'}`}>{i.area === 'ocr' ? 'OCR' : t('Bank')}</span>
         <span className={`inline-flex items-center gap-1 text-[11px] font-semibold rounded px-1.5 py-0.5 ${i.kind === 'auto' ? 'bg-gray-100 text-gray-600' : 'bg-amber-50 text-amber-800'}`}>
-          {i.kind === 'auto' ? <><Wand2 size={11} /> {t('Correction when sending')}</> : <><MessageSquareWarning size={11} /> {t('Something is wrong')}</>}
+          {i.kind === 'auto' ? <><Wand2 size={11} /> {t('Correction when sending')}</> : <><MessageSquareWarning size={11} /> {t('Feedback')}</>}
         </span>
         <span className="font-semibold text-gray-900 break-all">{i.title}</span>
         <span className={`ml-auto text-xs font-semibold border rounded-full px-2 py-0.5 ${st.cls}`}>{t(st.label)}</span>
@@ -131,14 +137,21 @@ function Card({ i, patch }: { i: Item; patch: (id: string, body: { status?: Item
         )}
         <div className="flex flex-wrap items-center gap-4 text-xs">
           {i.hasPdf && (
-            <a href={`/api/feedback/pdf?id=${encodeURIComponent(i.id)}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-semibold text-indigo-700 hover:underline">
-              <FileText size={13} /> {i.pdfName || 'PDF'}
-            </a>
+            <span className="inline-flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 font-semibold text-gray-800">{sheet ? <FileSpreadsheet size={13} /> : <FileText size={13} />} {i.pdfName || 'PDF'}</span>
+              {viewable && (
+                <button onClick={() => setShowFile(v => !v)} className={`inline-flex items-center gap-1 font-semibold rounded-md border px-2 py-0.5 ${showFile ? 'border-indigo-300 bg-indigo-50 text-indigo-800' : 'border-gray-200 text-indigo-700 hover:bg-indigo-50'}`}>
+                  {showFile ? <EyeOff size={12} /> : <Eye size={12} />} {showFile ? t('Hide') : t('View')}
+                </button>
+              )}
+              <a href={`${fileUrl}&download=1`} className="inline-flex items-center gap-1 font-semibold rounded-md border border-gray-200 px-2 py-0.5 text-gray-700 hover:bg-gray-50"><Download size={12} /> {t('Download')}</a>
+            </span>
           )}
           <button onClick={() => setShowContext(v => !v)} className="inline-flex items-center gap-1 font-semibold text-gray-500 hover:text-gray-900">
             {showContext ? <ChevronDown size={13} /> : <ChevronRight size={13} />} {t('Case data')}
           </button>
         </div>
+        {showFile && viewable && <iframe src={fileUrl} title={i.pdfName || 'PDF'} className="w-full max-w-4xl h-[560px] border border-gray-300 rounded-lg bg-white" />}
         {showContext && <pre className="text-[11px] bg-gray-50 border border-gray-200 rounded-lg p-3 max-h-80 overflow-auto">{JSON.stringify(i.context, null, 2)}</pre>}
 
         <div className="pt-2 border-t border-gray-100 flex flex-wrap items-end gap-2">

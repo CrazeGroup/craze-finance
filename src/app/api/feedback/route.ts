@@ -6,6 +6,12 @@ import { getFeedback, listFeedback, saveFeedback, saveImage, savePdf, type Feedb
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
+// Tipo del fichero adjunto (PDF / XML de la factura, extracto CSV / Excel del banco), por el tipo o la extensión
+const fileTypeOf = (f: File) => {
+  const ext = f.name.toLowerCase().split('.').pop() || '';
+  const byExt: Record<string, string> = { pdf: 'application/pdf', xml: 'application/xml', csv: 'text/csv', xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', txt: 'text/plain' };
+  return byExt[ext] || f.type || 'application/octet-stream';
+};
 const user = async () => ((await getSession().catch(() => null)) as any)?.username || '';
 
 // GET: todos los casos (?status=pending para los pendientes; ?area=ocr|banco); ?count=1 → { pending } (menú)
@@ -22,7 +28,8 @@ export async function GET(req: Request) {
   }
 }
 
-// POST multipart: data = { area, kind, title, message, changes, context }, pdf = el PDF (opcional, ≤ 4 MB),
+// POST multipart: data = { area, kind, title, message, changes, context }, pdf = el fichero del caso (opcional, ≤ 4 MB:
+// PDF / XML de la factura o el extracto del banco),
 // images = capturas de pantalla (opcional, hasta 6, ≤ 2 MB cada una; la página las reduce antes de enviarlas)
 export async function POST(req: Request) {
   try {
@@ -43,7 +50,7 @@ export async function POST(req: Request) {
       id, at: new Date().toISOString(), by: await user(), company: (await cookies()).get('craze_selected_company')?.value || 'CRAZE',
       area, kind, title: String(data.title || '').slice(0, 300), message,
       changes: Array.isArray(data.changes) ? data.changes.map(String).slice(0, 50) : [],
-      context: data.context ?? null, hasPdf, pdfName: hasPdf ? (pdf as File).name : undefined,
+      context: data.context ?? null, hasPdf, pdfName: hasPdf ? (pdf as File).name : undefined, fileType: hasPdf ? fileTypeOf(pdf as File) : undefined,
       images: imgs.length ? imgs.map(x => ({ name: x.name, type: x.type })) : undefined, status: 'pending',
     };
     await saveFeedback(f);

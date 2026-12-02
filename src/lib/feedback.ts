@@ -6,7 +6,7 @@ import prisma from '@/lib/prisma';
 export type FeedbackStatus = 'pending' | 'applied' | 'dismissed';
 export type Feedback = {
   id: string; at: string; by: string; company: string; area: 'ocr' | 'banco'; kind: 'auto' | 'manual';
-  title: string; message: string; changes: string[]; context: unknown; hasPdf: boolean; pdfName?: string;
+  title: string; message: string; changes: string[]; context: unknown; hasPdf: boolean; pdfName?: string; fileType?: string;
   images?: { name: string; type: string }[];
   status: FeedbackStatus; resolution?: string; resolvedBy?: string; resolvedAt?: string;
 };
