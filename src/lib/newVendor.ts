@@ -254,20 +254,39 @@ export async function createNewVendor(d: NewVendorDraft, invoice?: { company: st
         .map((v: any) => ({ No: v.number, Name: v.displayName })));
     if (same.length) throw new Error(`There is already a vendor with VAT ID ${d.vatNo}: ${same[0].No} ${same[0].Name}.`);
   }
-  // Sin nº: BC lo toma de la serie VENDOR (VE-…)
-  const created = await bcRequest('POST', `${ctx.apiBase}/vendors`, ctx.token, {
-    ...(number ? { number } : {}), displayName: d.name.trim().slice(0, 100), addressLine1: d.address.slice(0, 100), addressLine2: d.address2.slice(0, 50),
-    city: d.city.slice(0, 30), postalCode: d.postCode.slice(0, 20), country: d.country, email: d.email.slice(0, 80),
-    website: d.website.slice(0, 80), taxRegistrationNumber: d.vatNo.slice(0, 20), ...(d.currency ? { currencyCode: d.currency } : {}),
-  });
+  // Se crea en la ficha (Vendor_Card_Excel) con los grupos y pagos ya puestos: la API v2 aplica una plantilla de
+  // proveedor con el grupo INLAND, que en GmbH no existe (02.12.2026). Sin nº: BC lo toma de la serie VENDOR (VE-…).
+  // Si la ficha no admite altas, la API v2 y después los grupos
+  const fields = {
+    ...(number ? { No: number } : {}), Name: d.name.trim().slice(0, 100), Address: d.address.slice(0, 100), Address_2: d.address2.slice(0, 50),
+    Country_Region_Code: d.country, Post_Code: d.postCode.slice(0, 20), City: d.city.slice(0, 30), E_Mail: d.email.slice(0, 80), Home_Page: d.website.slice(0, 80),
+    VAT_Registration_No: d.vatNo.slice(0, 20), ...(d.currency ? { Currency_Code: d.currency } : {}),
+    Gen_Bus_Posting_Group: d.genBusPostingGroup, VAT_Bus_Posting_Group: d.vatBusPostingGroup, Vendor_Posting_Group: d.vendorPostingGroup,
+    Payment_Terms_Code: d.paymentTermsCode, Payment_Method_Code: d.paymentMethodCode,
+  };
+  let created: any = null, viaCard = true;
+  try {
+    const r = await bcRequest('POST', `${ctx.odataCompanyBase}/Vendor_Card_Excel`, ctx.token, fields);
+    created = { number: r?.No };
+  } catch (e: any) {
+    viaCard = false;
+    if (!/insert|not support|nicht unterst/i.test(e.message)) throw e;
+    created = await bcRequest('POST', `${ctx.apiBase}/vendors`, ctx.token, {
+      ...(number ? { number } : {}), displayName: d.name.trim().slice(0, 100), addressLine1: d.address.slice(0, 100), addressLine2: d.address2.slice(0, 50),
+      city: d.city.slice(0, 30), postalCode: d.postCode.slice(0, 20), country: d.country, email: d.email.slice(0, 80),
+      website: d.website.slice(0, 80), taxRegistrationNumber: d.vatNo.slice(0, 20), ...(d.currency ? { currencyCode: d.currency } : {}),
+    });
+  }
   number = String(created?.number || number);
   const warnings: string[] = [];
   const card = `${ctx.odataCompanyBase}/Vendor_Card_Excel('${encodeURIComponent(number.replace(/'/g, "''"))}')`;
+  // Grupos y pagos: en la ficha ya van; con la API v2 se ponen después (y se comprueba que la plantilla no los cambió)
   try {
-    await bcRequest('PATCH', card, ctx.token, {
-      Gen_Bus_Posting_Group: d.genBusPostingGroup, VAT_Bus_Posting_Group: d.vatBusPostingGroup, Vendor_Posting_Group: d.vendorPostingGroup,
-      Payment_Terms_Code: d.paymentTermsCode, Payment_Method_Code: d.paymentMethodCode,
-    });
+    const now = await bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/Vendor_Card_Excel`, { $filter: `No eq '${number.replace(/'/g, "''")}'`, $select: 'No,Gen_Bus_Posting_Group,VAT_Bus_Posting_Group,Vendor_Posting_Group,Payment_Terms_Code,Payment_Method_Code' }), ctx.token);
+    const c = now[0] || {};
+    const want = { Gen_Bus_Posting_Group: d.genBusPostingGroup, VAT_Bus_Posting_Group: d.vatBusPostingGroup, Vendor_Posting_Group: d.vendorPostingGroup, Payment_Terms_Code: d.paymentTermsCode, Payment_Method_Code: d.paymentMethodCode };
+    const diff = Object.fromEntries(Object.entries(want).filter(([k, v]) => (c as any)[k] !== v));
+    if (!viaCard || Object.keys(diff).length) await bcRequest('PATCH', card, ctx.token, diff);
   } catch (e: any) { warnings.push(`Posting groups / payment: ${e.message}`); }
   const options = await newVendorOptions();
   if (d.iban) {
