@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { getBcContext } from '@/lib/bcClient';
-import { createOcrInvoice, existingFor, learnFields, learnItemWords, learnVendor, pdfText, type OcrCreateInput } from '@/lib/ocr';
+import { createOcrInvoice, existingFor, learnFields, learnItemWords, learnVendor, docText, pdfText, type OcrCreateInput } from '@/lib/ocr';
 import { logAction } from '@/lib/logger';
 
 export const dynamic = 'force-dynamic';
@@ -35,7 +35,7 @@ export async function POST(req: Request) {
     await learnVendor(ctx.companyName, body.ids || [], body.vendor).catch(() => {});
     // Dónde estaban en el PDF el nº y la fecha enviados (confirmados por el usuario): la próxima vez se leen ahí
     const sentText = form.get('text');
-    const text = typeof sentText === 'string' && sentText ? sentText : pdf && /\.pdf$/i.test(pdf.name) ? await pdfText(pdf.data).catch(() => '') : '';
+    const text = typeof sentText === 'string' && sentText ? sentText : pdf && /\.(pdf|xlsx|xlsm|xls|csv)$/i.test(pdf.name) ? await docText(pdf.name, pdf.data).catch(() => '') : '';
     await learnFields(ctx.companyName, body.vendor, text, invoiceNo, body.invoiceDate).catch(() => {});
     // Palabras del PDF → artículo de la línea principal, para sugerirlo con cualquier proveedor (también nuevos)
     await learnItemWords(ctx.companyName, text, body.lines).catch(() => {});

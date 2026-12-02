@@ -52,6 +52,19 @@ const q = (s: string) => s.replace(/'/g, "''");
 const norm = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/ß/g, 'ss');
 const squash = (s: string) => s.replace(/[\s.\-/]/g, '').toUpperCase();
 
+// Factura en Excel / CSV: el texto de todas las hojas, una fila por línea (valores como se ven en Excel)
+export const isSpreadsheet = (file: string, data: Uint8Array) => /\.(xlsx|xlsm|xls|csv)$/i.test(file) || (data[0] === 0x50 && data[1] === 0x4b && !/\.(pdf|xml)$/i.test(file)) || (data[0] === 0xd0 && data[1] === 0xcf);
+export async function spreadsheetText(data: Uint8Array) {
+  const XLSX = await import('xlsx');
+  const wb = XLSX.read(data, { type: 'array', cellDates: true });
+  return wb.SheetNames.map(n => XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[n], { header: 1, raw: false, defval: '' })
+    .map(r => (r as unknown[]).map(c => String(c ?? '').trim()).filter(Boolean).join('  ')).filter(Boolean).join('\n')).join('\n');
+}
+// Texto de una factura subida: Excel / CSV o PDF
+export async function docText(file: string, data: Uint8Array) {
+  return isSpreadsheet(file, data) ? spreadsheetText(data) : pdfText(data);
+}
+
 export async function pdfText(data: Uint8Array) {
   const { text } = await extractText(await getDocumentProxy(data), { mergePages: true });
   return String(text).replace(/[ \t]+/g, ' ').trim();
@@ -1007,8 +1020,9 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
     einv = { file, invoice };
     text = eInvoiceText(invoice);
   } else {
-    try { text = await pdfText(data); } catch (e: any) { warnings.push(`Could not read the text of the PDF (${e.message}).`); }
-    einv = await embeddedEInvoice(data).catch(() => null);
+    const sheet = isSpreadsheet(file, data);
+    try { text = await docText(file, data); } catch (e: any) { warnings.push(sheet ? `Could not read the Excel (${e.message}).` : `Could not read the text of the PDF (${e.message}).`); }
+    einv = sheet ? null : await embeddedEInvoice(data).catch(() => null);
     if (einv && text.replace(/\s/g, '').length < 40) text = eInvoiceText(einv.invoice);
   }
   const scanned = !einv && text.replace(/\s/g, '').length < 40;

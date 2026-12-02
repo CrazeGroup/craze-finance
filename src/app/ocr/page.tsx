@@ -6,7 +6,7 @@ import DocPdfLink from '@/components/DocPdfLink';
 import FeedbackButton, { sendFeedback, type FeedbackIssue } from '@/components/FeedbackButton';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useT } from '@/contexts/LanguageContext';
-import { ACCEPT, droppedFiles, expandFiles, isDoc, isXml, pickInvoice } from './emailFiles';
+import { ACCEPT, droppedFiles, expandFiles, isDoc, isExcel, isPdf, isXml, pickInvoice } from './emailFiles';
 import { ocrPdf } from './tesseract';
 import NewVendorDialog from './NewVendorDialog';
 
@@ -149,7 +149,7 @@ export default function OcrPage() {
         return json;
       };
       let json = await post(ocrTexts.current[file.name]);
-      if (json.scanned && ocrTexts.current[file.name] == null) {
+      if (json.scanned && isPdf(file) && ocrTexts.current[file.name] == null) {
         setDocs(l => l.map(d => (d.file === file.name ? { ...d, reading: true } : d)));
         ocrTexts.current[file.name] = await ocrPdf(file).catch(() => '');
         json = await post(ocrTexts.current[file.name]);
@@ -323,11 +323,11 @@ export default function OcrPage() {
               onDrop={async e => { e.preventDefault(); const d = await droppedFiles(e); toBatch(d.files, d.types); }}>
               <div>
                 <p className="font-bold text-gray-900">{t('1 · Invoices only')}</p>
-                <p className="text-xs text-gray-500">{t('Each PDF or XML is one invoice. Pick or drag as many as you like, also from Outlook (attachments or the whole email).')}</p>
+                <p className="text-xs text-gray-500">{t('Each PDF, Excel or XML is one invoice. Pick or drag as many as you like, also from Outlook (attachments or the whole email).')}</p>
               </div>
               <div className="flex flex-wrap items-center gap-3">
                 <label className="cursor-pointer inline-flex items-center gap-2 bg-white border border-gray-300 text-gray-900 text-sm font-semibold px-4 py-2 rounded-lg hover:bg-gray-50">
-                  <Upload size={16} /> {t('Choose invoices (PDF / XML)')}
+                  <Upload size={16} /> {t('Choose invoices (PDF / Excel / XML)')}
                   <input type="file" accept={ACCEPT} multiple className="hidden" onChange={e => { toBatch(Array.from(e.target.files || [])); e.target.value = ''; }} />
                 </label>
                 <button onClick={processBatch} disabled={!batch.length}
@@ -440,7 +440,19 @@ function DocCard({ d, f, attachments, onAttachNow, st, selected, onToggle, onRem
   // Vista previa del PDF subido (se crea al mostrarla y se libera al ocultarla)
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   useEffect(() => () => { if (pdfUrl) URL.revokeObjectURL(pdfUrl); }, [pdfUrl]);
-  const togglePdf = () => setPdfUrl(u => (u ? null : pdf ? URL.createObjectURL(pdf) : null));
+  // Excel: vista previa como tabla (hojas convertidas a HTML en el navegador)
+  const [sheetHtml, setSheetHtml] = useState<string | null>(null);
+  const excel = !!pdf && isExcel(pdf);
+  const togglePdf = async () => {
+    if (excel) {
+      if (sheetHtml != null) { setSheetHtml(null); return; }
+      const XLSX = await import('xlsx');
+      const wb = XLSX.read(await pdf!.arrayBuffer(), { type: 'array' });
+      setSheetHtml(wb.SheetNames.map(n => `<h4 style="font-weight:600;margin:8px 0 4px">${n.replace(/</g, '&lt;')}</h4>${XLSX.utils.sheet_to_html(wb.Sheets[n], { header: '', footer: '' })}`).join(''));
+      return;
+    }
+    setPdfUrl(u => (u ? null : pdf ? URL.createObjectURL(pdf) : null));
+  };
   const s = d.suggestion;
   const head = (<>
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3 border-b border-gray-200">
@@ -449,10 +461,10 @@ function DocCard({ d, f, attachments, onAttachNow, st, selected, onToggle, onRem
       <span className="font-bold text-gray-900">{d.vendor ? `${d.vendor.number} · ${d.vendor.name}` : t('Vendor not recognised')}</span>
       <span className="text-xs text-gray-500">{d.file}{d.ocr ? ` · ${t('no text, read with OCR')}` : d.scanned ? ` · ${t('scanned (no text)')}` : ''}</span>
       {d.einvoice && <span title={d.einvoice.profile} className="text-xs font-semibold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">{t('E-invoice')} · {d.einvoice.format}</span>}
-      {s && <span className="ml-auto text-sm text-gray-600">{d.einvoice ? 'XML' : 'PDF'}: {t('net')} <b>{fmt(s.net)}</b> · {t('VAT')} {fmt(s.vat)} · {t('total')} <b>{fmt(s.total)} {s.currency || d.currency}</b></span>}
+      {s && <span className="ml-auto text-sm text-gray-600">{d.einvoice ? 'XML' : excel ? 'Excel' : 'PDF'}: {t('net')} <b>{fmt(s.net)}</b> · {t('VAT')} {fmt(s.vat)} · {t('total')} <b>{fmt(s.total)} {s.currency || d.currency}</b></span>}
       {pdf && (
         <button onClick={togglePdf} className={`${s ? '' : 'ml-auto '}inline-flex items-center gap-1 text-xs font-semibold px-2 py-1 rounded-lg border ${pdfUrl ? 'border-indigo-300 bg-indigo-50 text-indigo-800' : 'border-gray-300 text-gray-700 hover:bg-gray-50'}`}>
-          {pdfUrl ? <EyeOff size={14} /> : <Eye size={14} />} {pdf && isXml(pdf) ? (pdfUrl ? t('Hide XML') : t('View XML')) : pdfUrl ? t('Hide PDF') : t('View PDF')}
+          {pdfUrl || sheetHtml != null ? <EyeOff size={14} /> : <Eye size={14} />} {excel ? (sheetHtml != null ? t('Hide Excel') : t('View Excel')) : pdf && isXml(pdf) ? (pdfUrl ? t('Hide XML') : t('View XML')) : pdfUrl ? t('Hide PDF') : t('View PDF')}
         </button>
       )}
       {!d.loading && (
@@ -468,6 +480,12 @@ function DocCard({ d, f, attachments, onAttachNow, st, selected, onToggle, onRem
       <div className="px-4 py-3 border-b border-gray-200 bg-gray-50">
         <iframe src={pdfUrl} title={d.file} className="w-full max-w-3xl h-[480px] border border-gray-300 rounded-lg bg-white" />
         <a href={pdfUrl} target="_blank" rel="noreferrer" className="inline-block mt-1 text-xs text-indigo-700 hover:underline">{t('Open in a new tab')}</a>
+      </div>
+    )}
+    {sheetHtml != null && (
+      // Tabla generada por SheetJS a partir del propio fichero (solo texto de celdas)
+      <div className="px-4 py-3 border-b border-gray-200 bg-gray-50">
+        <div className="max-h-[480px] overflow-auto bg-white border border-gray-300 rounded-lg p-2 text-xs [&_td]:border [&_td]:border-gray-200 [&_td]:px-1.5 [&_td]:py-0.5 [&_table]:border-collapse" dangerouslySetInnerHTML={{ __html: sheetHtml }} />
       </div>
     )}
     {d.einvoice && !d.loading && <EInvoiceLines e={d.einvoice} fmt={fmt} />}

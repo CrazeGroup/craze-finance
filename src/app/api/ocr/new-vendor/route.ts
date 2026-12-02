@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { bcFetchAll, getBcContext, odataUrl } from '@/lib/bcClient';
-import { pdfText } from '@/lib/ocr';
+import { docText } from '@/lib/ocr';
 import { createNewVendor, suggestNewVendor, vendorIn, type NewVendorDraft } from '@/lib/newVendor';
 import { logAction } from '@/lib/logger';
 
@@ -36,7 +36,7 @@ export async function POST(req: Request) {
     const form = await req.formData();
     const file = form.get('file');
     let text = String(form.get('text') || '');
-    if (!text && file instanceof File) text = await pdfText(new Uint8Array(await file.arrayBuffer())).catch(() => '');
+    if (!text && file instanceof File) text = await docText(file.name, new Uint8Array(await file.arrayBuffer())).catch(() => '');
     if (!text.trim()) return NextResponse.json({ error: 'The PDF has no text to read the vendor from: fill in the data by hand.' }, { status: 400 });
     // Nuestro NIF (el de la empresa de la factura) sale en el PDF como "Ihre USt-ID": no es el del proveedor
     const ctx = await getBcContext(co);

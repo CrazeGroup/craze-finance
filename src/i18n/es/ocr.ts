@@ -14,8 +14,8 @@ const es: Record<string, string> = {
   "Review each one and create it as an unposted Purchase Invoice with the PDF attached; then post it in BC.": "Revisa y crea cada una como Purchase Invoice sin registrar, con el PDF adjunto; regístrala (Post) en BC.",
   "Select a company in the menu.": "Selecciona una empresa en el menú.",
   "1 · Invoices only": "1 · Solo facturas",
-  "Each PDF or XML is one invoice. Pick or drag as many as you like, also from Outlook (attachments or the whole email).": "Cada PDF o XML es una factura. Elige o arrastra todos los que quieras, también desde Outlook (adjuntos o el correo entero).",
-  "Choose invoices (PDF / XML)": "Elegir facturas (PDF / XML)",
+  "Each PDF, Excel or XML is one invoice. Pick or drag as many as you like, also from Outlook (attachments or the whole email).": "Cada PDF, Excel o XML es una factura. Elige o arrastra todos los que quieras, también desde Outlook (adjuntos o el correo entero).",
+  "Choose invoices (PDF / Excel / XML)": "Elegir facturas (PDF / Excel / XML)",
   "Process": "Procesar",
   "Drag the invoices here": "Arrastra aquí las facturas",
   "2 · Invoice + attachments": "2 · Factura + adjuntos",
@@ -167,5 +167,9 @@ const es: Record<string, string> = {
   "the PDF has {words}": "el PDF tiene {words}",
   "No previous invoices of this vendor: one line with the PDF net and the suggested item {item} ({why}). Check it.": "Sin facturas anteriores de este proveedor: una línea con el neto del PDF y el artículo sugerido {item} ({why}). Revísalo.",
   "No previous invoices of this vendor: one line with the PDF net. Check it.": "Sin facturas anteriores de este proveedor: una línea con el neto del PDF. Revísala.",
+  "View Excel": "Ver Excel",
+  "Hide Excel": "Ocultar Excel",
+  "{name}: not a PDF, Excel, e-invoice XML or email, skipped": "{name}: no es un PDF, un Excel, una factura electrónica XML ni un correo; se omite",
+  "Could not read the Excel ({error}).": "No se ha podido leer el Excel ({error}).",
 };
 export default es;
