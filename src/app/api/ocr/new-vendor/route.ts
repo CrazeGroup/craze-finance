@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { bcFetchAll, getBcContext, odataUrl } from '@/lib/bcClient';
 import { docText } from '@/lib/ocr';
-import { createNewVendor, suggestNewVendor, vendorIn, type NewVendorDraft } from '@/lib/newVendor';
+import { completeNewVendor, createNewVendor, suggestNewVendor, vendorIn, type NewVendorDraft } from '@/lib/newVendor';
 import { logAction } from '@/lib/logger';
 
 export const runtime = 'nodejs';
@@ -28,7 +28,14 @@ export async function POST(req: Request) {
   try {
     const co = await company();
     if ((req.headers.get('content-type') || '').includes('application/json')) {
-      const { draft, ids } = await req.json() as { draft: NewVendorDraft; ids?: string[] };
+      const json = await req.json();
+      // {action: 'complete', number, country?, approvalUsers?}: completa los pasos que fallaron de un proveedor creado
+      if (json.action === 'complete') {
+        const r = await completeNewVendor(String(json.number || ''), { country: json.country, approvalUsers: json.approvalUsers });
+        await logAction('OCR: new vendor completed in CRAZE GmbH', `${json.number}: country ${json.country || '-'}, approvers ${(json.approvalUsers || []).map((u: any) => u.userId).join(', ') || '-'}${r.warnings.length ? ` · ${r.warnings.join(' | ')}` : ''}`.slice(0, 2000), 'CRAZE');
+        return NextResponse.json(r);
+      }
+      const { draft, ids } = json as { draft: NewVendorDraft; ids?: string[] };
       const r = await createNewVendor(draft, { company: co, ids: Array.isArray(ids) ? ids : [] });
       await logAction('OCR: new vendor created in CRAZE GmbH', `${r.number} ${draft.name} (${draft.country}, ${draft.vatNo || 'no VAT ID'}) for an invoice of ${co}${r.warnings.length ? ` · ${r.warnings.join(' | ')}` : ''}`.slice(0, 2000), 'CRAZE');
       return NextResponse.json(r);

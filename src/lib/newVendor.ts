@@ -329,3 +329,31 @@ export async function vendorIn(company: string, number: string) {
   if (rows.length) await refreshVendorIndex(ctx).catch(() => {});
   return { available: rows.length > 0 };
 }
+
+// Completa un proveedor ya creado: el país (si el código postal lo borró) y los Approval Users que faltan
+export async function completeNewVendor(number: string, d: { country?: string; approvalUsers?: ApprovalUser[] }) {
+  const ctx = await gmbh();
+  const warnings: string[] = [];
+  const card = `${ctx.odataCompanyBase}/Vendor_Card_Excel('${encodeURIComponent(number.replace(/'/g, "''"))}')`;
+  const read = async () => (await bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/Vendor_Card_Excel`, { $filter: `No eq '${number.replace(/'/g, "''")}'`, $select: 'No,Country_Region_Code,Post_Code,City' }), ctx.token))[0];
+  const before = await read();
+  if (!before) throw new Error(`Vendor ${number} does not exist in CRAZE GmbH.`);
+  if (d.country && before.Country_Region_Code !== d.country) {
+    await bcRequest('PATCH', card, ctx.token, { Country_Region_Code: d.country });
+    // Si al poner el país BC borró el código postal / la ciudad, se vuelven a poner
+    const after = await read();
+    if (after && (after.Post_Code !== before.Post_Code || after.City !== before.City)) await bcRequest('PATCH', card, ctx.token, { Post_Code: before.Post_Code, City: before.City });
+  }
+  const options = await newVendorOptions();
+  if (d.approvalUsers?.length && options.approvalPage) {
+    const f = await approvalFields(ctx, options.approvalPage);
+    const have = new Set((await bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/${options.approvalPage}`, { $filter: `${f.no} eq '${number.replace(/'/g, "''")}'` }), ctx.token)).map((r: any) => String(r[f.user]).toUpperCase()));
+    for (const u of d.approvalUsers.filter(u => u.userId.trim() && !have.has(u.userId.trim().toUpperCase()))) {
+      try { await bcRequest('POST', `${ctx.odataCompanyBase}/${options.approvalPage}`, ctx.token, { [f.no]: number, [f.user]: u.userId.trim().toUpperCase() }); }
+      catch (e: any) { warnings.push(`Approval user ${u.userId}: ${e.message}`); }
+    }
+  }
+  const final = await read();
+  const approvers = options.approvalPage ? await bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/${options.approvalPage}`, { $filter: `No eq '${number.replace(/'/g, "''")}'` }), ctx.token).catch(() => []) : [];
+  return { vendor: final, approvers, warnings };
+}
