@@ -161,5 +161,11 @@ const es: Record<string, string> = {
   "choose the item of the invoice lines to propose the approvers of its latest invoices, or pick a group below": "elige el artículo en las líneas de la factura para proponer los aprobadores de sus últimas facturas, o elige un grupo abajo",
   "Service item…": "Artículo de servicio…",
   "G/L account…": "Cuenta contable…",
+  "No previous invoices of this vendor: suggested items (click to use it on the first line; what you send is learned)": "Sin facturas anteriores de este proveedor: artículos sugeridos (haz clic para usarlo en la primera línea; lo que envíes se aprende)",
+  "learned from {n} invoice(s) sent with it: {words}": "aprendido de {n} factura(s) enviada(s) con él: {words}",
+  "the PDF says \"{word}\"": "el PDF dice \"{word}\"",
+  "the PDF has {words}": "el PDF tiene {words}",
+  "No previous invoices of this vendor: one line with the PDF net and the suggested item {item} ({why}). Check it.": "Sin facturas anteriores de este proveedor: una línea con el neto del PDF y el artículo sugerido {item} ({why}). Revísalo.",
+  "No previous invoices of this vendor: one line with the PDF net. Check it.": "Sin facturas anteriores de este proveedor: una línea con el neto del PDF. Revísala.",
 };
 export default es;

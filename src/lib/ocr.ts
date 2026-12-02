@@ -42,6 +42,8 @@ export type OcrResult = {
   // Nº / fecha dudosos: valor propuesto y opciones para elegir (solo los campos con dudas)
   fieldHelp?: FieldHelp; fieldValues?: { invoiceNo: string; invoiceDate: string };
   einvoice?: EInvoiceSummary | null;
+  // Artículos sugeridos sin historial del proveedor (aprendidos de todos los proveedores)
+  itemOptions?: ItemOption[];
   // NIF del PDF que no tiene ningún proveedor: se ofrece crear el proveedor nuevo
   unknownVat?: string;
 };
@@ -444,7 +446,28 @@ function modelSplit(model: HistoryInvoice) {
 // del modelo primero. Si el modelo no lleva IVA (o el PDF dice que está exento), neto = total = el importe que más se
 // repite entre los mayores
 // rate: el % de IVA de los grupos de IVA de las líneas (VAT Posting Setup), si se sabe: solo ese (0 = sin IVA)
+// Total final rotulado ("Summe 5.234,63 995,69 6.230,32", "Gesamtbetrag …", "Total …"): neto + IVA = total en la misma
+// línea, la última del documento (no las "Zwischensumme" de cada página). El IVA puede venir redondeado línea a línea
+// (Kaufland Marketplace: 995,69 frente a 994,58 = 19 % del neto), por eso manda sobre la búsqueda base × tipo
+export function finalTotals(t: string) {
+  const AMT = '-?\\d{1,3}(?:[.,\\u2009 ]?\\d{3})*[.,]\\d{2}';
+  const re = new RegExp(`(?<![A-Za-zÄÖÜäöü])(?:Gesamtsumme|Summe|Gesamtbetrag|Rechnungsbetrag|Endbetrag|Total(?: amount| invoice| factura)?|Importe total|Invoice total|Grand total)(?:\\s*\\(?[A-Z]{3}\\)?)?(?:\\s*\\d{1,2}(?:[.,]\\d)?\\s?%)?\\s*:?\\s*(?:EUR|€)?\\s*(${AMT})\\s*(?:EUR|€)?\\s+(${AMT})\\s*(?:EUR|€)?\\s+(${AMT})`, 'gi');
+  let last: { net: number; vat: number; total: number } | null = null;
+  for (const m of t.matchAll(re)) {
+    if (/zwischen|sub/i.test(t.slice(Math.max(0, m.index! - 8), m.index!))) continue;
+    const [a, b, c] = [m[1], m[2], m[3]].map(x => amounts(x.replace(/^-/, ''))[0]);
+    if (a == null || b == null || c == null || !a) continue;
+    if (Math.abs(r2(a + b) - c) <= 0.02 && b < a) last = { net: a, vat: b, total: c };
+  }
+  return last;
+}
+
 export function totals(t: string, model: HistoryInvoice | undefined, rate?: number) {
+  // Total final rotulado con neto + IVA = total: manda (si el tipo pedido cuadra con él, con el redondeo por líneas)
+  const fin = finalTotals(t);
+  if (fin && (rate == null ? true : rate > 0 && Math.abs(fin.vat - fin.net * rate) <= Math.max(0.05, fin.vat * 0.01))) {
+    return { net: fin.net, vat: fin.vat, total: fin.total, taxable: fin.net, free: 0 };
+  }
   const list = amounts(t);
   const set = [...new Set(list)].filter(v => v > 0).sort((a, b) => b - a);
   const near = (v: number) => set.find(x => Math.abs(x - v) <= Math.max(0.02, v * 0.0002));
@@ -854,6 +877,118 @@ async function amazonSiblings(ctx: BcContext, exclude: string) {
 
 // Todo el proceso para un PDF. vendorNo: proveedor elegido a mano (si no, el mejor candidato)
 // ocrText: el texto de la imagen leído con Tesseract en la página, si el PDF no trae texto
+// ---------- Artículo sugerido sin historial del proveedor (aprendido de todos los proveedores) ----------
+// Para un proveedor nuevo o sin facturas: el artículo se propone por lo que dice el PDF, comparado con
+// 1) lo aprendido al enviar facturas de CUALQUIER proveedor (palabras del PDF → artículo de su línea principal,
+//    ApiConfig ocr:item-words:<empresa>), y 2) el nombre de los artículos Service, también a través de conceptos en
+//    varios idiomas ("Provision zu Bestell-Nr." → commission → AA-00005 Sales comissions). Se dan opciones para elegir
+//    con un clic; lo enviado se aprende.
+export type ItemOption = { no: string; name: string; why: string; score: number; taxCode?: string };
+type ItemWords = Record<string, { name: string; n: number; words: Record<string, number> }>;
+const itemWordsKey = (company: string) => `ocr:item-words:${company}`;
+const DOC_STOP = new Set(('rechnung invoice factura facture fattura datum date fecha seite page pagina página summe total gesamt netto brutto ' +
+  'mwst ust iva vat steuer tax betrag amount importe euro eur bitte please gmbh limited craze karlsruhe moltkestrasse moltkestraße ' +
+  'kunde customer cliente nummer number numero número bestell order pedido artikel article articulo menge quantity cantidad preis price precio ' +
+  'zahlung payment pago bank iban konto account cuenta zwischensumme subtotal sehr geehrte damen herren dear regards gracias danke vielen ' +
+  'straße strasse calle street road allee platz deutschland germany españa spain uhr adresse address dirección telefon phone telefono email mail ' +
+  'zeitraum period periodo leistung service servicio beschreibung description descripción kontakt contact handelsregister amtsgericht ' +
+  'geschäftsführer director registro mercantil verwendungszweck bankverbindung swift kinder einhorn spielzeug adventskalender figuren').split(' '));
+const CONCEPTS: [RegExp, RegExp][] = [
+  [/\b(provision\w*|kommission\w*|comisi[oó]n\w*|commission\w*|courtage|vermittlung\w*)\b/i, /comm?iss?i?on|provision/i],
+  [/\b(fracht\w*|spedition\w*|transport\w*|freight|porte|env[ií]o|versand\w*|shipping|logist\w*)\b/i, /freight|transport|logistic|shipping/i],
+  [/\b(miete\w*|alquiler|rent|leasing)\b/i, /rent|lease|leasing|alquiler/i],
+  [/\b(versicherung\w*|seguro\w*|insurance)\b/i, /insurance|versicher|seguro/i],
+  [/\b(werbung|anzeige\w*|publicidad|advertis\w*|marketing|kampagne\w*|campaign\w*)\b/i, /advertis|marketing|werbung/i],
+  [/\b(beratung\w*|consult\w*|asesor\w*|steuerberat\w*|anwalt\w*|abogad\w*|legal|rechtsanw\w*)\b/i, /consult|advis|legal|tax advis|lawyer/i],
+  [/\b(lizenz\w*|license|licencia|abonnement|subscription|suscripci[oó]n|software|saas)\b/i, /licen|software|subscription|it services/i],
+  [/\b(strom|energie|electricidad|electricity|gas|wasser|agua)\b/i, /electric|energy|utilities|strom/i],
+  [/\b(telefon\w*|mobilfunk|telecom\w*|internet|tel[eé]fono)\b/i, /telecom|phone|internet/i],
+  [/\b(hotel\w*|flug|flight|vuelo|reise\w*|travel|viaje\w*|taxi|bahn)\b/i, /travel|hotel|flight|reise/i],
+  [/\b(geb[uü]hr\w*|fee|fees|tarifa|cuota)\b/i, /fee/i],
+  [/\b(lager\w*|storage|almac[eé]n\w*|warehous\w*|einlagerung)\b/i, /storage|warehous|lager/i],
+  [/\b(druck\w*|printing|impresi[oó]n|imprenta)\b/i, /print/i],
+];
+const docWords = (text: string) => {
+  const t = norm(text.slice(0, 6000) + ' ' + text.slice(-1500));
+  return new Set(t.split(/[^a-z]+/).filter(w => w.length >= 4 && !DOC_STOP.has(w)));
+};
+async function serviceItems(ctx: BcContext) {
+  return cached(`ocr:lookup:items:${ctx.companyName}`, 6 * HOUR, async () => {
+    const rows = await bcFetchAll(odataUrl(`${ctx.apiBase}/items`, { $filter: `type eq 'Service'`, $select: 'number,displayName,blocked' }), ctx.token);
+    return rows.filter((r: any) => !r.blocked).map((r: any) => ({ no: String(r.number), name: String(r.displayName || '') }));
+  });
+}
+export async function itemSuggestions(ctx: BcContext, text: string): Promise<ItemOption[]> {
+  const [learned, items] = await Promise.all([readSetting<ItemWords>(itemWordsKey(ctx.companyName), {}).catch(() => ({} as ItemWords)), serviceItems(ctx).catch(() => [] as { no: string; name: string }[])]);
+  const words = docWords(text);
+  const scores = new Map<string, { score: number; why: string[]; name: string }>();
+  const add = (no: string, name: string, pts: number, why: string) => {
+    const x = scores.get(no) || { score: 0, why: [], name };
+    x.score += pts; if (why && !x.why.includes(why)) x.why.push(why); scores.set(no, x);
+  };
+  // 1) Aprendido: palabras del PDF que salían en facturas enviadas con ese artículo (ponderadas por lo raras que son)
+  const df = new Map<string, number>();
+  for (const it of Object.values(learned)) for (const w of Object.keys(it.words)) df.set(w, (df.get(w) || 0) + 1);
+  const nItems = Object.keys(learned).length || 1;
+  for (const [no, it] of Object.entries(learned)) {
+    const hits = [...words].filter(w => it.words[w] && it.words[w] / it.n >= 0.5);
+    if (!hits.length) continue;
+    const pts = hits.reduce((a, w) => a + Math.log(1 + nItems / (df.get(w) || 1)), 0);
+    if (pts >= 1.5) add(no, it.name, pts, `learned from ${it.n} invoice(s) sent with it: ${hits.slice(0, 4).join(', ')}`);
+  }
+  // 2) Conceptos del PDF que coinciden con el nombre del artículo (en otro idioma)
+  const head = text.slice(0, 6000);
+  for (const [inPdf, inName] of CONCEPTS) {
+    const m = head.match(inPdf);
+    if (!m) continue;
+    for (const it of items) if (inName.test(it.name)) add(it.no, it.name, 3, `the PDF says "${m[0]}"`);
+  }
+  // 3) Palabras del nombre del artículo que están en el PDF
+  for (const it of items) {
+    const nw = norm(it.name).split(/[^a-z]+/).filter(w => w.length >= 5 && !DOC_STOP.has(w));
+    const hit = nw.filter(w => words.has(w));
+    if (hit.length) add(it.no, it.name, hit.length, `the PDF has ${hit.join(', ')}`);
+  }
+  return [...scores.entries()].map(([no, x]) => ({ no, name: x.name, why: x.why.join(' · '), score: Math.round(x.score * 10) / 10 }))
+    .sort((a, b) => b.score - a.score).slice(0, 4);
+}
+// Al enviar una factura: las palabras de su PDF quedan asociadas al artículo de la línea principal (la de más importe)
+export async function learnItemWords(company: string, text: string, lines: { lineType: string; number: string; description: string; quantity: number; unitCost: number }[]) {
+  const main = lines.filter(l => l.lineType === 'Item' && l.number).sort((a, b) => Math.abs(b.quantity * b.unitCost) - Math.abs(a.quantity * a.unitCost))[0];
+  if (!main || !text) return;
+  const all = await readSetting<ItemWords>(itemWordsKey(company), {});
+  const it = all[main.number] || { name: main.description, n: 0, words: {} };
+  it.n++; it.name = main.description || it.name;
+  for (const w of docWords(text)) it.words[w] = (it.words[w] || 0) + 1;
+  // Se quedan las 300 palabras más repetidas del artículo
+  it.words = Object.fromEntries(Object.entries(it.words).sort((a, b) => b[1] - a[1]).slice(0, 300));
+  all[main.number] = it;
+  await writeSetting(itemWordsKey(company), all);
+}
+// Grupo de IVA habitual de un artículo en las facturas registradas
+async function usualTaxCode(ctx: BcContext, item: string) {
+  const rows = await bcFetchAll(odataUrl(`${ctx.customApiBase}/purchInvLines`, { $filter: `no eq '${q(item)}'`, $select: 'documentNo,vatProdPostingGroup' }), ctx.token).catch(() => [] as any[]);
+  const n = new Map<string, number>();
+  for (const r of rows.sort((a: any, b: any) => String(b.documentNo).localeCompare(String(a.documentNo))).slice(0, 50)) if (r.vatProdPostingGroup) n.set(r.vatProdPostingGroup, (n.get(r.vatProdPostingGroup) || 0) + 1);
+  return [...n.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+}
+// Propuesta sin facturas del proveedor: una línea con el neto del PDF y el artículo sugerido
+async function genericSuggestion(ctx: BcContext, text: string, currency: string, options: ItemOption[]): Promise<OcrSuggestion> {
+  const t = flat(text);
+  const tot = totals(t, undefined);
+  const g = guessHeader(t);
+  const top = options[0];
+  const taxCode = top ? await usualTaxCode(ctx, top.no) : '';
+  if (top) top.taxCode = taxCode;
+  return {
+    documentType: isCreditNote(t) ? 'credit_note' : 'invoice', invoiceNo: g.invoiceNo, invoiceDate: g.invoiceDate, postingDate: g.invoiceDate, dueDate: '',
+    postingDescription: '', currency, net: tot.net, vat: tot.vat, total: tot.total,
+    lines: [{ lineType: 'Item', number: top?.no || '', description: top?.name || '', description2: '', quantity: 1, unitCost: tot.net ?? 0, taxCode }],
+    source: { invoiceNo: g.invoiceNo ? 'label' : 'guess', invoiceDate: g.invoiceDate && g.dateSpecific ? 'label' : 'guess' },
+    comment: `No previous invoices of this vendor: one line with the PDF net${top ? ` and the suggested item ${top.no} (${top.why})` : ''}. Check it.`,
+  };
+}
+
 export async function processPdf(ctx: BcContext, file: string, data: Uint8Array, vendorNo?: string, ocrText?: string): Promise<OcrResult> {
   const warnings: string[] = [];
   let text = '';
@@ -930,6 +1065,13 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
       if (suggestion) suggestion.comment += ` · The PDF shows ${pdfItem.number} where the agreement invoices show their item (${pdfItem.model}), and it is not a BC item: if it is a new agreement, create item ${pdfItem.number}.`;
     }
   }
+  // Sin facturas del proveedor (o proveedor por crear): línea con el neto del PDF y el artículo sugerido
+  let itemOptions: ItemOption[] | undefined;
+  if (!suggestion && text && !einv) {
+    itemOptions = await itemSuggestions(ctx, text).catch(() => []);
+    suggestion = await genericSuggestion(ctx, text, currency || '', itemOptions);
+    if (suggestion.net == null) warnings.push('No totals found in the PDF: enter the amounts.');
+  }
   const amazonReturnDoc = !!suggestion && !!vendor && amazonRules(suggestion, text, vendor.name, warnings, ctx.companyName);
   if (suggestion && vendor) uberRules(suggestion, text, vendor.name);
   // Importes con el % de IVA de los grupos de IVA propuestos (y los % para recalcular en la página al cambiar de grupo)
@@ -972,7 +1114,7 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
   const checkNo = suggestion?.invoiceNo || fieldValues?.invoiceNo || '';
   const existing = vendor && checkNo ? await existingFor(ctx, vendor.number, checkNo, suggestion?.documentType === 'credit_note') : [];
   const einvoice = einv ? eInvoiceSummary(einv.invoice, einv.file) : null;
-  return { file, scanned, ocr, currency, ids, vatRates: rates, candidates, vendor, history, suggestion, existing, warnings, einvoice, fieldHelp, fieldValues, unknownVat: unknownVat || undefined };
+  return { file, scanned, ocr, currency, ids, vatRates: rates, candidates, vendor, history, suggestion, existing, warnings, einvoice, fieldHelp, fieldValues, unknownVat: unknownVat || undefined, itemOptions };
 }
 
 // ---------- Nº y fecha de factura: opciones cuando hay dudas y etiquetas aprendidas ----------
