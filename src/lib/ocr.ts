@@ -280,7 +280,8 @@ export async function existingFor(ctx: BcContext, vendor: string, invoiceNo: str
 // Credit Note/Memo, Nota de crédito, Factura rectificativa, Avoir, Abono) o su total es negativo. Las palabras que también
 // aparecen en facturas normales (Gutschrift de un pago, "abono" de una cuenta) solo cuentan si el documento no se
 // presenta antes como factura.
-const STRONG_CREDIT = /\b(storno[\s-]*rechnung|stornorechnung|storno|rechnungskorrektur|korrekturrechnung|credit[\s-]*memo|factura rectificativa|nota de cr[eé]dito)\b/i;
+// ("Storno zu" es una columna de los albaranes de M+F Spedition, vacía en las facturas: no es un abono)
+const STRONG_CREDIT = /\b(storno[\s-]*rechnung|stornorechnung|storno(?![\s:]*zu\b)|rechnungskorrektur|korrekturrechnung|credit[\s-]*memo|factura rectificativa|nota de cr[eé]dito)\b/i;
 const WEAK_CREDIT = /\b(credit note|gutschrift|avoir|abono)\b/i;
 // Total negativo: una línea de total (no de descuento) con el importe en negativo
 const TOTAL_LINE = /(rechnungsbetrag|gesamtbetrag|endbetrag|brutto|grand total|total amount|amount due|invoice total|importe total|total factura)[^\n\d-]{0,40}-\s?\d/i;
@@ -372,7 +373,9 @@ export function guessHeader(t: string) {
     // Notas de débito de Amazon: "Numéro Note de Débit:", "Número de Nota de Débito:", "Numero Nota di Debito:"
     || t.match(/N[uú]m[eé]ro (?:de (?:la )?)?Not[ae] (?:de |di )D[eéè]bit[oa]?\s*:?\s*((?=[A-Z\-\/.]*\d)[A-Z0-9][A-Z0-9\-\/.]{3,})/i)
     // Italiano: "Numero Fattura: 2222652428" (Amazon EU SARL, Succursale Italiana), "Fattura n. 123"
-    || t.match(/(?:Numero (?:della )?Fattura|N\. ?Fattura|Fattura (?:n\.?|nr\.?|numero))\s*:?\s*((?=[A-Z\-\/.]*\d)[A-Z0-9][A-Z0-9\-\/.]{3,})/i))?.[1]?.replace(/\.$/, '') || '';
+    || t.match(/(?:Numero (?:della )?Fattura|N\. ?Fattura|Fattura (?:n\.?|nr\.?|numero))\s*:?\s*((?=[A-Z\-\/.]*\d)[A-Z0-9][A-Z0-9\-\/.]{3,})/i))?.[1]?.replace(/\.$/, '')
+    // Nº pegado al nombre que sigue en el texto del PDF (M+F Spedition: "Rechnung-Nr: 88327852Craze GmbH")
+    .replace(/^(\d{4,})([A-Z][a-z]{2,})$/, '$1') || '';
   let invoiceDate = '', dateSpecific = false;
   // Las etiquetas concretas, en todas sus apariciones (la primera puede ser texto: "der Monat des Rechnungsdatums");
   // la genérica, solo la primera
