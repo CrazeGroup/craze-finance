@@ -1077,7 +1077,14 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
   const unknownVat = text && !vendorNo ? await unknownVendorVat(ctx, ids) : '';
   const nameOnly = (c?: VendorCandidate) => !!c && c.reasons.every(r => r.startsWith('name') || r.startsWith('VAT in BC') || r.startsWith('currency'));
   const partialName = (c?: VendorCandidate) => !!c && c.reasons.some(r => { const m = r.match(/^name \((\d+)\/(\d+)/); return !!m && m[1] !== m[2]; });
-  const dropTop = !!unknownVat && nameOnly(candidates[0]) && (partialName(candidates[0]) || candidates[0].reasons.some(r => r.startsWith('VAT in BC')));
+  // Emisor sin NIF (factura suiza de STALUX GmbH) cuyo nombre no está en ningún proveedor: un candidato que solo
+  // coincide por una palabra suelta ("Hamburg", el apellido del contacto) no se propone (feedback 03.12.2026)
+  const issuerName = text.slice(0, 1500).match(/^\s*([^\n]{2,60}?\s(?:GmbH|AG|KG|S\.?L\.?U?|S\.?A\.?|Ltd\.?|Limited|SARL|S\.?r\.?l\.?|B\.?V\.?|Inc\.?))\s*$/m)?.[1]?.trim() || '';
+  const issuerWord = norm(issuerName.replace(/\s(?:GmbH|AG|KG|S\.?L\.?U?|S\.?A\.?|Ltd\.?|Limited|SARL|S\.?r\.?l\.?|B\.?V\.?|Inc\.?)$/, '')).split(/[^a-z0-9]+/).filter(w => w.length >= 4 && w !== 'craze')[0] || '';
+  const unknownIssuer = !vendorNo && !unknownVat && !!issuerWord && !/craze/i.test(issuerName)
+    && !(await vendorIndex(ctx)).vendors.some(v => norm(v.name).split(/[^a-z0-9]+/).includes(issuerWord)) ? issuerName : '';
+  const dropTop = (!!unknownVat || !!unknownIssuer) && nameOnly(candidates[0]) && (partialName(candidates[0]) || candidates[0].reasons.some(r => r.startsWith('VAT in BC')));
+  if (unknownIssuer && dropTop) warnings.push(`The issuer ${unknownIssuer} is not a vendor in BC: if it is a new vendor, create it; ${candidates[0].number} ${candidates[0].name} only shares a word of the name.`);
   const vendor = vendorNo ? await vendorByNumber(ctx, vendorNo) : dropTop ? null : candidates[0] || null;
   if (unknownVat && (!vendor || nameOnly(vendor as VendorCandidate))) {
     const issuer = (text.match(/^\s*([^\n]{3,60}?(?:GmbH|AG|KG|S\.?L\.?U?|S\.?A\.?|Ltd\.?|Limited|SARL|S\.?r\.?l\.?|B\.?V\.?|Inc\.?)[^\n]{0,20})$/m)?.[1] || '').trim();
@@ -1158,7 +1165,7 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
   let fieldHelp: FieldHelp | undefined, fieldValues: OcrResult['fieldValues'];
   if (text) {
     const learned = vendor ? (await readSetting<LearnedFields>(fieldsKey(ctx.companyName), {}).catch(() => ({} as LearnedFields)))[vendor.number] : undefined;
-    const h = fieldHelpFor(suggestion, text, history, ids, learned);
+    const h = fieldHelpFor(suggestion, text, history, ids, learned, file);
     fieldValues = h.values;
     if (h.help.invoiceNo || h.help.invoiceDate) fieldHelp = h.help;
     if (suggestion) {
@@ -1328,7 +1335,16 @@ function dateOptions(t: string) {
 // Valor final de cada campo y opciones si hay dudas. Seguro: regla / e-factura, el sitio del modelo o una etiqueta
 // aprendida (si las dos coinciden o solo hay una), o una etiqueta concreta con la forma de los nº anteriores. Dudoso:
 // lo demás, también cuando el modelo y lo aprendido no coinciden
-export function fieldHelpFor(s: OcrSuggestion | null, text: string, history: HistoryInvoice[], ids: string[], learned?: { invoiceNo?: string[]; invoiceDate?: string[] }) {
+// Nº de factura en el nombre del fichero que también está en el PDF ("2026-12-03_R2026-0008_CRAZE_GROUP_AG.pdf" →
+// R2026-0008): un trozo con letra y cifra (o con guion), que no sea una fecha (feedback 03.12.2026, STALUX)
+export function fileNameNo(fileName: string, text: string) {
+  const t = flat(text);
+  const parts = fileName.replace(/\.[a-z0-9]{2,5}$/i, '').split(/[_\s]+/).filter(p => p.length >= 5 && /\d/.test(p) && (/[a-z]/i.test(p) || /\d-\d/.test(p)) && !/^\d{2,4}[-.]\d{2}[-.]\d{2,4}$/.test(p) && !/craze/i.test(p));
+  return parts.find(p => new RegExp(`(?<![\\p{L}\\d])${escapeRe(p)}(?![\\p{L}\\d])`, 'iu').test(t)) || '';
+}
+// Referencia de acreedor ISO 11649 de la QR-Rechnung suiza ("Referenz RF49 R202 6000 …"): nunca es el nº de factura
+const CREDITOR_REF = /^RF\d{2}/i;
+export function fieldHelpFor(s: OcrSuggestion | null, text: string, history: HistoryInvoice[], ids: string[], learned?: { invoiceNo?: string[]; invoiceDate?: string[] }, fileName = '') {
   const t = flat(text);
   const help: FieldHelp = {};
   const values = { invoiceNo: s?.invoiceNo || '', invoiceDate: s?.invoiceDate || '' };
@@ -1362,7 +1378,14 @@ export function fieldHelpFor(s: OcrSuggestion | null, text: string, history: His
     for (const o of opts) add(o.value, o.context);
     help[key] = list;
   };
-  field('invoiceNo', noOptions(t, history, ids), readLearned(t, learned?.invoiceNo, 'no'),
+  if (values.invoiceNo && CREDITOR_REF.test(values.invoiceNo) && src.invoiceNo !== 'model') values.invoiceNo = '';
+  const fromFile = fileName ? fileNameNo(fileName, text) : '';
+  const noOpts = noOptions(t, history, ids).filter(o => !CREDITOR_REF.test(o.value) && o.value !== fromFile);
+  if (fromFile) {
+    noOpts.unshift({ value: fromFile, score: 9, context: `file name ${fileName}` });
+    if (!values.invoiceNo || src.invoiceNo === 'guess') values.invoiceNo = fromFile;
+  }
+  field('invoiceNo', noOpts, readLearned(t, learned?.invoiceNo, 'no'),
     v => !shapes.length || shapes.some(x => shapeOf(x).test(v)));
   field('invoiceDate', dateOptions(t), readLearned(t, learned?.invoiceDate, 'date'), () => true);
   return { values, help };
