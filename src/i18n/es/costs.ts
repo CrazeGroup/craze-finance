@@ -90,5 +90,15 @@ const costs: Record<string, string> = {
   "Index": "Índice",
   "Compared purchases": "Compras comparadas",
   "Share of the purchases of the year in items also bought the previous year": "Parte de las compras del año en artículos que también se compraron el año anterior",
+  "Import logistics and storage on the value of the goods imported": "Logística de importación y almacenaje sobre el valor de la mercancía importada",
+  "% of the GOODS of the containers that arrived in each year (CONTAINER DATE), independent of the sales; Δ in percentage points": "% sobre el GOODS de los contenedores llegados en cada año (CONTAINER DATE), independiente de la venta; Δ en puntos porcentuales",
+  "Total import + storage": "Total importación + almacenaje",
+  "Goods imported (container value)": "Mercancía importada (valor de los contenedores)",
+  "Goods imported": "Mercancía importada",
+  "import cost per container": "coste de importación por contenedor",
+  "shipping and product cost on the sales": "envío y coste de producto sobre la venta",
+  "Import logistics (table 2): Container + Import + Zoll + Service Log of each container in the COGS Excel (with the reassigned amounts, without the rows of container \"Reassigned\"), in the year of its CONTAINER DATE, divided by the GOODS of those containers: what importing costs on the value of what was bought, whether it has been sold or not. Business Unit of the container: items of its goods invoices (INVOICE NUMBER = Vendor Invoice No. in BC), weighted by GOODS.": "Logística de importación (tabla 2): Container + Import + Zoll + Service Log de cada contenedor del Excel COGS (con los importes reasignados, sin las filas de contenedor \"Reassigned\"), en el año de su CONTAINER DATE, dividido entre el GOODS de esos contenedores: lo que cuesta importar sobre el valor de lo comprado, se haya vendido o no. Business Unit del contenedor: artículos de sus facturas de goods (INVOICE NUMBER = Vendor Invoice No. en BC), ponderado por GOODS.",
+  "Storage (table 2, on the value of the goods imported in the year): account 6740 01 Lagerkosten of each month (2024: DATEV BWA; 2025: DATEV January–November and the JAB 2025 closing in December; from 2026: BC), split among the items in stock at the end of that month by their volume: stock in locations M+F and HUETTEMANN × m³ per unit (Cubage / Qty per Unit of Measure of the OUTER, INNER or PAL unit in BC).": "Almacenaje (tabla 2, sobre el valor de la mercancía importada en el año): cuenta 6740 01 Lagerkosten de cada mes (2024: BWA DATEV; 2025: DATEV enero–noviembre y el cierre JAB 2025 en diciembre; desde 2026: BC), repartida entre los artículos en stock a fin de ese mes según su volumen: stock en las locations M+F y HUETTEMANN × m³ por unidad (Cubage / Qty per Unit of Measure de la unidad OUTER, INNER o PAL en BC).",
+  "Import costs per container (month of arrival) of the selected months and Business Units · amber = estimated": "Costes de importación por contenedor (mes de llegada) de los meses y Business Units seleccionados · ámbar = estimado",
 };
 export default costs;
