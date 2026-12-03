@@ -322,7 +322,7 @@ export default function CostsIncreasePage() {
 
   // Evolución del precio de compra: compras de cada año (meses elegidos), independiente de la venta. Variación = precio
   // medio por unidad de cada artículo frente al del año anterior, mismos artículos, ponderado por las unidades del año
-  type PAgg = { cost: number; units: number; items: number; common: number; p1: number; p0: number };
+  type PAgg = { cost: number; units: number; items: number; common: number; p1: number; p0: number; outliers: number };
   const purchAgg = useMemo(() => {
     const d = purch.data;
     const out: Record<number, Record<string, PAgg>> = {};
@@ -336,6 +336,17 @@ export default function CostsIncreasePage() {
       x.q += q; x.c += c;
       byItem.set(k, x);
     }
+    // Variantes del mismo producto (52327DE / 52327EN / …V2): por el número base, si el artículo exacto no se compró
+    const base = (no: string) => no.match(/^\d{4,}/)?.[0] || no;
+    const byBase = new Map<string, { q: number; c: number }>();
+    for (const [k, x] of byItem) {
+      if (x.q <= 0 || x.c <= 0) continue;
+      const [ys, no] = k.split('|');
+      const kb = `${ys}|${base(no)}`;
+      const v = byBase.get(kb) || { q: 0, c: 0 };
+      v.q += x.q; v.c += x.c;
+      byBase.set(kb, v);
+    }
     for (const [k, x] of byItem) {
       const [ys, no] = k.split('|');
       const y = Number(ys);
@@ -343,15 +354,20 @@ export default function CostsIncreasePage() {
       const bu0 = d.info[no]?.[1] || '';
       const bu = BUS.includes(bu0 as any) ? bu0 : '';
       out[y] = out[y] || {};
-      const a = out[y][bu] = out[y][bu] || { cost: 0, units: 0, items: 0, common: 0, p1: 0, p0: 0 };
+      const a = out[y][bu] = out[y][bu] || { cost: 0, units: 0, items: 0, common: 0, p1: 0, p0: 0, outliers: 0 };
       a.cost += x.c; a.units += x.q; a.items++;
-      const prev = byItem.get(`${y - 1}|${no}`);
-      if (prev && prev.q > 0 && prev.c > 0) { a.common += x.c; a.p1 += x.c; a.p0 += x.q * (prev.c / prev.q); }
+      let prev = byItem.get(`${y - 1}|${no}`);
+      if (!prev || prev.q <= 0 || prev.c <= 0) prev = byBase.get(`${y - 1}|${base(no)}`);
+      if (!prev || prev.q <= 0 || prev.c <= 0) continue;
+      const r = (x.c / x.q) / (prev.c / prev.q);
+      // Saltos de ×2 o ÷2: cambio de unidad (display ↔ unidad), no de precio
+      if (r >= 2 || r <= 0.5) { a.outliers++; continue; }
+      a.common += x.c; a.p1 += x.c; a.p0 += x.q * (prev.c / prev.q);
     }
     return out;
   }, [purch.data, fromM, toM]);
   const pSum = (y: number, bus: string[]) => {
-    const a: PAgg = { cost: 0, units: 0, items: 0, common: 0, p1: 0, p0: 0 };
+    const a: PAgg = { cost: 0, units: 0, items: 0, common: 0, p1: 0, p0: 0, outliers: 0 };
     for (const b of bus) { const x = purchAgg[y]?.[b]; if (!x) continue; for (const k of Object.keys(a) as (keyof PAgg)[]) a[k] += x[k]; }
     return a;
   };
@@ -543,7 +559,7 @@ export default function CostsIncreasePage() {
                 <p className="text-xs text-gray-500">* {t('{year} up to {date}.', { year: thisYear, date: cutEnd ? fmt.date(cutEnd) : '' })} {t('"No BU" = lines without item or items without Business Unit in BC.')}</p>
               </Section>
 
-              <Section title={t('Purchase price evolution')} source={t('Purchases of each year (selected months and Business Units), independent of the sales: Item Ledger Entries of type Purchase, cost in EUR (with assigned item charges and exchange rate). Price change = average price per unit of each item vs the previous year, same items, weighted by the units of the year.')}>
+              <Section title={t('Purchase price evolution')} source={t('Purchases of each year (selected months and Business Units), independent of the sales: Item Ledger Entries of type Purchase, cost in EUR (with assigned item charges and exchange rate). Price change = average price per unit of each item vs the previous year, same items (or variants with the same base number), weighted by the units of the year; jumps of ×2 or ÷2 are left out as a change of unit.')}>
                 {purch.error ? <ErrorBox message={tx(purch.error)} /> : !purch.data ? <Loading text={t('Loading the purchases…')} /> : (
                   <>
                     <div className="bg-white rounded-xl border border-gray-200 table-scroll">
