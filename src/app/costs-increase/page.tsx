@@ -625,7 +625,7 @@ export default function CostsIncreasePage() {
                           <shipT.SortTh key={`s${y}`} k={`s${y}`} className={`${th} border-l border-gray-200`} right>{t('Net sales')}</shipT.SortTh>,
                           <shipT.SortTh key={`p${y}`} k={`p${y}`} className={th} right>{t('% of sales')}</shipT.SortTh>,
                           <shipT.SortTh key={`c${y}`} k={`c${y}`} className={th} right>{t('Logistic cost')}</shipT.SortTh>,
-                          <shipT.SortTh key={`r${y}`} k={`r${y}`} className={th} right>{t('€ per €')}</shipT.SortTh>,
+                          <shipT.SortTh key={`r${y}`} k={`r${y}`} className={th} right>{t('Logistic % of sales')}</shipT.SortTh>,
                         ])}
                       </tr>
                     </thead>
@@ -639,7 +639,7 @@ export default function CostsIncreasePage() {
                               <td key={`s${y}`} className={`${td} border-l border-gray-100`}>{a?.sales ? fmt.short(a.sales) : '–'}</td>,
                               <td key={`p${y}`} className={td}>{a?.sales && tot ? pct((a.sales / tot) * 100, 1) : '–'}</td>,
                               <td key={`c${y}`} className={td}>{c ? fmt.short(c) : '–'}</td>,
-                              <td key={`r${y}`} className={td}>{a?.sales && c ? eur(c / a.sales, 3) : '–'}</td>,
+                              <td key={`r${y}`} className={`${td} font-semibold`} title={a?.sales && c ? `${eur(c / a.sales, 3)} / €` : ''}>{a?.sales && c ? pct((c / a.sales) * 100, 1) : '–'}</td>,
                             ];
                           })}
                         </tr>
@@ -650,7 +650,7 @@ export default function CostsIncreasePage() {
                           <td key={`s${y}`} className={`${td} border-l border-gray-100`}>{fmt.short(T.sales)}</td>,
                           <td key={`p${y}`} className={td}>100 %</td>,
                           <td key={`c${y}`} className={td}>{fmt.short(T.cost)}</td>,
-                          <td key={`r${y}`} className={td}>{T.sales ? eur(T.cost / T.sales, 3) : '–'}</td>,
+                          <td key={`r${y}`} className={td} title={T.sales ? `${eur(T.cost / T.sales, 3)} / €` : ''}>{T.sales ? pct((T.cost / T.sales) * 100, 1) : '–'}</td>,
                         ]; })}
                       </tr>
                     </tbody>
