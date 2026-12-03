@@ -31,6 +31,7 @@ type Container = {
 type ImportData = { computedAt: string; file: { name: string; uploadedAt: string; by: string } | null; containers: Container[]; unmatchedInvoices: string[]; zollFactor?: number | null };
 type Load<T> = { data: T | null; loading: boolean; error: string | null };
 type PurchaseData = { computedAt: string; rows: (string | number)[][]; info: Record<string, [string, string]> };
+type InventoryMonths = { computedAt: string; rows: (string | number)[][] };
 // Tabla 1 (sobre la venta): envío y producto. Importación y almacenaje van en la tabla 2, sobre el valor de lo importado
 type Agg = { sales: number; shipping: number; product: number };
 const KINDS = [['shipping', 'Shipping logistics'], ['product', 'Product cost']] as const;
@@ -101,6 +102,7 @@ export default function CostsIncreasePage() {
   const [stYear, setStYear] = useState(new Date().getFullYear());
   const [stor, setStor] = useState<Load<StorageData>>({ data: null, loading: true, error: null });
   const [purch, setPurch] = useState<Load<PurchaseData>>({ data: null, loading: true, error: null });
+  const [inv, setInv] = useState<Load<InventoryMonths>>({ data: null, loading: true, error: null });
   const [sales, setSales] = useState<Record<number, Load<SalesYear>>>({});
   const [imp, setImp] = useState<Load<ImportData>>({ data: null, loading: true, error: null });
   const [reload, setReload] = useState({ n: 0, force: false });
@@ -140,6 +142,10 @@ export default function CostsIncreasePage() {
     fetch(`/api/costs-increase?part=purchases${force ? '&force=1' : ''}`, { cache: 'no-store' })
       .then(async r => { const d = await r.json(); setPurch(r.ok && !d.error ? { data: d, loading: false, error: null } : { data: null, loading: false, error: d.error || `HTTP ${r.status}` }); })
       .catch(e => setPurch({ data: null, loading: false, error: e.message }));
+    setInv(s => ({ ...s, loading: true, error: null }));
+    fetch(`/api/costs-increase?part=inventory${force ? '&force=1' : ''}`, { cache: 'no-store' })
+      .then(async r => { const d = await r.json(); setInv(r.ok && !d.error ? { data: d, loading: false, error: null } : { data: null, loading: false, error: d.error || `HTTP ${r.status}` }); })
+      .catch(e => setInv({ data: null, loading: false, error: e.message }));
   }, [reload, isGmbh, years, thisYear]);
 
   const onFile = async (f: File) => {
@@ -380,6 +386,40 @@ export default function CostsIncreasePage() {
     return idx;
   };
 
+  // Almacenaje sobre el valor del inventario a fin de mes (M+F + HUETTEMANN): % = Lagerkosten del mes ÷ valor del stock
+  const invByMonth = useMemo(() => {
+    const cost = new Map<string, number>(), value = new Map<string, number>();
+    for (const [ym, b0, v] of (stor.data?.rows || []) as [string, string, number][]) {
+      const bu = BUS.includes(b0 as any) ? b0 : '';
+      if (sel.has(bu)) cost.set(ym, (cost.get(ym) || 0) + v);
+    }
+    for (const [ym, b0, , st] of (inv.data?.rows || []) as [string, string, number, number][]) {
+      const bu = BUS.includes(b0 as any) ? b0 : '';
+      if (sel.has(bu)) value.set(ym, (value.get(ym) || 0) + st);
+    }
+    return { cost, value };
+  }, [stor.data, inv.data, sel]);
+  const ymY = (y: number, m: number) => `${y}-${String(m).padStart(2, '0')}`;
+  const invPct = (y: number, m: number) => {
+    const c = invByMonth.cost.get(ymY(y, m)), v = invByMonth.value.get(ymY(y, m));
+    return c != null && v && inMonths(m, y) ? c / v : null;
+  };
+  const invYear = (y: number) => {
+    let cost = 0, value = 0, n = 0;
+    for (let m = 1; m <= 12; m++) {
+      const c = invByMonth.cost.get(ymY(y, m)), v = invByMonth.value.get(ymY(y, m));
+      if (c == null || !v || !inMonths(m, y)) continue;
+      cost += c; value += v; n++;
+    }
+    return { cost, avgValue: n ? value / n : 0, monthly: value ? cost / value : null, annual: value ? (cost / value) * 12 : null, n };
+  };
+  const invMonths = Array.from({ length: 12 }, (_, i) => i + 1).filter(m => m >= fromM && m <= toM);
+  const pctDelta = (x: number | null, y: number | null, digits = 2) => {
+    if (x === null || y === null) return <span className="text-gray-300">–</span>;
+    const d = (x - y) * 100, rel = y ? ((x - y) / y) * 100 : null;
+    return <span className={d > 0.005 ? 'text-[#C0392B]' : d < -0.005 ? 'text-[#2E7D4F]' : 'text-gray-500'}>{d > 0 ? '+' : ''}{num(d, digits)} pp{rel !== null && <span className="text-[11px] text-gray-500"> ({rel > 0 ? '+' : ''}{num(rel, 0)} %)</span>}</span>;
+  };
+
   const estCount = useMemo(() => {
     let n = 0, prev = 0, mix = 0, tariff = 0;
     for (const c of imp.data?.containers || []) {
@@ -553,6 +593,66 @@ export default function CostsIncreasePage() {
                             {years.map(y => <td key={y} className={td}>{num(t2[y].n, 0)} · {t2[y].n ? eur(t2Val(t2[y], 'importTotal') / t2[y].n) : '–'}</td>)}
                             {!asAmount && years.slice(1).map(y => { const a = t2[y], b = t2[y - 1]; const x = a.n ? t2Val(a, 'importTotal') / a.n : 0, z = b.n ? t2Val(b, 'importTotal') / b.n : 0; return <td key={`d${y}`} className={td}>{x && z ? `${x > z ? '+' : ''}${pct(((x - z) / z) * 100, 1)}` : '–'}</td>; })}
                           </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
+              </Section>
+
+              <Section title={t('Storage cost on the inventory value')} source={`${[...sel].map(buLabel).join(' + ')} · ${t('Lagerkosten (6740 01) of each month ÷ value of the stock in M+F and HUETTEMANN at the end of the month (BC Value Entries, as Inventory Value); Δ in percentage points')}`}>
+                {inv.error ? <ErrorBox message={tx(inv.error)} /> : !inv.data || !stor.data ? <Loading text={t('Loading the inventory value…')} /> : (
+                  <>
+                    <div className="bg-white rounded-xl border border-gray-200 table-scroll">
+                      <table className="w-full text-sm">
+                        <thead className="bg-gray-50 border-b border-gray-200">
+                          <tr>
+                            <th className={`${th} text-left`} />
+                            {years.map(y => <th key={y} className={th}>{yearLabel(y)}</th>)}
+                            {years.slice(1).map(y => <th key={`d${y}`} className={th}>Δ {y} vs {y - 1}</th>)}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <tr className="border-t border-gray-100">
+                            <td className="py-1.5 px-2 text-gray-700">{t('Storage cost')}</td>
+                            {years.map(y => <td key={y} className={td}>{eur(invYear(y).cost)}</td>)}
+                            {years.slice(1).map(y => { const a = invYear(y).cost / Math.max(1, invYear(y).n), b = invYear(y - 1).cost / Math.max(1, invYear(y - 1).n); return <td key={`d${y}`} className={td} title={t('per month')}>{b ? `${a > b ? '+' : ''}${pct(((a - b) / b) * 100, 1)} ${t('per month')}` : '–'}</td>; })}
+                          </tr>
+                          <tr className="border-t border-gray-100">
+                            <td className="py-1.5 px-2 text-gray-700">{t('Average inventory value at month end')}</td>
+                            {years.map(y => <td key={y} className={td}>{eur(invYear(y).avgValue)}</td>)}
+                            {years.slice(1).map(y => { const a = invYear(y).avgValue, b = invYear(y - 1).avgValue; return <td key={`d${y}`} className={td}>{b ? `${a > b ? '+' : ''}${pct(((a - b) / b) * 100, 1)}` : '–'}</td>; })}
+                          </tr>
+                          <tr className="border-t border-gray-100 font-semibold">
+                            <td className="py-1.5 px-2">{t('Storage cost per month on the inventory value')}</td>
+                            {years.map(y => { const r = invYear(y).monthly; return <td key={y} className={td}>{r === null ? '–' : pct(r * 100, 2)}</td>; })}
+                            {years.slice(1).map(y => <td key={`d${y}`} className={td}>{pctDelta(invYear(y).monthly, invYear(y - 1).monthly)}</td>)}
+                          </tr>
+                          <tr className="border-t border-gray-100 text-gray-600">
+                            <td className="py-1.5 px-2">{t('Annualised (× 12)')}</td>
+                            {years.map(y => { const r = invYear(y).annual; return <td key={y} className={td}>{r === null ? '–' : pct(r * 100, 1)}</td>; })}
+                            {years.slice(1).map(y => <td key={`d${y}`} className={td}>{pctDelta(invYear(y).annual, invYear(y - 1).annual, 1)}</td>)}
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className="bg-white rounded-xl border border-gray-200 table-scroll">
+                      <table className="w-full text-sm">
+                        <thead className="bg-gray-50 border-b border-gray-200">
+                          <tr>
+                            <th className={`${th} text-left`}>{t('Month')}</th>
+                            {years.map(y => <th key={y} className={th}>{y}</th>)}
+                            {years.slice(1).map(y => <th key={`d${y}`} className={th}>Δ {y} vs {y - 1}</th>)}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {invMonths.map(m => (
+                            <tr key={m} className="border-t border-gray-100">
+                              <td className="py-1 px-2 text-xs whitespace-nowrap">{fmt.monthCode(ymY(thisYear, m)).substring(0, 2)}</td>
+                              {years.map(y => { const r = invPct(y, m); const c = invByMonth.cost.get(ymY(y, m)), v = invByMonth.value.get(ymY(y, m)); return <td key={y} className={td} title={r === null ? '' : `${eur(c || 0)} / ${eur(v || 0)}`}>{r === null ? '–' : pct(r * 100, 2)}</td>; })}
+                              {years.slice(1).map(y => <td key={`d${y}`} className={td}>{pctDelta(invPct(y, m), invPct(y - 1, m))}</td>)}
+                            </tr>
+                          ))}
                         </tbody>
                       </table>
                     </div>

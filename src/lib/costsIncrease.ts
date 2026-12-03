@@ -639,3 +639,60 @@ export async function purchaseData(ctx: BcContext, company: string, force = fals
     return { computedAt: new Date().toISOString(), rows, info };
   }, force, { refreshAfterMs: 12 * HOUR });
 }
+
+// ---------- Valor del inventario a fin de mes (base del % de almacenaje) ----------
+// Value Entries (como Inventory Value): valor (Cost Amount Actual) y cantidad por artículo a cada fin de mes desde
+// FIRST_YEAR; el valor en los almacenes (STORAGE_LOCATIONS) = valor del artículo × su parte de cantidad en ellos.
+export type InventoryMonths = {
+  computedAt: string;
+  rows: (string | number)[][];                     // [YYYY-MM, BU, valor total, valor en M+F/HUETTEMANN]
+};
+
+export async function inventoryMonths(ctx: BcContext, company: string, force = false): Promise<InventoryMonths> {
+  return cached(`costsIncreaseInv1:${company}`, 24 * HOUR, async () => {
+    const today = new Date().toISOString().substring(0, 10);
+    const months: string[] = [];
+    for (let y = FIRST_YEAR; y <= Number(today.substring(0, 4)); y++) for (let m = 1; m <= 12; m++) {
+      const ym = `${y}-${String(m).padStart(2, '0')}`;
+      if (ym <= today.substring(0, 7)) months.push(ym);
+    }
+    const [entries, bus] = await Promise.all([
+      bcFetchByEntryRanges(`${ctx.odataCompanyBase}/ValueEntries`, ctx.token, 'Entry_No',
+        'Entry_No,Item_No,Location_Code,Posting_Date,Cost_Amount_Actual,Item_Ledger_Entry_Quantity', `Posting_Date le ${today}`, 12, 180_000),
+      itemBus(ctx),
+    ]);
+    const idxOf = (d: string) => Math.max(0, (Number(d.substring(0, 4)) - FIRST_YEAR) * 12 + Number(d.substring(5, 7)) - 1);
+    const N = months.length;
+    const items = new Map<string, { v: Float64Array; q: Float64Array; qs: Float64Array }>();
+    for (const e of entries) {
+      const no = s(e.Item_No);
+      if (!no) continue;
+      const i = idxOf(s(e.Posting_Date));
+      if (i >= N) continue;
+      let it = items.get(no);
+      if (!it) { it = { v: new Float64Array(N), q: new Float64Array(N), qs: new Float64Array(N) }; items.set(no, it); }
+      it.v[i] += n(e.Cost_Amount_Actual);
+      const q = n(e.Item_Ledger_Entry_Quantity);
+      it.q[i] += q;
+      if (STORAGE_LOCATIONS.includes(s(e.Location_Code))) it.qs[i] += q;
+    }
+    const acc = new Map<string, [number, number]>();   // `${mes}|${BU}` → [valor total, valor en almacén]
+    for (const [no, it] of items) {
+      let v = 0, q = 0, qs = 0;
+      const bu = bus.get(no) || '';
+      for (let i = 0; i < N; i++) {
+        v += it.v[i]; q += it.q[i]; qs += it.qs[i];
+        if (Math.abs(v) < 0.01) continue;
+        const stored = q > 0.0001 && qs > 0 ? v * Math.min(1, qs / q) : 0;
+        const k = `${months[i]}|${bu}`;
+        const a = acc.get(k) || [0, 0];
+        a[0] += v; a[1] += stored;
+        acc.set(k, a);
+      }
+    }
+    return {
+      computedAt: new Date().toISOString(),
+      rows: [...acc.entries()].map(([k, [v, st]]) => { const [m, bu] = k.split('|'); return [m, bu, r2(v), r2(st)]; }),
+    };
+  }, force, { refreshAfterMs: 12 * HOUR });
+}
