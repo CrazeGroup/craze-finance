@@ -52,3 +52,20 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 }
+
+// PATCH { template, batch, lineNo, fields: { Shortcut_Dimension_1_Code: '010', … } } → modifica una línea existente del lote
+export async function PATCH(req: Request) {
+  try {
+    const { template = 'ITEM', batch = 'DEFAULT', lineNo, fields } = await req.json();
+    if (!(Number(lineNo) > 0) || !fields || typeof fields !== 'object' || !Object.keys(fields).length) {
+      return NextResponse.json({ error: 'lineNo and fields are required.' }, { status: 400 });
+    }
+    const ctx = await ctxFor();
+    const key = `Journal_Template_Name='${encodeURIComponent(q(template))}',Journal_Batch_Name='${encodeURIComponent(q(batch))}',Line_No=${Number(lineNo)}`;
+    const updated = await bcRequest('PATCH', `${ctx.odataCompanyBase}/Item_Journals_Excel(${key})`, ctx.token, fields);
+    return NextResponse.json({ updated });
+  } catch (error: any) {
+    console.error('Item journal:', error);
+    return NextResponse.json({ error: error.message }, { status: 500 });
+  }
+}
