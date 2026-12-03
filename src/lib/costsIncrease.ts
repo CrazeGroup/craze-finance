@@ -498,7 +498,7 @@ export type StorageData = {
 export async function storageData(ctx: BcContext, company: string, force = false): Promise<StorageData> {
   const fixed = await readSetting<StorageFixed>(STORAGE_FIXED_SETTING, {});
   const ver = Object.keys(fixed).sort().join('-') || 'bc';
-  return cached(`costsIncreaseStorage4:${company}:${ver}`, 24 * HOUR, () => computeStorage(ctx), force, { refreshAfterMs: 12 * HOUR });
+  return cached(`costsIncreaseStorage5:${company}:${ver}`, 24 * HOUR, () => computeStorage(ctx), force, { refreshAfterMs: 12 * HOUR });
 }
 
 async function computeStorage(ctx: BcContext): Promise<StorageData> {
@@ -558,8 +558,9 @@ async function computeStorage(ctx: BcContext): Promise<StorageData> {
   const palletsOf = (no: string, q: number): [number, boolean] => {
     if (q <= 0.0001) return [0, false];
     const per = perPal.get(no);
-    if (per) return [Math.max(1, Math.ceil(q / per - 1e-9)), false];
     const v = vol.get(no);
+    // Unidad PAL fiable: más de 1 ud (1 = valor de relleno en BC) y, si hay volumen, un pallet lleno al menos al 20 %
+    if (per && per > 1 && (!v || per * v >= 0.2 * palletM3)) return [Math.max(1, Math.ceil(q / per - 1e-9)), false];
     return [v ? Math.max(1, Math.ceil((q * v) / palletM3 - 1e-9)) : 1, true];
   };
 
