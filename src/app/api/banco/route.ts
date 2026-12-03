@@ -119,20 +119,34 @@ export async function POST(req: Request) {
     const cardDoubt = new Set<number>();
     // Tarjeta: la descripción de cada línea es el texto del extracto ("FREENOW*ED52KT-2 FREE-NOW.COM"), para que el
     // siguiente extracto lo encuentre en el historial (las de antes llevaban "MyTaxi Iberia S.L." o "C.C. Aschen")
-    if (!isBank) {
-      // Comercio de la tarjeta → cuenta, aprendido de los movimientos del extracto que ya están registrados en BC
-      // (ApiConfig banco:card-alias:<empresa>:<cuenta>; "FREENOW*ED52KT-2" → "freenow")
-      const aliasKey = `banco:card-alias:${companyId}:${bankNo}`;
-      const aliases: Record<string, { type: string; no: string; date: string }> = JSON.parse((await prisma.apiConfig.findUnique({ where: { key: aliasKey } }))?.config || '{}');
-      let learned = 0;
+    // Comercio → cuenta, aprendido de los movimientos del extracto que ya están registrados en BC (ApiConfig
+    // banco:card-alias:<empresa>:<cuenta>; "FREENOW*ED52KT-2" → "freenow"). En cuentas de banco solo para movimientos
+    // sin IBAN de contrapartida (extractos de tarjeta llevados como cuenta de banco: Amex 0001 de CRAZE Group AG, donde
+    // "SWISSCARD AECS GMBH" se registró a 99999999 con otra descripción y salía Swiss International Air Lines por la
+    // palabra "swiss"; feedback 03.12.2026)
+    const aliasKey = `banco:card-alias:${companyId}:${bankNo}`;
+    const aliases: Record<string, { type: string; no: string; date: string }> = JSON.parse((await prisma.apiConfig.findUnique({ where: { key: aliasKey } }))?.config || '{}');
+    let learned = 0;
+    for (const m of movements) {
+      if (isBank && m.iban) continue;
+      const es = (matched.get(m.idx) || []).filter(e => e.balNo && e.balNo !== bankNo);
+      const k = cardKey(m.purpose);
+      if (es.length !== 1 || !k) continue;
+      const prev = aliases[k];
+      if (!prev || prev.date <= m.date) { if (prev?.no !== es[0].balNo) learned++; aliases[k] = { type: es[0].balType, no: es[0].balNo, date: m.date }; }
+    }
+    if (learned) await prisma.apiConfig.upsert({ where: { key: aliasKey }, update: { config: JSON.stringify(aliases) }, create: { key: aliasKey, url: '', config: JSON.stringify(aliases) } });
+    if (isBank) {
+      // Lo registrado antes con el mismo texto manda sobre el parecido de palabras (no sobre una factura abierta aplicada)
       for (const m of movements) {
-        const es = (matched.get(m.idx) || []).filter(e => e.balNo && e.balNo !== bankNo);
-        const k = cardKey(m.purpose);
-        if (es.length !== 1 || !k) continue;
-        const prev = aliases[k];
-        if (!prev || prev.date <= m.date) { if (prev?.no !== es[0].balNo) learned++; aliases[k] = { type: es[0].balType, no: es[0].balNo, date: m.date }; }
+        if (matched.has(m.idx) || m.iban) continue;
+        const known = aliases[cardKey(m.purpose)];
+        const sg = suggestions.get(m.idx);
+        if (!known || sg?.lines.some(l => l.appliesToDocNo) || (sg?.lines.length === 1 && sg.lines[0].accountNo === known.no)) continue;
+        suggestions.set(m.idx, { documentNo: '', source: 'History', note: `${m.purpose} was posted to ${known.no} on ${known.date.split('-').reverse().join('.')}`, lines: [{ accountType: known.type as any, accountNo: known.no, accountName: '', description: m.purpose.substring(0, 100), amount: m.amount }] });
       }
-      if (learned) await prisma.apiConfig.upsert({ where: { key: aliasKey }, update: { config: JSON.stringify(aliases) }, create: { key: aliasKey, url: '', config: JSON.stringify(aliases) } });
+    }
+    if (!isBank) {
       const fallback = cardCatchAll(history, bankNo);
       for (const m of movements) {
         if (matched.has(m.idx)) continue;
