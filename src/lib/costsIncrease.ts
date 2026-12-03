@@ -13,6 +13,8 @@ import { logisticYear, INV_COLS } from '@/lib/logisticCost';
 //      Contenedor marítimo sin un coste: media de ese coste en los contenedores del mismo mes (si ninguno lo tiene, la
 //      del mes anterior más cercano con datos, hasta 3 meses). Mes = CONTAINER DATE.
 //      Contenedores sin factura enlazada (y costes sin contenedor): se reparten con el mix de BU del mes.
+//      Imputación a la venta (en la página): % = coste de importación / GOODS de los contenedores de la BU en los 12 meses
+//      hasta el mes de la venta (si la BU no tiene contenedores, el de todas), × coste del producto vendido.
 //      En el futuro el COGS se meterá en la app; solo cambiará cogsRows().
 //   3. Almacenaje: cuenta 6740 01 Lagerkosten de cada mes (2024: BWA DATEV; 2025: DATEV ene–nov + cierre JAB en dic;
 //      desde 2026: movimientos de la cuenta en BC; los años cerrados en el setting costsIncrease:storageFixed), repartida entre los artículos en stock a fin de ese mes según sus m³
@@ -178,11 +180,12 @@ const tok = (v: string) => (v.toUpperCase().match(/[A-Z]+|\d+/g) || []).sort().j
 export async function importData(ctx: BcContext, company: string, force = false): Promise<ImportData> {
   const file = await cogsRows();
   if (!file) return { computedAt: new Date().toISOString(), file: null, containers: [], unmatchedInvoices: [] };
-  return cached(`costsIncreaseImport3:${company}:${file.uploadedAt}`, 24 * HOUR, () => computeImport(ctx, file), force, { refreshAfterMs: 12 * HOUR });
+  return cached(`costsIncreaseImport4:${company}:${file.uploadedAt}`, 24 * HOUR, () => computeImport(ctx, file), force, { refreshAfterMs: 12 * HOUR });
 }
 
 async function computeImport(ctx: BcContext, file: CogsFile): Promise<ImportData> {
-  const fromMonth = `${FIRST_YEAR}-01`;
+  // Desde el año anterior al primero: el % de importación de cada venta usa los contenedores de los 12 meses previos
+  const fromMonth = `${FIRST_YEAR - 1}-01`;
   type C = { id: string; months: Map<string, number>; goods: number; costs: Record<Comp, number>; invs: Map<string, { goods: number; supplier: string }> };
   const cs = new Map<string, C>();
   for (const r of file.rows) {
@@ -224,7 +227,7 @@ async function computeImport(ctx: BcContext, file: CogsFile): Promise<ImportData
   for (const c of list) for (const k of c.invs.keys()) for (const [x] of keysOf(k)) allInvNos.add(x);
   const [headers, bus] = await Promise.all([
     bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/Posted_Purchase_Invoice_Excel`, {
-      $filter: `Posting_Date ge ${addDays(`${FIRST_YEAR}-01-01`, -150)}`, $select: 'No,Vendor_Invoice_No,Buy_from_Vendor_Name',
+      $filter: `Posting_Date ge ${addDays(`${FIRST_YEAR - 1}-01-01`, -150)}`, $select: 'No,Vendor_Invoice_No,Buy_from_Vendor_Name',
     }), ctx.token, 180_000),
     itemBus(ctx),
   ]);

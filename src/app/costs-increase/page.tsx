@@ -32,6 +32,7 @@ type Load<T> = { data: T | null; loading: boolean; error: string | null };
 type Agg = { sales: number; shipping: number; import: number; storage: number; product: number };
 const KINDS = [['shipping', 'Shipping logistics'], ['import', 'Import logistics'], ['storage', 'Storage'], ['product', 'Product cost']] as const;
 type Kind = typeof KINDS[number][0];
+const MIN_GOODS = 100_000;
 const zero = (): Agg => ({ sales: 0, shipping: 0, import: 0, storage: 0, product: 0 });
 const total = (a: Agg) => a.shipping + a.import + a.storage + a.product;
 
@@ -151,23 +152,54 @@ export default function CostsIncreasePage() {
   // Año en curso: hasta el último mes con el Logistic Cost cargado (lastMonth)
   const lastM = (y: number) => sales[y]?.data?.lastMonth ?? 12;
   const inMonths = (m: number, y: number) => m >= fromM && m <= toM && m <= lastM(y);
+  // Importación imputada a la venta: % = coste / GOODS de los contenedores de la BU en los 12 meses hasta el mes de la
+  // venta (si la BU tiene menos de MIN_GOODS, el % de todos los contenedores), aplicado al coste del producto vendido
+  const importRate = useMemo(() => {
+    const idx = (ym: string) => Number(ym.substring(0, 4)) * 12 + Number(ym.substring(5, 7)) - 1;
+    const acc = new Map<string, { cost: number; goods: number }>();   // `${bu}|${idx}`, bu '*' = todas
+    for (const c of imp.data?.containers || []) {
+      const cost = COMPS.reduce((t, k) => t + c.costs[k], 0);
+      const i = idx(c.month);
+      for (const [bu0, x] of Object.entries(c.bu)) {
+        for (const bu of [BUS.includes(bu0 as any) ? bu0 : '', '*']) {
+          const k = `${bu}|${i}`;
+          const a = acc.get(k) || { cost: 0, goods: 0 };
+          a.cost += cost * x; a.goods += Math.max(0, c.goods) * x;
+          acc.set(k, a);
+        }
+      }
+    }
+    const window = (bu: string, i: number) => {
+      let cost = 0, goods = 0;
+      for (let k = i - 11; k <= i; k++) { const a = acc.get(`${bu}|${k}`); if (a) { cost += a.cost; goods += a.goods; } }
+      return { cost, goods };
+    };
+    const cache = new Map<string, number>();
+    return (y: number, m: number, bu: string) => {
+      const key = `${y}|${m}|${bu}`;
+      if (cache.has(key)) return cache.get(key)!;
+      const i = y * 12 + m - 1;
+      let w = window(bu, i);
+      if (w.goods < MIN_GOODS) w = window('*', i);
+      const r = w.goods ? w.cost / w.goods : 0;
+      cache.set(key, r);
+      return r;
+    };
+  }, [imp.data]);
+
   const agg = useMemo(() => {
     const out: Record<number, Record<string, Agg>> = {};
     for (const y of years) out[y] = Object.fromEntries(BUS.map(b => [b, zero()]));
     for (const y of years) {
       const d = sales[y]?.data;
       if (!d) continue;
-      for (const [m, bu, s, p, l] of d.rows as [number, string, number, number, number][]) {
+      for (const [m, bu0, s, p, l] of d.rows as [number, string, number, number, number][]) {
         if (!inMonths(m, y)) continue;
-        const a = out[y][BUS.includes(bu as any) ? bu : ''];
+        const bu = BUS.includes(bu0 as any) ? bu0 : '';
+        const a = out[y][bu];
         a.sales += s; a.product += p; a.shipping += l;
+        a.import += p * importRate(y, m, bu);
       }
-    }
-    for (const c of imp.data?.containers || []) {
-      const y = Number(c.month.substring(0, 4));
-      if (!out[y] || !inMonths(Number(c.month.substring(5, 7)), y)) continue;
-      const cost = COMPS.reduce((t, k) => t + c.costs[k], 0);
-      for (const [bu, x] of Object.entries(c.bu)) out[y][BUS.includes(bu as any) ? bu : ''].import += cost * x;
     }
     for (const [ym, bu, v] of (stor.data?.rows || []) as [string, string, number][]) {
       const y = Number(ym.substring(0, 4));
@@ -176,7 +208,7 @@ export default function CostsIncreasePage() {
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sales, imp.data, stor.data, years, fromM, toM]);
+  }, [sales, imp.data, stor.data, years, fromM, toM, importRate]);
   const sumSel = (y: number, bus: Iterable<string>) => { const a = zero(); for (const b of bus) for (const k of Object.keys(a) as (keyof Agg)[]) a[k] += agg[y]?.[b]?.[k] || 0; return a; };
 
   const perEur = (a: Agg, k: Kind | 'total') => { const v = k === 'total' ? total(a) : a[k]; return a.sales ? v / a.sales : null; };
@@ -419,7 +451,8 @@ export default function CostsIncreasePage() {
                   <li>{t('Shipping logistics: Total Charges of each invoice from Logistic Cost, split among the Business Units of the invoice by their sales.')}
                     {years.some(y => sales[y]?.data?.logisticUnassigned) && <> {t('Charges of invoices not found in the LM go to "No BU": {list}.', { list: years.filter(y => sales[y]?.data?.logisticUnassigned).map(y => `${y} ${eur(sales[y].data!.logisticUnassigned)}`).join(', ') })}</>}
                   </li>
-                  <li>{t('Import logistics: Container + Import + Zoll + Service Log of each container in the COGS Excel (with the reassigned amounts, without the rows of container "Reassigned"), in the year and month of the CONTAINER DATE. Business Unit: items of the container\'s goods invoices (INVOICE NUMBER = Vendor Invoice No. in BC), weighted by GOODS.')}</li>
+                  <li>{t("Import logistics: Container + Import + Zoll + Service Log of each container in the COGS Excel (with the reassigned amounts, without the rows of container \"Reassigned\"). Business Unit of the container: items of its goods invoices (INVOICE NUMBER = Vendor Invoice No. in BC), weighted by GOODS. It is charged when the goods are sold, not when the container arrives: import cost ÷ GOODS of the Business Unit's containers in the 12 months up to the month of the sale (CONTAINER DATE; all containers if the Business Unit has less than €100k of goods), × the product cost of the sales.")}
+                    {' '}{t('Rate at the end of each year:')} {BUS.filter(b => sel.has(b) && b).map(b => `${b} ${years.map(y => pct(importRate(y, y === thisYear ? lastM(y) : 12, b) * 100, 1)).join(' / ')}`).join(' · ')}.</li>
                   <li>{t('Storage: account 6740 01 Lagerkosten of each month (2024: DATEV BWA; 2025: DATEV January–November and the JAB 2025 closing in December; from 2026: BC), split among the items in stock at the end of that month by their volume: stock in locations M+F and HUETTEMANN × m³ per unit (Cubage / Qty per Unit of Measure of the OUTER, INNER or PAL unit in BC).')}
                     {stor.data && stor.data.noVolume.length > 0 && <> {t('Items in stock without volume in BC are not charged ({n} at the end of the last month):', { n: stor.data.noVolume.length })} <span className="font-mono">{stor.data.noVolume.slice(0, 25).map(([no, q]) => `${no} (${num(q, 0)})`).join(', ')}{stor.data.noVolume.length > 25 ? '…' : ''}</span></>}
                   </li>
@@ -431,7 +464,7 @@ export default function CostsIncreasePage() {
               </Section>
 
               {imp.data?.file && (
-                <Section title={`${t('Containers')} (${contRows.length})`} source={t('Import costs per container of the selected months and Business Units · amber = estimated with the month average')}>
+                <Section title={`${t('Containers')} (${contRows.length})`} source={t('Import costs per container (month of arrival) of the selected months and Business Units; the report charges them on the sales with the 12-month rate · amber = estimated with the month average')}>
                   <button onClick={() => setShowCont(v => !v)} className="inline-flex items-center gap-1 text-sm font-semibold text-gray-700 hover:text-gray-900">
                     {showCont ? <ChevronDown size={14} /> : <ChevronRight size={14} />}{showCont ? t('Hide containers') : t('Show containers')}
                   </button>
