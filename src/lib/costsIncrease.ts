@@ -68,6 +68,8 @@ export type SalesYear = {
   logisticUnassigned: number;                        // Total Charges de facturas que no están en la LM
   logisticTotal: number[];                           // por mes: Total Charges de todas las facturas (también intercompañía)
   intercompany: { sales: number; product: number; logistic: number };   // lo excluido
+  // Por Shipment Method de la LM: [mes, BU, método, venta, coste Logistic Cost enlazado, Logistic_Cost de la LM]
+  byShipment: (string | number)[][];
   items: Record<string, number>;                     // artículo → venta del año (para el almacenaje por producto)
   // Año en curso: último mes con el Logistic Cost cargado (los meses finales en los que menos de la mitad de la venta
   // facturada desde M+F tiene coste de envío se excluyen de todo el informe); 12 en años cerrados
@@ -85,14 +87,14 @@ export async function salesYear(ctx: BcContext, company: string, year: number, f
   const today = new Date().toISOString().substring(0, 10);
   const closed = `${year}-12-31` < today;
   const fixed = (await readSetting<StorageFixed>(SHIPPING_FIXED_SETTING, {}))[String(year)];
-  return cached(`costsIncrease9:${company}:${year}:${fixed ? 'f' : 'bc'}`, closed ? 7 * 24 * HOUR : 24 * HOUR, () => computeSales(ctx, company, year, today, fixed), force,
+  return cached(`costsIncrease10:${company}:${year}:${fixed ? 'f' : 'bc'}`, closed ? 7 * 24 * HOUR : 24 * HOUR, () => computeSales(ctx, company, year, today, fixed), force,
     { refreshAfterMs: closed ? 7 * 24 * HOUR : HOUR });
 }
 
 async function computeSales(ctx: BcContext, company: string, year: number, today: string, fixed?: { source: string; months: number[] }): Promise<SalesYear> {
   const from = `${year}-01-01`;
   const to = `${year}-12-31` < today ? `${year}-12-31` : today;
-  const SELECT = 'Document_Type,Document_No,Document_Line_No,Posting_date,Type,No,Main_Item_CRZ,Component,Line_Amount_LCY,Net_Turnover,Total_Product_Cost,Quantity,Location_Code,Bill_to_Customer_No,Bill_to_Customer_Name,Customer_Dimension_Name,VAT_Bus_Posting_Group';
+  const SELECT = 'Document_Type,Document_No,Document_Line_No,Posting_date,Type,No,Main_Item_CRZ,Component,Line_Amount_LCY,Net_Turnover,Total_Product_Cost,Quantity,Location_Code,Bill_to_Customer_No,Bill_to_Customer_Name,Customer_Dimension_Name,VAT_Bus_Posting_Group,Shipment_Method_Code,Logistic_Cost';
   const [chunks, bus, logistic, cards, icSet] = await Promise.all([
     Promise.all(monthParts(from, to).map(([a, b]) => bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/${LM}`, {
       $filter: `Posting_date ge ${a} and Posting_date le ${b}`, $select: SELECT,
@@ -161,6 +163,9 @@ async function computeSales(ctx: BcContext, company: string, year: number, today
     return cells.get(k)!;
   };
   const docBu = new Map<string, Map<string, number>>();   // documento → BU → |venta|
+  const ship = new Map<string, [number, number, number]>();   // `${mes}|${BU}|${método}` → [venta, coste tabla, coste LM]
+  const shipCell = (m: number, bu: string, method: string) => { const k = `${m}|${bu}|${method}`; if (!ship.has(k)) ship.set(k, [0, 0, 0]); return ship.get(k)!; };
+  const docMethod = new Map<string, string>();
   const itemSales: Record<string, number> = {};
   const mfInv = new Map<string, { m: number; sales: number }>();   // factura → venta de líneas con location M+F
   // Display/BOM (Main Item) desglosado en componentes: se usan los componentes (con la BU de cada uno), pero su venta se
@@ -193,6 +198,10 @@ async function computeSales(ctx: BcContext, company: string, year: number, today
       if (cost) { est.amount += cost; est.sales += amount; est.lines++; } else est.noCost += amount;
     }
     c[1] += cost;
+    const method = s(r.Shipment_Method_Code) || '(blank)';
+    const sc = shipCell(m, bu, method);
+    sc[0] += amount; sc[2] += n(r.Logistic_Cost);
+    if (!docMethod.has(s(r.Document_No))) docMethod.set(s(r.Document_No), method);
     if (/item/i.test(s(r.Type)) && s(r.No)) itemSales[s(r.No)] = (itemSales[s(r.No)] || 0) + amount;
     const no = s(r.Document_No);
     if (/invoice/i.test(s(r.Document_Type)) && s(r.Location_Code) === 'M+F') {
@@ -218,8 +227,9 @@ async function computeSales(ctx: BcContext, company: string, year: number, today
     if (icDocs.has(String(inv[0])) && !docBu.has(String(inv[0]))) { ic.logistic += charges; continue; }
     const shares = docBu.get(String(inv[0]));
     const tot = shares ? [...shares.values()].reduce((a, b) => a + b, 0) : 0;
-    if (!shares || !tot) { cell(m, '')[2] += charges; logisticUnassigned += charges; continue; }
-    for (const [bu, v] of shares) cell(m, bu)[2] += charges * (v / tot);
+    if (!shares || !tot) { cell(m, '')[2] += charges; logisticUnassigned += charges; shipCell(m, '', '(not linked)')[1] += charges; continue; }
+    const method = docMethod.get(String(inv[0])) || '(blank)';
+    for (const [bu, v] of shares) { cell(m, bu)[2] += charges * (v / tot); shipCell(m, bu, method)[1] += charges * (v / tot); }
   }
 
   const rows = [...cells.entries()].map(([k, v]) => {
@@ -239,6 +249,7 @@ async function computeSales(ctx: BcContext, company: string, year: number, today
     while (lastMonth > 1 && coverage[lastMonth - 1] < MIN_COVERAGE) lastMonth--;
   }
   return { year, from, to, computedAt: new Date().toISOString(), rows, logisticUnassigned: r2(logisticUnassigned), items: itemSales,
+    byShipment: [...ship.entries()].map(([k, v]) => { const [m, bu, method] = k.split('|'); return [Number(m), bu, method, r2(v[0]), r2(v[1]), r2(v[2])]; }),
     logisticTotal: logisticTotal.map(r2), intercompany: { sales: r2(ic.sales), product: r2(ic.product), logistic: r2(ic.logistic) }, lastMonth, coverage, shippingGl, shippingSource,
     productEstimated: { amount: r2(est.amount), sales: r2(est.sales), lines: est.lines, noCost: r2(est.noCost), byRatio: r2(est.byRatio), byRatioSales: r2(est.byRatioSales) } };
 }

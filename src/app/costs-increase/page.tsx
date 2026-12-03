@@ -18,7 +18,7 @@ const BUS = ['CRAZE TOYS', 'COSMETICS', 'PUBLISHING', 'PASMO TOYS', ''] as const
 const COMPS = ['container', 'import', 'zoll', 'serviceLog'] as const;
 type Comp = typeof COMPS[number];
 type SalesYear = { year: number; from: string; to: string; computedAt: string; rows: (string | number)[][]; logisticUnassigned: number; items?: Record<string, number>; lastMonth?: number; coverage?: number[]; shippingGl?: number[]; shippingSource?: string; productEstimated?: { amount: number; sales: number; lines: number; noCost: number; byRatio?: number; byRatioSales?: number };
-  logisticTotal?: number[]; intercompany?: { sales: number; product: number; logistic: number } };
+  logisticTotal?: number[]; intercompany?: { sales: number; product: number; logistic: number }; byShipment?: (string | number)[][] };
 type StorageMonth = { month: string; cost: number; source: string; m3: number; units: number; unitsNoVol: number; skus: number; skusNoVol: number; pallets?: number; palletsEst?: number };
 type StorageData = {
   computedAt: string; months: StorageMonth[]; rows: (string | number)[][]; items: (string | number)[][];
@@ -440,6 +440,38 @@ export default function CostsIncreasePage() {
     return <span className={d > 0.005 ? 'text-[#C0392B]' : d < -0.005 ? 'text-[#2E7D4F]' : 'text-gray-500'}>{d > 0 ? '+' : ''}{num(d, digits)} pp{rel !== null && <span className="text-[11px] text-gray-500"> ({rel > 0 ? '+' : ''}{num(rel, 0)} %)</span>}</span>;
   };
 
+  // Venta y coste logístico por Shipment Method (LM, sin Main Item): coste de la LM (Logistic_Cost) si viene informado,
+  // si no el de Logistic Cost enlazado a cada factura
+  type ShipAgg = { sales: number; table: number; lm: number };
+  const shipAgg = useMemo(() => {
+    const out: Record<number, Record<string, ShipAgg>> = {};
+    for (const y of years) {
+      out[y] = {};
+      for (const [m, b0, method, sv, tb, lm] of (sales[y]?.data?.byShipment || []) as [number, string, string, number, number, number][]) {
+        const bu = BUS.includes(b0 as any) ? b0 : '';
+        if (!sel.has(bu) || !inMonths(m, y)) continue;
+        const a = out[y][method] = out[y][method] || { sales: 0, table: 0, lm: 0 };
+        a.sales += sv; a.table += tb; a.lm += lm;
+      }
+    }
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sales, sel, years, fromM, toM]);
+  const shipFromLm = (y: number) => Object.values(shipAgg[y] || {}).some(a => Math.abs(a.lm) > 0.5);
+  const shipCost = (y: number, a?: ShipAgg) => (a ? (shipFromLm(y) ? a.lm : a.table) : 0);
+  const shipTotal = (y: number) => Object.values(shipAgg[y] || {}).reduce((t, a) => ({ sales: t.sales + a.sales, cost: t.cost + shipCost(y, a) }), { sales: 0, cost: 0 });
+  const shipMethods = useMemo(() => [...new Set(years.flatMap(y => Object.keys(shipAgg[y] || {})))], [shipAgg, years]);
+  const lastY = years[years.length - 1];
+  const shipT = useSortable(shipMethods, {
+    method: m => m,
+    ...Object.fromEntries(years.flatMap(y => [
+      [`s${y}`, (m: string) => shipAgg[y]?.[m]?.sales ?? null],
+      [`p${y}`, (m: string) => { const t = shipTotal(y).sales; return t ? (shipAgg[y]?.[m]?.sales || 0) / t : null; }],
+      [`c${y}`, (m: string) => shipCost(y, shipAgg[y]?.[m]) || null],
+      [`r${y}`, (m: string) => { const a = shipAgg[y]?.[m]; return a?.sales ? shipCost(y, a) / a.sales : null; }],
+    ])),
+  } as Record<string, (m: string) => string | number | null>);
+
   const estCount = useMemo(() => {
     let n = 0, prev = 0, mix = 0, tariff = 0;
     for (const c of imp.data?.containers || []) {
@@ -576,6 +608,55 @@ export default function CostsIncreasePage() {
                     </tbody>
                   </table>
                 </div>
+              </Section>
+
+              <Section title={t('Sales and logistic cost by shipment method')}
+                source={`${[...sel].map(buLabel).join(' + ')} · ${t('LM without Main Item rows; logistic cost: {list}', { list: years.map(y => `${y} ${shipFromLm(y) ? t('Logistic Cost of the LM') : t('Logistic Cost table linked to each invoice')}`).join(', ') })}`}>
+                <div className="bg-white rounded-xl border border-gray-200 table-scroll">
+                  <table className="w-full text-sm">
+                    <thead className="bg-gray-50 border-b border-gray-200">
+                      <tr>
+                        <th className={`${th} text-left`} />
+                        {years.map(y => <th key={y} colSpan={4} className={`${th} text-center border-l border-gray-200`}>{yearLabel(y)}</th>)}
+                      </tr>
+                      <tr>
+                        <shipT.SortTh k="method" className={`${th} text-left`}>Shipment Method</shipT.SortTh>
+                        {years.flatMap(y => [
+                          <shipT.SortTh key={`s${y}`} k={`s${y}`} className={`${th} border-l border-gray-200`} right>{t('Net sales')}</shipT.SortTh>,
+                          <shipT.SortTh key={`p${y}`} k={`p${y}`} className={th} right>{t('% of sales')}</shipT.SortTh>,
+                          <shipT.SortTh key={`c${y}`} k={`c${y}`} className={th} right>{t('Logistic cost')}</shipT.SortTh>,
+                          <shipT.SortTh key={`r${y}`} k={`r${y}`} className={th} right>{t('€ per €')}</shipT.SortTh>,
+                        ])}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {shipT.sorted.map(m => (
+                        <tr key={m} className="border-t border-gray-100">
+                          <td className="py-1.5 px-2 font-semibold text-gray-900 whitespace-nowrap">{m === '(not linked)' ? t('(shipments without invoice)') : m === '(blank)' ? t('(no shipment method)') : m}</td>
+                          {years.flatMap(y => {
+                            const a = shipAgg[y]?.[m]; const tot = shipTotal(y).sales; const c = shipCost(y, a);
+                            return [
+                              <td key={`s${y}`} className={`${td} border-l border-gray-100`}>{a?.sales ? fmt.short(a.sales) : '–'}</td>,
+                              <td key={`p${y}`} className={td}>{a?.sales && tot ? pct((a.sales / tot) * 100, 1) : '–'}</td>,
+                              <td key={`c${y}`} className={td}>{c ? fmt.short(c) : '–'}</td>,
+                              <td key={`r${y}`} className={td}>{a?.sales && c ? eur(c / a.sales, 3) : '–'}</td>,
+                            ];
+                          })}
+                        </tr>
+                      ))}
+                      <tr className="border-t-2 border-gray-900 font-semibold">
+                        <td className="py-2 px-2">{t('Total')}</td>
+                        {years.flatMap(y => { const T = shipTotal(y); return [
+                          <td key={`s${y}`} className={`${td} border-l border-gray-100`}>{fmt.short(T.sales)}</td>,
+                          <td key={`p${y}`} className={td}>100 %</td>,
+                          <td key={`c${y}`} className={td}>{fmt.short(T.cost)}</td>,
+                          <td key={`r${y}`} className={td}>{T.sales ? eur(T.cost / T.sales, 3) : '–'}</td>,
+                        ]; })}
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p className="text-xs text-gray-500">{t('Logistic cost as charged by the carriers (Total Charges), without the scaling to account 6740 00 of the table above; shipments without invoice and invoices without LM go to "(shipments without invoice)".')}</p>
               </Section>
 
               <Section title={t('Import logistics and storage on the value of the goods imported')}

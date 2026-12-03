@@ -120,5 +120,15 @@ const costs: Record<string, string> = {
   "Storage split among items and Business Units by": "Reparto del almacenaje entre artículos y Business Units por",
   "each item takes at least one pallet place per warehouse (stock ÷ units per pallet, rounded up)": "cada artículo ocupa al menos un hueco de pallet por almacén (stock ÷ uds por pallet, redondeado hacia arriba)",
   "exact volume of the stock": "volumen exacto del stock",
+  "Sales and logistic cost by shipment method": "Venta y coste logístico por shipment method",
+  "LM without Main Item rows; logistic cost: {list}": "LM sin filas Main Item; coste logístico: {list}",
+  "Logistic Cost of the LM": "Logistic Cost de la LM",
+  "Logistic Cost table linked to each invoice": "tabla Logistic Cost enlazada a cada factura",
+  "% of sales": "% s/ venta",
+  "Logistic cost": "Coste logístico",
+  "€ per €": "€ por €",
+  "(shipments without invoice)": "(envíos sin factura)",
+  "(no shipment method)": "(sin shipment method)",
+  "Logistic cost as charged by the carriers (Total Charges), without the scaling to account 6740 00 of the table above; shipments without invoice and invoices without LM go to \"(shipments without invoice)\".": "Coste logístico tal como lo facturan los transportistas (Total Charges), sin el escalado a la cuenta 6740 00 de la tabla de arriba; los envíos sin factura y las facturas sin LM van a \"(envíos sin factura)\".",
 };
 export default costs;
