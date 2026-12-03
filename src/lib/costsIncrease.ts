@@ -143,11 +143,13 @@ export type ImportData = {
 
 const OCEAN = /^[A-Z]{4}\d{7}$/;
 const norm = (v: string) => v.toUpperCase().replace(/[^A-Z0-9]/g, '');
+// Mismo número con las partes en otro orden (SML-163-1955 = 1955-SML-163, como en Aduanas)
+const tok = (v: string) => (v.toUpperCase().match(/[A-Z]+|\d+/g) || []).sort().join('-');
 
 export async function importData(ctx: BcContext, company: string, force = false): Promise<ImportData> {
   const file = await cogsRows();
   if (!file) return { computedAt: new Date().toISOString(), file: null, containers: [], unmatchedInvoices: [] };
-  return cached(`costsIncreaseImport1:${company}:${file.uploadedAt}`, 24 * HOUR, () => computeImport(ctx, file), force, { refreshAfterMs: 12 * HOUR });
+  return cached(`costsIncreaseImport2:${company}:${file.uploadedAt}`, 24 * HOUR, () => computeImport(ctx, file), force, { refreshAfterMs: 12 * HOUR });
 }
 
 async function computeImport(ctx: BcContext, file: CogsFile): Promise<ImportData> {
@@ -182,7 +184,7 @@ async function computeImport(ctx: BcContext, file: CogsFile): Promise<ImportData
 
   // Facturas de compra registradas por Vendor Invoice No. y sus líneas de artículo
   const allInvNos = new Set<string>();
-  for (const c of list) for (const k of c.invs.keys()) allInvNos.add(norm(k));
+  for (const c of list) for (const k of c.invs.keys()) { allInvNos.add(norm(k)); allInvNos.add(tok(k)); }
   const [headers, bus] = await Promise.all([
     bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/Posted_Purchase_Invoice_Excel`, {
       $filter: `Posting_Date ge ${addDays(`${FIRST_YEAR}-01-01`, -150)}`, $select: 'No,Vendor_Invoice_No,Buy_from_Vendor_Name',
@@ -191,14 +193,15 @@ async function computeImport(ctx: BcContext, file: CogsFile): Promise<ImportData
   ]);
   const byVendorInv = new Map<string, { no: string; vendor: string }[]>();
   for (const h of headers) {
-    const k = norm(s(h.Vendor_Invoice_No));
-    if (!k || !allInvNos.has(k)) continue;
-    if (!byVendorInv.has(k)) byVendorInv.set(k, []);
-    byVendorInv.get(k)!.push({ no: s(h.No), vendor: s(h.Buy_from_Vendor_Name) });
+    for (const k of new Set([norm(s(h.Vendor_Invoice_No)), tok(s(h.Vendor_Invoice_No))])) {
+      if (!k || !allInvNos.has(k)) continue;
+      if (!byVendorInv.has(k)) byVendorInv.set(k, []);
+      byVendorInv.get(k)!.push({ no: s(h.No), vendor: s(h.Buy_from_Vendor_Name) });
+    }
   }
   const firstWord = (v: string) => v.toUpperCase().split(/\s+/)[0] || '';
   const pick = (invNo: string, supplier: string) => {
-    const cands = byVendorInv.get(norm(invNo)) || [];
+    const cands = byVendorInv.get(norm(invNo)) || byVendorInv.get(tok(invNo)) || [];
     if (cands.length <= 1) return cands[0]?.no || '';
     return (cands.find(c => firstWord(c.vendor) === firstWord(supplier)) || cands[0]).no;
   };
