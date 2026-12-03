@@ -131,5 +131,7 @@ const costs: Record<string, string> = {
   "(no shipment method)": "(sin shipment method)",
   "Logistic cost as charged by the carriers (Total Charges), without the scaling to account 6740 00 of the table above; shipments without invoice and invoices without LM go to \"(shipments without invoice)\".": "Coste logístico tal como lo facturan los transportistas (Total Charges), sin el escalado a la cuenta 6740 00 de la tabla de arriba; los envíos sin factura y las facturas sin LM van a \"(envíos sin factura)\".",
   "Logistic % of sales": "% logística s/ venta",
+  "All methods": "Todos los métodos",
+  "Total selected methods": "Total métodos seleccionados",
 };
 export default costs;

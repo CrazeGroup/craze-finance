@@ -457,16 +457,22 @@ export default function CostsIncreasePage() {
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sales, sel, years, fromM, toM]);
+  // Filtro de shipment methods (vacío = todos); se recuerda en el navegador
+  const [shipOff, setShipOff] = useState<Set<string>>(new Set());
+  useEffect(() => { try { const a = JSON.parse(store.get('costsIncrease:shipOff') || '[]'); if (Array.isArray(a)) setShipOff(new Set(a)); } catch { /* ignorar */ } }, []);
+  const changeShipOff = (n: Set<string>) => { setShipOff(n); store.set('costsIncrease:shipOff', JSON.stringify([...n])); };
   const shipFromLm = (y: number) => Object.values(shipAgg[y] || {}).some(a => Math.abs(a.lm) > 0.5);
   const shipCost = (y: number, a?: ShipAgg) => (a ? (shipFromLm(y) ? a.lm : a.table) : 0);
-  const shipTotal = (y: number) => Object.values(shipAgg[y] || {}).reduce((t, a) => ({ sales: t.sales + a.sales, cost: t.cost + shipCost(y, a) }), { sales: 0, cost: 0 });
+  const shipAll = (y: number) => Object.values(shipAgg[y] || {}).reduce((t, a) => t + a.sales, 0);
+  const shipTotal = (y: number) => Object.entries(shipAgg[y] || {}).filter(([m]) => !shipOff.has(m)).map(([, a]) => a).reduce((t, a) => ({ sales: t.sales + a.sales, cost: t.cost + shipCost(y, a) }), { sales: 0, cost: 0 });
   const shipMethods = useMemo(() => [...new Set(years.flatMap(y => Object.keys(shipAgg[y] || {})))], [shipAgg, years]);
   const lastY = years[years.length - 1];
-  const shipT = useSortable(shipMethods, {
+  const shipLabel = (m: string) => (m === '(not linked)' ? t('(shipments without invoice)') : m === '(blank)' ? t('(no shipment method)') : m);
+  const shipT = useSortable(shipMethods.filter(m => !shipOff.has(m)), {
     method: m => m,
     ...Object.fromEntries(years.flatMap(y => [
       [`s${y}`, (m: string) => shipAgg[y]?.[m]?.sales ?? null],
-      [`p${y}`, (m: string) => { const t = shipTotal(y).sales; return t ? (shipAgg[y]?.[m]?.sales || 0) / t : null; }],
+      [`p${y}`, (m: string) => { const t = shipAll(y); return t ? (shipAgg[y]?.[m]?.sales || 0) / t : null; }],
       [`c${y}`, (m: string) => shipCost(y, shipAgg[y]?.[m]) || null],
       [`r${y}`, (m: string) => { const a = shipAgg[y]?.[m]; return a?.sales ? shipCost(y, a) / a.sales : null; }],
     ])),
@@ -612,6 +618,16 @@ export default function CostsIncreasePage() {
 
               <Section title={t('Sales and logistic cost by shipment method')}
                 source={`${[...sel].map(buLabel).join(' + ')} · ${t('LM without Main Item rows; logistic cost: {list}', { list: years.map(y => `${y} ${shipFromLm(y) ? t('Logistic Cost of the LM') : t('Logistic Cost table linked to each invoice')}`).join(', ') })}`}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 mr-1">Shipment Method</span>
+                  {shipMethods.map(m => (
+                    <button key={m} onClick={() => { const n = new Set(shipOff); if (n.has(m)) n.delete(m); else if (shipMethods.filter(x => !n.has(x)).length > 1) n.add(m); changeShipOff(n); }}
+                      className={`px-3 py-1 rounded-full border text-xs font-semibold ${!shipOff.has(m) ? 'bg-gray-900 border-gray-900 text-white' : 'bg-white border-gray-300 text-gray-500 hover:bg-gray-50'}`}>
+                      {shipLabel(m)}
+                    </button>
+                  ))}
+                  {shipOff.size > 0 && <button onClick={() => changeShipOff(new Set())} className="text-xs text-gray-500 underline hover:text-gray-900 ml-1">{t('All methods')}</button>}
+                </div>
                 <div className="bg-white rounded-xl border border-gray-200 table-scroll">
                   <table className="w-full text-sm">
                     <thead className="bg-gray-50 border-b border-gray-200">
@@ -632,9 +648,9 @@ export default function CostsIncreasePage() {
                     <tbody>
                       {shipT.sorted.map(m => (
                         <tr key={m} className="border-t border-gray-100">
-                          <td className="py-1.5 px-2 font-semibold text-gray-900 whitespace-nowrap">{m === '(not linked)' ? t('(shipments without invoice)') : m === '(blank)' ? t('(no shipment method)') : m}</td>
+                          <td className="py-1.5 px-2 font-semibold text-gray-900 whitespace-nowrap">{shipLabel(m)}</td>
                           {years.flatMap(y => {
-                            const a = shipAgg[y]?.[m]; const tot = shipTotal(y).sales; const c = shipCost(y, a);
+                            const a = shipAgg[y]?.[m]; const tot = shipAll(y); const c = shipCost(y, a);
                             return [
                               <td key={`s${y}`} className={`${td} border-l border-gray-100`}>{a?.sales ? fmt.short(a.sales) : '–'}</td>,
                               <td key={`p${y}`} className={td}>{a?.sales && tot ? pct((a.sales / tot) * 100, 1) : '–'}</td>,
@@ -645,10 +661,10 @@ export default function CostsIncreasePage() {
                         </tr>
                       ))}
                       <tr className="border-t-2 border-gray-900 font-semibold">
-                        <td className="py-2 px-2">{t('Total')}</td>
-                        {years.flatMap(y => { const T = shipTotal(y); return [
+                        <td className="py-2 px-2">{shipOff.size ? t('Total selected methods') : t('Total')}</td>
+                        {years.flatMap(y => { const T = shipTotal(y); const all = shipAll(y); return [
                           <td key={`s${y}`} className={`${td} border-l border-gray-100`}>{fmt.short(T.sales)}</td>,
-                          <td key={`p${y}`} className={td}>100 %</td>,
+                          <td key={`p${y}`} className={td}>{all ? pct((T.sales / all) * 100, 1) : '–'}</td>,
                           <td key={`c${y}`} className={td}>{fmt.short(T.cost)}</td>,
                           <td key={`r${y}`} className={td} title={T.sales ? `${eur(T.cost / T.sales, 3)} / €` : ''}>{T.sales ? pct((T.cost / T.sales) * 100, 1) : '–'}</td>,
                         ]; })}
