@@ -1,4 +1,4 @@
-import { bcFetchAll, BcContext, odataUrl } from '@/lib/bcClient';
+import { bcFetchAll, bcFetchByEntryRanges, BcContext, odataUrl } from '@/lib/bcClient';
 import { cached, HOUR, readSetting } from '@/lib/reporting/cache';
 import { logisticYear, INV_COLS } from '@/lib/logisticCost';
 
@@ -14,7 +14,10 @@ import { logisticYear, INV_COLS } from '@/lib/logisticCost';
 //      del mes anterior más cercano con datos, hasta 3 meses). Mes = CONTAINER DATE.
 //      Contenedores sin factura enlazada (y costes sin contenedor): se reparten con el mix de BU del mes.
 //      En el futuro el COGS se meterá en la app; solo cambiará cogsRows().
-//   3. Producto: Total_Product_Cost de cada línea de la LM (Documents_LM_Components_Excel, sin filas Main Item).
+//   3. Almacenaje: cuenta 6740 01 Lagerkosten de cada mes (2024: BWA DATEV; 2025: DATEV ene–nov + cierre JAB en dic;
+//      desde 2026: movimientos de la cuenta en BC; los años cerrados en el setting costsIncrease:storageFixed), repartida entre los artículos en stock a fin de ese mes según sus m³
+//      (stock en almacén, sin TRANSIT ni FBA, × Cubage / Qty per UoM de su unidad OUTER, INNER o PAL).
+//   4. Producto: Total_Product_Cost de cada línea de la LM (Documents_LM_Components_Excel, sin filas Main Item).
 // Venta (base): Line_Amount_LCY de las líneas de la LM (facturas − abonos).
 
 export const FIRST_YEAR = 2024;
@@ -49,12 +52,13 @@ export type SalesYear = {
   year: number; from: string; to: string; computedAt: string;
   rows: (string | number)[][];                       // [mes 1-12, BU, ...SALES_COLS]
   logisticUnassigned: number;                        // Total Charges de facturas que no están en la LM
+  items: Record<string, number>;                     // artículo → venta del año (para el almacenaje por producto)
 };
 
 export async function salesYear(ctx: BcContext, company: string, year: number, force = false): Promise<SalesYear> {
   const today = new Date().toISOString().substring(0, 10);
   const closed = `${year}-12-31` < today;
-  return cached(`costsIncrease1:${company}:${year}`, closed ? 7 * 24 * HOUR : 24 * HOUR, () => computeSales(ctx, company, year, today), force,
+  return cached(`costsIncrease2:${company}:${year}`, closed ? 7 * 24 * HOUR : 24 * HOUR, () => computeSales(ctx, company, year, today), force,
     { refreshAfterMs: closed ? 7 * 24 * HOUR : HOUR });
 }
 
@@ -77,6 +81,7 @@ async function computeSales(ctx: BcContext, company: string, year: number, today
     return cells.get(k)!;
   };
   const docBu = new Map<string, Map<string, number>>();   // documento → BU → |venta|
+  const itemSales: Record<string, number> = {};
   for (const r of chunks.flat()) {
     if (r.Main_Item_CRZ === true) continue;
     if (!/invoice|credit/i.test(s(r.Document_Type))) continue;
@@ -85,6 +90,7 @@ async function computeSales(ctx: BcContext, company: string, year: number, today
     const c = cell(m, bu);
     c[0] += n(r.Line_Amount_LCY);
     c[1] += n(r.Total_Product_Cost);
+    if (/item/i.test(s(r.Type)) && s(r.No)) itemSales[s(r.No)] = (itemSales[s(r.No)] || 0) + n(r.Line_Amount_LCY);
     const no = s(r.Document_No);
     if (!docBu.has(no)) docBu.set(no, new Map());
     const d = docBu.get(no)!;
@@ -108,7 +114,8 @@ async function computeSales(ctx: BcContext, company: string, year: number, today
     const [m, bu] = k.split('|');
     return [Number(m), bu, ...v.map(r2)];
   }).sort((a, b) => (a[0] as number) - (b[0] as number) || String(a[1]).localeCompare(String(b[1])));
-  return { year, from, to, computedAt: new Date().toISOString(), rows, logisticUnassigned: r2(logisticUnassigned) };
+  for (const k of Object.keys(itemSales)) itemSales[k] = r2(itemSales[k]);
+  return { year, from, to, computedAt: new Date().toISOString(), rows, logisticUnassigned: r2(logisticUnassigned), items: itemSales };
 }
 
 // ---------- Importación (Excel COGS) ----------
@@ -304,5 +311,143 @@ async function computeImport(ctx: BcContext, file: CogsFile): Promise<ImportData
   return {
     computedAt: new Date().toISOString(), file: { name: file.name, uploadedAt: file.uploadedAt, by: file.by },
     containers: out, unmatchedInvoices: [...new Set(unmatched)].sort(),
+  };
+}
+
+// ---------- Almacenaje (cuenta 6740 01 Lagerkosten) ----------
+
+export const STORAGE_ACCOUNT = '6740 01';
+// Años cerrados con el coste mensual fuera de BC (cierre del asesor): setting costsIncrease:storageFixed
+// { año: { source, months[12] } }, guardado con POST /api/costs-increase {storageFixed}. Los demás años salen de BC.
+export type StorageFixed = Record<string, { source: string; months: number[] }>;
+export const STORAGE_FIXED_SETTING = 'costsIncrease:storageFixed';
+// Ubicaciones que no son almacén propio: mercancía en camino y stock en Amazon (FBA, lo cobra Amazon)
+const NOT_STORED = /TRANSIT|FBA/i;
+const UOM_ORDER = ['OUTER', 'INNER', 'PAL'];
+
+export type StorageMonth = {
+  month: string; cost: number; source: string;
+  m3: number;                // m³ en almacén a fin de mes (artículos con volumen)
+  units: number; unitsNoVol: number; skus: number; skusNoVol: number;
+};
+export type StorageData = {
+  computedAt: string;
+  months: StorageMonth[];
+  rows: (string | number)[][];                     // [YYYY-MM, BU, coste]
+  items: (string | number)[][];                    // [artículo, año, coste, m³ medio a fin de mes]
+  info: Record<string, [string, string]>;          // artículo → [descripción, BU]
+  noVolume: [string, number][];                    // artículos sin volumen en stock a fin del último mes: [artículo, uds]
+};
+
+export async function storageData(ctx: BcContext, company: string, force = false): Promise<StorageData> {
+  const fixed = await readSetting<StorageFixed>(STORAGE_FIXED_SETTING, {});
+  const ver = Object.keys(fixed).sort().join('-') || 'bc';
+  return cached(`costsIncreaseStorage1:${company}:${ver}`, 24 * HOUR, () => computeStorage(ctx), force, { refreshAfterMs: 12 * HOUR });
+}
+
+async function computeStorage(ctx: BcContext): Promise<StorageData> {
+  const today = new Date().toISOString().substring(0, 10);
+  const thisYear = Number(today.substring(0, 4));
+  const fixed = await readSetting<StorageFixed>(STORAGE_FIXED_SETTING, {});
+  const bcFrom = `${Math.max(FIRST_YEAR - 1, ...Object.keys(fixed).map(Number)) + 1}-01-01`;
+  const [gl, uoms, bus, names] = await Promise.all([
+    bcFetchAll(odataUrl(`${ctx.apiBase}/generalLedgerEntries`, {
+      $filter: `accountNumber eq '${STORAGE_ACCOUNT}' and postingDate ge ${bcFrom}`, $select: 'postingDate,debitAmount,creditAmount',
+    }), ctx.token, 120_000),
+    Promise.all(UOM_ORDER.map(code => bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/Item_Units_of_Measure_Excel`, {
+      $filter: `Code eq '${code}'`, $select: 'Item_No,Code,Qty_per_Unit_of_Measure,Cubage',
+    }), ctx.token, 120_000).catch(() => [] as any[]))),
+    itemBus(ctx),
+    bcFetchAll(odataUrl(`${ctx.apiBase}/items`, { $select: 'number,displayName' }), ctx.token, 120_000),
+  ]);
+
+  // Coste por mes
+  const cost = new Map<string, { cost: number; source: string }>();
+  for (const [y, f] of Object.entries(fixed)) f.months.forEach((v, i) => cost.set(`${y}-${String(i + 1).padStart(2, '0')}`, { cost: v, source: f.source }));
+  for (const e of gl) {
+    const m = s(e.postingDate).substring(0, 7);
+    const c = cost.get(m) || { cost: 0, source: 'BC' };
+    c.cost += n(e.debitAmount) - n(e.creditAmount);
+    cost.set(m, c);
+  }
+  // Meses desde FIRST_YEAR hasta el último con coste (como mucho el mes en curso)
+  const months: string[] = [];
+  for (let y = FIRST_YEAR; y <= thisYear; y++) for (let m = 1; m <= 12; m++) {
+    const ym = `${y}-${String(m).padStart(2, '0')}`;
+    if (ym <= today.substring(0, 7)) months.push(ym);
+  }
+  while (months.length && !cost.get(months[months.length - 1])?.cost) months.pop();
+  if (!months.length) return { computedAt: new Date().toISOString(), months: [], rows: [], items: [], info: {}, noVolume: [] };
+  const lastEnd = (() => { const [y, m] = months[months.length - 1].split('-').map(Number); return new Date(Date.UTC(y, m, 0)).toISOString().substring(0, 10); })();
+
+  // m³ por unidad base: la primera unidad con volumen en el orden OUTER, INNER, PAL
+  const vol = new Map<string, number>();
+  for (const list of uoms) for (const u of list) {
+    const no = s(u.Item_No);
+    if (vol.has(no) || !(n(u.Cubage) > 0) || !(n(u.Qty_per_Unit_of_Measure) > 0)) continue;
+    vol.set(no, n(u.Cubage) / n(u.Qty_per_Unit_of_Measure));
+  }
+
+  // Stock por artículo a fin de cada mes (Item Ledger Entries, sin TRANSIT/FBA)
+  const ile = await bcFetchByEntryRanges(`${ctx.odataCompanyBase}/Item_Ledger_Entries_Excel`, ctx.token, 'Entry_No',
+    'Entry_No,Posting_Date,Item_No,Location_Code,Quantity', `Posting_Date le ${lastEnd}`, 12, 180_000);
+  const idxOf = (d: string) => Math.max(0, (Number(d.substring(0, 4)) - FIRST_YEAR) * 12 + Number(d.substring(5, 7)) - 1);
+  const stock = new Map<string, Float64Array>();
+  for (const e of ile) {
+    const q = n(e.Quantity);
+    if (!q || NOT_STORED.test(s(e.Location_Code))) continue;
+    const no = s(e.Item_No);
+    if (!stock.has(no)) stock.set(no, new Float64Array(months.length));
+    const i = idxOf(s(e.Posting_Date));
+    if (i < months.length) stock.get(no)![i] += q;
+  }
+  for (const a of stock.values()) for (let i = 1; i < a.length; i++) a[i] += a[i - 1];
+
+  // Reparto del coste de cada mes por m³
+  const outMonths: StorageMonth[] = [];
+  const cells = new Map<string, number>();                      // `${mes}|${BU}` → coste
+  const perItem = new Map<string, { cost: number; m3: number; n: number }>();   // `${artículo}|${año}`
+  months.forEach((ym, i) => {
+    let m3 = 0, units = 0, unitsNoVol = 0, skus = 0, skusNoVol = 0;
+    for (const [no, a] of stock) {
+      if (a[i] <= 0.0001) continue;
+      units += a[i]; skus++;
+      const v = vol.get(no);
+      if (v) m3 += a[i] * v; else { unitsNoVol += a[i]; skusNoVol++; }
+    }
+    const c = cost.get(ym) || { cost: 0, source: 'BC' };
+    outMonths.push({ month: ym, cost: r2(c.cost), source: c.source, m3: Math.round(m3 * 10) / 10, units: Math.round(units), unitsNoVol: Math.round(unitsNoVol), skus, skusNoVol });
+    if (!m3) return;
+    for (const [no, a] of stock) {
+      const v = vol.get(no);
+      if (!v || a[i] <= 0.0001) continue;
+      const itemM3 = a[i] * v;
+      const x = c.cost * (itemM3 / m3);
+      const k = `${ym}|${bus.get(no) || ''}`;
+      cells.set(k, (cells.get(k) || 0) + x);
+      const ik = `${no}|${ym.substring(0, 4)}`;
+      const it = perItem.get(ik) || { cost: 0, m3: 0, n: 0 };
+      it.cost += x; it.m3 += itemM3; it.n++;
+      perItem.set(ik, it);
+    }
+  });
+  // Meses del año con coste, para el m³ medio
+  const monthsInYear = (y: string) => outMonths.filter(m => m.month.startsWith(y) && m.m3).length || 1;
+
+  const nameOf = new Map(names.map((i: any) => [s(i.number), s(i.displayName)]));
+  const info: Record<string, [string, string]> = {};
+  const items = [...perItem.entries()].map(([k, v]) => {
+    const [no, y] = k.split('|');
+    info[no] = [nameOf.get(no) || '', bus.get(no) || ''];
+    return [no, Number(y), r2(v.cost), Math.round((v.m3 / monthsInYear(y)) * 1000) / 1000];
+  });
+  const last = months.length - 1;
+  const noVolume = [...stock.entries()].filter(([no, a]) => a[last] > 0.0001 && !vol.has(no))
+    .map(([no, a]) => [no, Math.round(a[last])] as [string, number]).sort((a, b) => b[1] - a[1]);
+  for (const [no] of noVolume) info[no] = info[no] || [nameOf.get(no) || '', bus.get(no) || ''];
+  return {
+    computedAt: new Date().toISOString(), months: outMonths,
+    rows: [...cells.entries()].map(([k, v]) => { const [m, bu] = k.split('|'); return [m, bu, r2(v)]; }),
+    items, info, noVolume,
   };
 }

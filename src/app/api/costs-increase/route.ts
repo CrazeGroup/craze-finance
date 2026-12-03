@@ -3,8 +3,8 @@ import { cookies } from 'next/headers';
 import { getBcContext } from '@/lib/bcClient';
 import { getSession } from '@/lib/auth';
 import { logAction } from '@/lib/logger';
-import { writeSetting } from '@/lib/reporting/cache';
-import { COGS_SETTING, CogsFile, CogsRow, FIRST_YEAR, importData, salesYear } from '@/lib/costsIncrease';
+import { readSetting, writeSetting } from '@/lib/reporting/cache';
+import { COGS_SETTING, CogsFile, CogsRow, FIRST_YEAR, importData, salesYear, storageData, STORAGE_FIXED_SETTING, StorageFixed } from '@/lib/costsIncrease';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -12,7 +12,9 @@ export const maxDuration = 300;
 // Costs Increase Revision (CRAZE GmbH):
 //   GET ?part=sales&year=YYYY[&force=1] → venta, coste del producto y envío por mes × BU (src/lib/costsIncrease.ts)
 //   GET ?part=import[&force=1]          → contenedores del Excel COGS con sus costes de importación y reparto por BU
+//   GET ?part=storage[&force=1]         → Lagerkosten (6740 01) por mes repartidos por m³ en stock entre artículos y BU
 //   POST {name, rows}                   → guarda el Excel COGS ya leído en el navegador
+//   POST {storageFixed: {año: {source, months[12]}}} → Lagerkosten mensual de años cerrados (fuera de BC)
 async function company() {
   return (await cookies()).get('craze_selected_company')?.value || 'CRAZE';
 }
@@ -25,6 +27,7 @@ export async function GET(req: Request) {
     const force = searchParams.get('force') === '1';
     const ctx = await getBcContext(c);
     if (searchParams.get('part') === 'import') return NextResponse.json(await importData(ctx, c, force));
+    if (searchParams.get('part') === 'storage') return NextResponse.json(await storageData(ctx, c, force));
     const year = Number(searchParams.get('year')) || new Date().getFullYear();
     if (year < FIRST_YEAR || year > new Date().getFullYear()) return NextResponse.json({ error: `Invalid year (from ${FIRST_YEAR})` }, { status: 400 });
     return NextResponse.json(await salesYear(ctx, c, year, force));
@@ -36,7 +39,18 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
-    const { name, rows } = await req.json();
+    const body = await req.json();
+    if (body?.storageFixed && typeof body.storageFixed === 'object') {
+      const cur = await readSetting<StorageFixed>(STORAGE_FIXED_SETTING, {});
+      for (const [y, f] of Object.entries<any>(body.storageFixed)) {
+        if (!/^\d{4}$/.test(y) || !Array.isArray(f?.months) || f.months.length !== 12) return NextResponse.json({ error: `Invalid storage year ${y}` }, { status: 400 });
+        cur[y] = { source: String(f.source || ''), months: f.months.map((v: any) => Number(v) || 0) };
+      }
+      await writeSetting(STORAGE_FIXED_SETTING, cur);
+      await logAction('Costs Increase Revision: storage costs saved', Object.keys(body.storageFixed).join(', '), 'CRAZE');
+      return NextResponse.json({ ok: true, years: Object.keys(cur) });
+    }
+    const { name, rows } = body;
     if (!Array.isArray(rows) || !rows.length) return NextResponse.json({ error: 'The file has no rows of the COST OF GOODS sheet.' }, { status: 400 });
     const clean: CogsRow[] = rows.map((r: any[]) => [
       ...r.slice(0, 7).map(v => (v == null ? '' : String(v))),
