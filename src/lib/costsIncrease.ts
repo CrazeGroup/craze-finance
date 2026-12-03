@@ -149,7 +149,7 @@ const tok = (v: string) => (v.toUpperCase().match(/[A-Z]+|\d+/g) || []).sort().j
 export async function importData(ctx: BcContext, company: string, force = false): Promise<ImportData> {
   const file = await cogsRows();
   if (!file) return { computedAt: new Date().toISOString(), file: null, containers: [], unmatchedInvoices: [] };
-  return cached(`costsIncreaseImport2:${company}:${file.uploadedAt}`, 24 * HOUR, () => computeImport(ctx, file), force, { refreshAfterMs: 12 * HOUR });
+  return cached(`costsIncreaseImport3:${company}:${file.uploadedAt}`, 24 * HOUR, () => computeImport(ctx, file), force, { refreshAfterMs: 12 * HOUR });
 }
 
 async function computeImport(ctx: BcContext, file: CogsFile): Promise<ImportData> {
@@ -183,8 +183,16 @@ async function computeImport(ctx: BcContext, file: CogsFile): Promise<ImportData
   }).filter(c => c.month >= fromMonth);
 
   // Facturas de compra registradas por Vendor Invoice No. y sus líneas de artículo
+  // Claves de búsqueda, de la más exacta a la más laxa; las laxas exigen el mismo proveedor (primera palabra):
+  // número tal cual, partes en otro orden, letras + número principal (SML-163-1955 escrito por SML-162-1955 en BC)
+  // y solo el número principal (GT1628 = 1628 de GT International)
+  const keysOf = (v: string): [string, boolean][] => {
+    const main = (v.match(/\d+/g) || []).sort((x, y) => y.length - x.length)[0] || '';
+    const letters = (v.toUpperCase().match(/[A-Z]+/g) || []).join('');
+    return [[norm(v), false], [tok(v), false], ...(main.length >= 3 ? [[`L:${letters}|${main}`, true], [`D:${main}`, true]] as [string, boolean][] : [])];
+  };
   const allInvNos = new Set<string>();
-  for (const c of list) for (const k of c.invs.keys()) { allInvNos.add(norm(k)); allInvNos.add(tok(k)); }
+  for (const c of list) for (const k of c.invs.keys()) for (const [x] of keysOf(k)) allInvNos.add(x);
   const [headers, bus] = await Promise.all([
     bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/Posted_Purchase_Invoice_Excel`, {
       $filter: `Posting_Date ge ${addDays(`${FIRST_YEAR}-01-01`, -150)}`, $select: 'No,Vendor_Invoice_No,Buy_from_Vendor_Name',
@@ -193,20 +201,25 @@ async function computeImport(ctx: BcContext, file: CogsFile): Promise<ImportData
   ]);
   const byVendorInv = new Map<string, { no: string; vendor: string }[]>();
   for (const h of headers) {
-    for (const k of new Set([norm(s(h.Vendor_Invoice_No)), tok(s(h.Vendor_Invoice_No))])) {
+    for (const [k] of keysOf(s(h.Vendor_Invoice_No))) {
       if (!k || !allInvNos.has(k)) continue;
       if (!byVendorInv.has(k)) byVendorInv.set(k, []);
       byVendorInv.get(k)!.push({ no: s(h.No), vendor: s(h.Buy_from_Vendor_Name) });
     }
   }
-  const firstWord = (v: string) => v.toUpperCase().split(/\s+/)[0] || '';
-  const pick = (invNo: string, supplier: string) => {
-    const cands = byVendorInv.get(norm(invNo)) || byVendorInv.get(tok(invNo)) || [];
-    if (cands.length <= 1) return cands[0]?.no || '';
-    return (cands.find(c => firstWord(c.vendor) === firstWord(supplier)) || cands[0]).no;
+  const firstWord = (v: string) => (v.toUpperCase().match(/[A-Z0-9]+/g) || [''])[0];
+  // Facturas candidatas (las del mismo proveedor primero)
+  const candidates = (invNo: string, supplier: string): string[] => {
+    for (const [k, strict] of keysOf(invNo)) {
+      let list = byVendorInv.get(k) || [];
+      if (strict) list = list.filter(c => firstWord(c.vendor) === firstWord(supplier));
+      if (!list.length) continue;
+      return [...list].sort((x, y) => Number(firstWord(y.vendor) === firstWord(supplier)) - Number(firstWord(x.vendor) === firstWord(supplier))).map(c => c.no);
+    }
+    return [];
   };
   const docs = new Set<string>();
-  for (const c of list) for (const [k, v] of c.invs) { const no = pick(k, v.supplier); if (no) docs.add(no); }
+  for (const c of list) for (const [k, v] of c.invs) for (const no of candidates(k, v.supplier)) docs.add(no);
   const docList = [...docs];
   const batches: string[][] = [];
   for (let i = 0; i < docList.length; i += 15) batches.push(docList.slice(i, i + 15));
@@ -233,8 +246,10 @@ async function computeImport(ctx: BcContext, file: CogsFile): Promise<ImportData
     const acc = new Map<string, number>();
     let matched = 0;
     for (const [k, v] of c.invs) {
-      const d = docShares.get(pick(k, v.supplier));
-      const tot = d ? [...d.values()].reduce((a, b) => a + b, 0) : 0;
+      // La primera candidata con líneas de artículo (p. ej. una factura repetida con punto al final sin líneas)
+      const sum = (m?: Map<string, number>) => (m ? [...m.values()].reduce((a, b) => a + b, 0) : 0);
+      const d = candidates(k, v.supplier).map(no => docShares.get(no)).find(m => sum(m) > 0);
+      const tot = sum(d);
       if (!d || !tot) { unmatched.push(k); continue; }
       matched++;
       for (const [bu, x] of d) acc.set(bu, (acc.get(bu) || 0) + Math.abs(v.goods) * (x / tot));
