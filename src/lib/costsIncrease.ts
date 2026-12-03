@@ -68,14 +68,14 @@ const MIN_COVERAGE = 0.5;
 export async function salesYear(ctx: BcContext, company: string, year: number, force = false): Promise<SalesYear> {
   const today = new Date().toISOString().substring(0, 10);
   const closed = `${year}-12-31` < today;
-  return cached(`costsIncrease3:${company}:${year}`, closed ? 7 * 24 * HOUR : 24 * HOUR, () => computeSales(ctx, company, year, today), force,
+  return cached(`costsIncrease4:${company}:${year}`, closed ? 7 * 24 * HOUR : 24 * HOUR, () => computeSales(ctx, company, year, today), force,
     { refreshAfterMs: closed ? 7 * 24 * HOUR : HOUR });
 }
 
 async function computeSales(ctx: BcContext, company: string, year: number, today: string): Promise<SalesYear> {
   const from = `${year}-01-01`;
   const to = `${year}-12-31` < today ? `${year}-12-31` : today;
-  const SELECT = 'Document_Type,Document_No,Posting_date,Type,No,Main_Item_CRZ,Line_Amount_LCY,Total_Product_Cost,Location_Code';
+  const SELECT = 'Document_Type,Document_No,Document_Line_No,Posting_date,Type,No,Main_Item_CRZ,Component,Line_Amount_LCY,Total_Product_Cost,Location_Code';
   const [chunks, bus, logistic] = await Promise.all([
     Promise.all(monthParts(from, to).map(([a, b]) => bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/${LM}`, {
       $filter: `Posting_date ge ${a} and Posting_date le ${b}`, $select: SELECT,
@@ -93,24 +93,36 @@ async function computeSales(ctx: BcContext, company: string, year: number, today
   const docBu = new Map<string, Map<string, number>>();   // documento → BU → |venta|
   const itemSales: Record<string, number> = {};
   const mfInv = new Map<string, { m: number; sales: number }>();   // factura → venta de líneas con location M+F
+  // Display/BOM (Main Item) desglosado en componentes: se usan los componentes (con la BU de cada uno), pero su venta se
+  // escala para que sume lo facturado en la línea del Main Item (a veces los componentes suman más o menos)
+  const lineKey = (r: any) => `${s(r.Document_Type)}|${s(r.Document_No)}|${s(r.Document_Line_No)}`;
+  const bom = new Map<string, { main: number; comp: number }>();
+  for (const r of chunks.flat()) {
+    if (r.Main_Item_CRZ !== true && r.Component !== true) continue;
+    const g = bom.get(lineKey(r)) || { main: 0, comp: 0 };
+    if (r.Main_Item_CRZ === true) g.main += n(r.Line_Amount_LCY); else g.comp += n(r.Line_Amount_LCY);
+    bom.set(lineKey(r), g);
+  }
   for (const r of chunks.flat()) {
     if (r.Main_Item_CRZ === true) continue;
     if (!/invoice|credit/i.test(s(r.Document_Type))) continue;
     const m = Number(s(r.Posting_date).substring(5, 7));
     const bu = /item/i.test(s(r.Type)) ? bus.get(s(r.No)) || '' : '';
+    const g = r.Component === true ? bom.get(lineKey(r)) : undefined;
+    const amount = g && g.comp && g.main ? n(r.Line_Amount_LCY) * (g.main / g.comp) : n(r.Line_Amount_LCY);
     const c = cell(m, bu);
-    c[0] += n(r.Line_Amount_LCY);
+    c[0] += amount;
     c[1] += n(r.Total_Product_Cost);
-    if (/item/i.test(s(r.Type)) && s(r.No)) itemSales[s(r.No)] = (itemSales[s(r.No)] || 0) + n(r.Line_Amount_LCY);
+    if (/item/i.test(s(r.Type)) && s(r.No)) itemSales[s(r.No)] = (itemSales[s(r.No)] || 0) + amount;
     const no = s(r.Document_No);
     if (/invoice/i.test(s(r.Document_Type)) && s(r.Location_Code) === 'M+F') {
       const x = mfInv.get(no) || { m, sales: 0 };
-      x.sales += n(r.Line_Amount_LCY);
+      x.sales += amount;
       mfInv.set(no, x);
     }
     if (!docBu.has(no)) docBu.set(no, new Map());
     const d = docBu.get(no)!;
-    d.set(bu, (d.get(bu) || 0) + Math.abs(n(r.Line_Amount_LCY)));
+    d.set(bu, (d.get(bu) || 0) + Math.abs(amount));
   }
 
   // Envío: Total Charges de cada factura, repartido por la venta de cada BU en la factura
