@@ -82,5 +82,13 @@ const costs: Record<string, string> = {
   "Import costs ÷ GOODS of the containers that arrived in each year (CONTAINER DATE) · selected months and Business Units · this is the rate that the report applies to the product cost of the sales": "Costes de importación ÷ GOODS de los contenedores llegados en cada año (CONTAINER DATE) · meses y Business Units seleccionados · es la tasa que el informe aplica al coste de producto de lo vendido",
   "€ per container": "€ por contenedor",
   "Net sales and product cost: every line of the sales invoices and credit memos (Documents LM Components; Main Item rows replaced by their components): Net Turnover (sales after bonus, rebates and skonto) and Total Product Cost; Business Unit of the line item. Intercompany customers are excluded (payment method INTERGROUP, name \"CRAZE …\", dimension Craze Intercompany or VAT group INTERCOMPANY), with their product cost and shipping: {list}.": "Venta neta y coste de producto: cada línea de las facturas y abonos de venta (Documents LM Components; las filas Main Item se sustituyen por sus componentes): Net Turnover (venta después de bonus, rappels y skonto) y Total Product Cost; Business Unit del artículo de la línea. Se excluyen los clientes intercompañía (forma de pago INTERGROUP, nombre \"CRAZE …\", dimensión Craze Intercompany o grupo IVA INTERCOMPANY), con su coste de producto y su envío: {list}.",
+  "Purchase price evolution": "Evolución del precio de compra",
+  "Purchases of each year (selected months and Business Units), independent of the sales: Item Ledger Entries of type Purchase, cost in EUR (with assigned item charges and exchange rate). Price change = average price per unit of each item vs the previous year, same items, weighted by the units of the year.": "Compras de cada año (meses y Business Units seleccionados), independiente de la venta: Item Ledger Entries de tipo Purchase, coste en EUR (con los cargos de artículo asignados y el tipo de cambio). Variación de precio = precio medio por unidad de cada artículo frente al año anterior, mismos artículos, ponderado por las unidades del año.",
+  "Loading the purchases…": "Cargando las compras…",
+  "Purchases": "Compras",
+  "Price vs previous year": "Precio vs año anterior",
+  "Index": "Índice",
+  "Compared purchases": "Compras comparadas",
+  "Share of the purchases of the year in items also bought the previous year": "Parte de las compras del año en artículos que también se compraron el año anterior",
 };
 export default costs;

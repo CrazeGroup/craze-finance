@@ -4,7 +4,7 @@ import { getBcContext } from '@/lib/bcClient';
 import { getSession } from '@/lib/auth';
 import { logAction } from '@/lib/logger';
 import { readSetting, writeSetting } from '@/lib/reporting/cache';
-import { COGS_SETTING, CogsFile, CogsRow, FIRST_YEAR, importData, salesYear, SHIPPING_FIXED_SETTING, storageData, STORAGE_FIXED_SETTING, StorageFixed } from '@/lib/costsIncrease';
+import { COGS_SETTING, CogsFile, CogsRow, FIRST_YEAR, importData, purchaseData, salesYear, SHIPPING_FIXED_SETTING, storageData, STORAGE_FIXED_SETTING, StorageFixed } from '@/lib/costsIncrease';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -13,6 +13,7 @@ export const maxDuration = 300;
 //   GET ?part=sales&year=YYYY[&force=1] → venta, coste del producto y envío por mes × BU (src/lib/costsIncrease.ts)
 //   GET ?part=import[&force=1]          → contenedores del Excel COGS con sus costes de importación y reparto por BU
 //   GET ?part=storage[&force=1]         → Lagerkosten (6740 01) por mes repartidos por m³ en stock entre artículos y BU
+//   GET ?part=purchases[&force=1]       → entradas de compra por mes × artículo (evolución del precio de compra)
 //   POST {name, rows}                   → guarda el Excel COGS ya leído en el navegador
 //   POST {storageFixed | shippingFixed: {año: {source, months[12]}}} → 6740 01 / 6740 00 mensual de años cerrados
 async function company() {
@@ -28,6 +29,7 @@ export async function GET(req: Request) {
     const ctx = await getBcContext(c);
     if (searchParams.get('part') === 'import') return NextResponse.json(await importData(ctx, c, force));
     if (searchParams.get('part') === 'storage') return NextResponse.json(await storageData(ctx, c, force));
+    if (searchParams.get('part') === 'purchases') return NextResponse.json(await purchaseData(ctx, c, force));
     const year = Number(searchParams.get('year')) || new Date().getFullYear();
     if (year < FIRST_YEAR || year > new Date().getFullYear()) return NextResponse.json({ error: `Invalid year (from ${FIRST_YEAR})` }, { status: 400 });
     return NextResponse.json(await salesYear(ctx, c, year, force));

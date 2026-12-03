@@ -30,6 +30,7 @@ type Container = {
 };
 type ImportData = { computedAt: string; file: { name: string; uploadedAt: string; by: string } | null; containers: Container[]; unmatchedInvoices: string[]; zollFactor?: number | null };
 type Load<T> = { data: T | null; loading: boolean; error: string | null };
+type PurchaseData = { computedAt: string; rows: (string | number)[][]; info: Record<string, [string, string]> };
 type Agg = { sales: number; shipping: number; import: number; storage: number; product: number };
 const KINDS = [['shipping', 'Shipping logistics'], ['import', 'Import logistics'], ['storage', 'Storage'], ['product', 'Product cost']] as const;
 type Kind = typeof KINDS[number][0];
@@ -98,6 +99,7 @@ export default function CostsIncreasePage() {
   const [showStI, setShowStI] = useState(false);
   const [stYear, setStYear] = useState(new Date().getFullYear());
   const [stor, setStor] = useState<Load<StorageData>>({ data: null, loading: true, error: null });
+  const [purch, setPurch] = useState<Load<PurchaseData>>({ data: null, loading: true, error: null });
   const [sales, setSales] = useState<Record<number, Load<SalesYear>>>({});
   const [imp, setImp] = useState<Load<ImportData>>({ data: null, loading: true, error: null });
   const [reload, setReload] = useState({ n: 0, force: false });
@@ -133,6 +135,10 @@ export default function CostsIncreasePage() {
     fetch(`/api/costs-increase?part=storage${force ? '&force=1' : ''}`, { cache: 'no-store' })
       .then(async r => { const d = await r.json(); setStor(r.ok && !d.error ? { data: d, loading: false, error: null } : { data: null, loading: false, error: d.error || `HTTP ${r.status}` }); })
       .catch(e => setStor({ data: null, loading: false, error: e.message }));
+    setPurch(s => ({ ...s, loading: true, error: null }));
+    fetch(`/api/costs-increase?part=purchases${force ? '&force=1' : ''}`, { cache: 'no-store' })
+      .then(async r => { const d = await r.json(); setPurch(r.ok && !d.error ? { data: d, loading: false, error: null } : { data: null, loading: false, error: d.error || `HTTP ${r.status}` }); })
+      .catch(e => setPurch({ data: null, loading: false, error: e.message }));
   }, [reload, isGmbh, years, thisYear]);
 
   const onFile = async (f: File) => {
@@ -314,6 +320,57 @@ export default function CostsIncreasePage() {
     bu: b => buLabel(b), ...Object.fromEntries(years.map(y => [`y${y}`, (b: string) => { const v = impVal[y]?.[b]; return v?.goods ? ivTot(v) / v.goods : null; }])),
   } as Record<string, (b: string) => string | number | null>);
 
+  // Evolución del precio de compra: compras de cada año (meses elegidos), independiente de la venta. Variación = precio
+  // medio por unidad de cada artículo frente al del año anterior, mismos artículos, ponderado por las unidades del año
+  type PAgg = { cost: number; units: number; items: number; common: number; p1: number; p0: number };
+  const purchAgg = useMemo(() => {
+    const d = purch.data;
+    const out: Record<number, Record<string, PAgg>> = {};
+    if (!d) return out;
+    const byItem = new Map<string, { q: number; c: number }>();   // `${año}|${artículo}`
+    for (const [ym, no, q, c] of d.rows as [string, string, number, number][]) {
+      const m = Number(ym.substring(5, 7));
+      if (m < fromM || m > toM) continue;
+      const k = `${ym.substring(0, 4)}|${no}`;
+      const x = byItem.get(k) || { q: 0, c: 0 };
+      x.q += q; x.c += c;
+      byItem.set(k, x);
+    }
+    for (const [k, x] of byItem) {
+      const [ys, no] = k.split('|');
+      const y = Number(ys);
+      if (y < FIRST_YEAR || x.q <= 0 || x.c <= 0) continue;
+      const bu0 = d.info[no]?.[1] || '';
+      const bu = BUS.includes(bu0 as any) ? bu0 : '';
+      out[y] = out[y] || {};
+      const a = out[y][bu] = out[y][bu] || { cost: 0, units: 0, items: 0, common: 0, p1: 0, p0: 0 };
+      a.cost += x.c; a.units += x.q; a.items++;
+      const prev = byItem.get(`${y - 1}|${no}`);
+      if (prev && prev.q > 0 && prev.c > 0) { a.common += x.c; a.p1 += x.c; a.p0 += x.q * (prev.c / prev.q); }
+    }
+    return out;
+  }, [purch.data, fromM, toM]);
+  const pSum = (y: number, bus: string[]) => {
+    const a: PAgg = { cost: 0, units: 0, items: 0, common: 0, p1: 0, p0: 0 };
+    for (const b of bus) { const x = purchAgg[y]?.[b]; if (!x) continue; for (const k of Object.keys(a) as (keyof PAgg)[]) a[k] += x[k]; }
+    return a;
+  };
+  const pChange = (a: PAgg) => (a.p0 ? a.p1 / a.p0 - 1 : null);
+  type PRow = { y: number; a: PAgg };
+  const pRows: PRow[] = years.map(y => ({ y, a: pSum(y, BUS.filter(b => sel.has(b))) }));
+  const pt = useSortable(pRows, {
+    y: r => r.y, cost: r => r.a.cost, units: r => r.a.units, items: r => r.a.items,
+    change: r => pChange(r.a), coverage: r => (r.a.cost ? r.a.common / r.a.cost : null),
+  });
+  const ptBu = useSortable(BUS.filter(b => sel.has(b)), {
+    bu: b => buLabel(b), ...Object.fromEntries(years.map(y => [`y${y}`, (b: string) => { const x = purchAgg[y]?.[b]; return x ? pChange(x) : null; }])),
+  } as Record<string, (b: string) => string | number | null>);
+  const pIndex = (upTo: number) => {   // índice acumulado desde el primer año (base 100)
+    let idx = 100;
+    for (const y of years) { if (y === years[0] || y > upTo) continue; const c = pChange(pSum(y, BUS.filter(b => sel.has(b)))); if (c !== null) idx *= 1 + c; }
+    return idx;
+  };
+
   const estCount = useMemo(() => {
     let n = 0, prev = 0, mix = 0, tariff = 0;
     for (const c of imp.data?.containers || []) {
@@ -484,6 +541,66 @@ export default function CostsIncreasePage() {
                   </table>
                 </div>
                 <p className="text-xs text-gray-500">* {t('{year} up to {date}.', { year: thisYear, date: cutEnd ? fmt.date(cutEnd) : '' })} {t('"No BU" = lines without item or items without Business Unit in BC.')}</p>
+              </Section>
+
+              <Section title={t('Purchase price evolution')} source={t('Purchases of each year (selected months and Business Units), independent of the sales: Item Ledger Entries of type Purchase, cost in EUR (with assigned item charges and exchange rate). Price change = average price per unit of each item vs the previous year, same items, weighted by the units of the year.')}>
+                {purch.error ? <ErrorBox message={tx(purch.error)} /> : !purch.data ? <Loading text={t('Loading the purchases…')} /> : (
+                  <>
+                    <div className="bg-white rounded-xl border border-gray-200 table-scroll">
+                      <table className="w-full text-sm">
+                        <thead className="bg-gray-50 border-b border-gray-200">
+                          <tr>
+                            <pt.SortTh k="y" className={`${th} text-left`}>{t('Year')}</pt.SortTh>
+                            <pt.SortTh k="cost" className={th} right>{t('Purchases')}</pt.SortTh>
+                            <pt.SortTh k="units" className={th} right>{t('Units')}</pt.SortTh>
+                            <pt.SortTh k="items" className={th} right>{t('Items')}</pt.SortTh>
+                            <pt.SortTh k="change" className={th} right>{t('Price vs previous year')}</pt.SortTh>
+                            <th className={th}>{t('Index')} ({years[0]} = 100)</th>
+                            <pt.SortTh k="coverage" className={th} right>{t('Compared purchases')}</pt.SortTh>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {pt.sorted.map(r => {
+                            const c = pChange(r.a);
+                            return (
+                              <tr key={r.y} className="border-t border-gray-100">
+                                <td className="py-1.5 px-2 font-semibold text-gray-900 whitespace-nowrap">{yearLabel(r.y)}</td>
+                                <td className={td}>{eur(r.a.cost)}</td>
+                                <td className={td}>{num(r.a.units, 0)}</td>
+                                <td className={td}>{num(r.a.items, 0)}</td>
+                                <td className={`${td} font-semibold ${c !== null && c > 0.0005 ? 'text-[#C0392B]' : c !== null && c < -0.0005 ? 'text-[#2E7D4F]' : ''}`}>{c === null ? '–' : `${c > 0 ? '+' : ''}${pct(c * 100, 1)}`}</td>
+                                <td className={td}>{num(pIndex(r.y), 1)}</td>
+                                <td className={td} title={t('Share of the purchases of the year in items also bought the previous year')}>{r.a.cost ? pct((r.a.common / r.a.cost) * 100, 0) : '–'}</td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className="bg-white rounded-xl border border-gray-200 table-scroll">
+                      <table className="w-full text-sm">
+                        <thead className="bg-gray-50 border-b border-gray-200">
+                          <tr>
+                            <ptBu.SortTh k="bu" className={`${th} text-left`}>{t('Price vs previous year')} · Business Unit</ptBu.SortTh>
+                            {years.map(y => <ptBu.SortTh key={y} k={`y${y}`} className={th} right>{yearLabel(y)}</ptBu.SortTh>)}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {ptBu.sorted.map(b => (
+                            <tr key={b || 'none'} className="border-t border-gray-100">
+                              <td className="py-1.5 px-2 font-semibold text-gray-900 whitespace-nowrap">{buLabel(b)}</td>
+                              {years.map(y => {
+                                const x = purchAgg[y]?.[b]; const c = x ? pChange(x) : null;
+                                return <td key={y} className={`${td} ${c !== null && c > 0.0005 ? 'text-[#C0392B]' : c !== null && c < -0.0005 ? 'text-[#2E7D4F]' : ''}`}
+                                  title={x ? `${t('Purchases')} ${eur(x.cost)} · ${t('Compared purchases')} ${x.cost ? pct((x.common / x.cost) * 100, 0) : '–'}` : ''}>{c === null ? '–' : `${c > 0 ? '+' : ''}${pct(c * 100, 1)}`}</td>;
+                              })}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
               </Section>
 
               <Section title={t('How it is calculated')}>
