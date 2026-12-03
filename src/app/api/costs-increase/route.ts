@@ -4,7 +4,7 @@ import { getBcContext } from '@/lib/bcClient';
 import { getSession } from '@/lib/auth';
 import { logAction } from '@/lib/logger';
 import { readSetting, writeSetting } from '@/lib/reporting/cache';
-import { COGS_SETTING, CogsFile, CogsRow, FIRST_YEAR, importData, salesYear, storageData, STORAGE_FIXED_SETTING, StorageFixed } from '@/lib/costsIncrease';
+import { COGS_SETTING, CogsFile, CogsRow, FIRST_YEAR, importData, salesYear, SHIPPING_FIXED_SETTING, storageData, STORAGE_FIXED_SETTING, StorageFixed } from '@/lib/costsIncrease';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -14,7 +14,7 @@ export const maxDuration = 300;
 //   GET ?part=import[&force=1]          → contenedores del Excel COGS con sus costes de importación y reparto por BU
 //   GET ?part=storage[&force=1]         → Lagerkosten (6740 01) por mes repartidos por m³ en stock entre artículos y BU
 //   POST {name, rows}                   → guarda el Excel COGS ya leído en el navegador
-//   POST {storageFixed: {año: {source, months[12]}}} → Lagerkosten mensual de años cerrados (fuera de BC)
+//   POST {storageFixed | shippingFixed: {año: {source, months[12]}}} → 6740 01 / 6740 00 mensual de años cerrados
 async function company() {
   return (await cookies()).get('craze_selected_company')?.value || 'CRAZE';
 }
@@ -40,14 +40,15 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    if (body?.storageFixed && typeof body.storageFixed === 'object') {
-      const cur = await readSetting<StorageFixed>(STORAGE_FIXED_SETTING, {});
-      for (const [y, f] of Object.entries<any>(body.storageFixed)) {
-        if (!/^\d{4}$/.test(y) || !Array.isArray(f?.months) || f.months.length !== 12) return NextResponse.json({ error: `Invalid storage year ${y}` }, { status: 400 });
+    for (const [field, setting, label] of [['storageFixed', STORAGE_FIXED_SETTING, 'storage'], ['shippingFixed', SHIPPING_FIXED_SETTING, 'shipping']] as const) {
+      if (!body?.[field] || typeof body[field] !== 'object') continue;
+      const cur = await readSetting<StorageFixed>(setting, {});
+      for (const [y, f] of Object.entries<any>(body[field])) {
+        if (!/^\d{4}$/.test(y) || !Array.isArray(f?.months) || f.months.length !== 12) return NextResponse.json({ error: `Invalid ${label} year ${y}` }, { status: 400 });
         cur[y] = { source: String(f.source || ''), months: f.months.map((v: any) => Number(v) || 0) };
       }
-      await writeSetting(STORAGE_FIXED_SETTING, cur);
-      await logAction('Costs Increase Revision: storage costs saved', Object.keys(body.storageFixed).join(', '), 'CRAZE');
+      await writeSetting(setting, cur);
+      await logAction(`Costs Increase Revision: ${label} costs saved`, Object.keys(body[field]).join(', '), 'CRAZE');
       return NextResponse.json({ ok: true, years: Object.keys(cur) });
     }
     const { name, rows } = body;

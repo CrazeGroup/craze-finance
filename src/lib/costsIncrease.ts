@@ -3,8 +3,10 @@ import { cached, HOUR, readSetting } from '@/lib/reporting/cache';
 import { logisticYear, INV_COLS } from '@/lib/logisticCost';
 
 // Costs Increase Revision (/costs-increase, CRAZE GmbH): coste por euro facturado, por Business Unit y año, de
-//   1. Envío (logística de salida): Total Charges de cada factura según Logistic Cost (src/lib/logisticCost.ts),
-//      repartido entre las BU de la factura según su venta (líneas de la LM).
+//   1. Envío (logística de salida): cuenta 6740 00 Ausgangsfrachten de cada mes (años cerrados: setting
+//      costsIncrease:shippingFixed; resto: BC), repartida entre BU como el Total Charges de Logistic Cost de ese mes
+//      (src/lib/logisticCost.ts; cada factura según la venta de cada BU en ella). La tabla no recoge todo el flete
+//      (Amazon, REWE Logistics, otras agencias, abonos de M+F…), por eso el total sale de la cuenta.
 //   2. Importación: Container + Import + Zoll + Service Log de cada contenedor del Excel COGS (hoja COST OF GOODS, subido
 //      en la página; setting costsIncrease:cogs). Sin las filas con contenedor "Reassigned" (sus importes ya están
 //      repartidos por contenedor en las columnas "… REASSIGNED", que se suman a Service Log y Container).
@@ -22,7 +24,9 @@ import { logisticYear, INV_COLS } from '@/lib/logisticCost';
 //   3. Almacenaje: cuenta 6740 01 Lagerkosten de cada mes (2024: BWA DATEV; 2025: DATEV ene–nov + cierre JAB en dic;
 //      desde 2026: movimientos de la cuenta en BC; los años cerrados en el setting costsIncrease:storageFixed), repartida entre los artículos en stock a fin de ese mes según sus m³
 //      (stock en las locations M+F y HUETTEMANN, × Cubage / Qty per UoM de su unidad OUTER, INNER o PAL).
-//   4. Producto: Total_Product_Cost de cada línea de la LM (Documents_LM_Components_Excel, sin filas Main Item).
+//   4. Producto: Total_Product_Cost de cada línea de la LM (Documents_LM_Components_Excel, sin filas Main Item). Líneas de
+//      artículo con venta y sin coste: cantidad × coste unitario medio del artículo en sus otras líneas del año (si no
+//      tiene, el Unit Cost de la ficha).
 // Venta (base): Line_Amount_LCY de las líneas de la LM (facturas − abonos).
 
 export const FIRST_YEAR = 2024;
@@ -62,27 +66,54 @@ export type SalesYear = {
   // facturada desde M+F tiene coste de envío se excluyen de todo el informe); 12 en años cerrados
   lastMonth: number;
   coverage: number[];                                // por mes: % de la venta facturada desde M+F con coste de envío
+  productEstimated: { amount: number; sales: number; lines: number; noCost: number };   // coste estimado de líneas sin coste
+  shippingGl: number[];                              // por mes: cuenta 6740 00 Ausgangsfrachten
+  shippingSource: string;
 };
+export const SHIPPING_ACCOUNT = '6740 00';
+export const SHIPPING_FIXED_SETTING = 'costsIncrease:shippingFixed';
 const MIN_COVERAGE = 0.5;
 
 export async function salesYear(ctx: BcContext, company: string, year: number, force = false): Promise<SalesYear> {
   const today = new Date().toISOString().substring(0, 10);
   const closed = `${year}-12-31` < today;
-  return cached(`costsIncrease4:${company}:${year}`, closed ? 7 * 24 * HOUR : 24 * HOUR, () => computeSales(ctx, company, year, today), force,
+  const fixed = (await readSetting<StorageFixed>(SHIPPING_FIXED_SETTING, {}))[String(year)];
+  return cached(`costsIncrease6:${company}:${year}:${fixed ? 'f' : 'bc'}`, closed ? 7 * 24 * HOUR : 24 * HOUR, () => computeSales(ctx, company, year, today, fixed), force,
     { refreshAfterMs: closed ? 7 * 24 * HOUR : HOUR });
 }
 
-async function computeSales(ctx: BcContext, company: string, year: number, today: string): Promise<SalesYear> {
+async function computeSales(ctx: BcContext, company: string, year: number, today: string, fixed?: { source: string; months: number[] }): Promise<SalesYear> {
   const from = `${year}-01-01`;
   const to = `${year}-12-31` < today ? `${year}-12-31` : today;
-  const SELECT = 'Document_Type,Document_No,Document_Line_No,Posting_date,Type,No,Main_Item_CRZ,Component,Line_Amount_LCY,Total_Product_Cost,Location_Code';
-  const [chunks, bus, logistic] = await Promise.all([
+  const SELECT = 'Document_Type,Document_No,Document_Line_No,Posting_date,Type,No,Main_Item_CRZ,Component,Line_Amount_LCY,Total_Product_Cost,Quantity,Location_Code';
+  const [chunks, bus, logistic, cards] = await Promise.all([
     Promise.all(monthParts(from, to).map(([a, b]) => bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/${LM}`, {
       $filter: `Posting_date ge ${a} and Posting_date le ${b}`, $select: SELECT,
     }), ctx.token, 180_000))),
     itemBus(ctx),
     logisticYear(ctx, company, year),
+    bcFetchAll(odataUrl(`${ctx.apiBase}/items`, { $select: 'number,unitCost' }), ctx.token, 120_000)
+      .then(rows => new Map(rows.map((i: any) => [s(i.number), n(i.unitCost)] as [string, number]))).catch(() => new Map<string, number>()),
   ]);
+  // Coste unitario medio de cada artículo en las líneas del año que sí tienen coste
+  const unitAcc = new Map<string, { cost: number; qty: number }>();
+  for (const r of chunks.flat()) {
+    if (r.Main_Item_CRZ === true || !/item/i.test(s(r.Type)) || !n(r.Total_Product_Cost) || !n(r.Quantity)) continue;
+    const u = unitAcc.get(s(r.No)) || { cost: 0, qty: 0 };
+    u.cost += Math.abs(n(r.Total_Product_Cost)); u.qty += Math.abs(n(r.Quantity));
+    unitAcc.set(s(r.No), u);
+  }
+  const est = { amount: 0, sales: 0, lines: 0, noCost: 0 };
+  // Cuenta 6740 00 por mes
+  let shippingGl: number[] = Array(12).fill(0), shippingSource = 'BC';
+  if (fixed) { shippingGl = fixed.months.slice(0, 12); shippingSource = fixed.source; }
+  else {
+    const gl = await bcFetchAll(odataUrl(`${ctx.apiBase}/generalLedgerEntries`, {
+      $filter: `accountNumber eq '${SHIPPING_ACCOUNT}' and postingDate ge ${from} and postingDate le ${year}-12-31`, $select: 'postingDate,debitAmount,creditAmount',
+    }), ctx.token, 120_000);
+    for (const e of gl) shippingGl[Number(s(e.postingDate).substring(5, 7)) - 1] += n(e.debitAmount) - n(e.creditAmount);
+    shippingGl = shippingGl.map(r2);
+  }
 
   const cells = new Map<string, number[]>();   // `${mes}|${bu}` → SALES_COLS
   const cell = (m: number, bu: string) => {
@@ -112,7 +143,15 @@ async function computeSales(ctx: BcContext, company: string, year: number, today
     const amount = g && g.comp && g.main ? n(r.Line_Amount_LCY) * (g.main / g.comp) : n(r.Line_Amount_LCY);
     const c = cell(m, bu);
     c[0] += amount;
-    c[1] += n(r.Total_Product_Cost);
+    let cost = n(r.Total_Product_Cost);
+    if (!cost && amount && /item/i.test(s(r.Type)) && n(r.Quantity)) {
+      const u = unitAcc.get(s(r.No));
+      const unit = u?.qty ? u.cost / u.qty : cards.get(s(r.No)) || 0;
+      // Mismo signo que la venta (factura +, abono −), como el Total_Product_Cost de la LM
+      cost = Math.sign(amount) * Math.abs(n(r.Quantity)) * unit;
+      if (cost) { est.amount += cost; est.sales += amount; est.lines++; } else est.noCost += amount;
+    }
+    c[1] += cost;
     if (/item/i.test(s(r.Type)) && s(r.No)) itemSales[s(r.No)] = (itemSales[s(r.No)] || 0) + amount;
     const no = s(r.Document_No);
     if (/invoice/i.test(s(r.Document_Type)) && s(r.Location_Code) === 'M+F') {
@@ -154,7 +193,8 @@ async function computeSales(ctx: BcContext, company: string, year: number, today
     lastMonth = Number(to.substring(5, 7));
     while (lastMonth > 1 && coverage[lastMonth - 1] < MIN_COVERAGE) lastMonth--;
   }
-  return { year, from, to, computedAt: new Date().toISOString(), rows, logisticUnassigned: r2(logisticUnassigned), items: itemSales, lastMonth, coverage };
+  return { year, from, to, computedAt: new Date().toISOString(), rows, logisticUnassigned: r2(logisticUnassigned), items: itemSales, lastMonth, coverage, shippingGl, shippingSource,
+    productEstimated: { amount: r2(est.amount), sales: r2(est.sales), lines: est.lines, noCost: r2(est.noCost) } };
 }
 
 // ---------- Importación (Excel COGS) ----------

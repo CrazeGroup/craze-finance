@@ -17,7 +17,7 @@ const FIRST_YEAR = 2024;
 const BUS = ['CRAZE TOYS', 'COSMETICS', 'PUBLISHING', 'PASMO TOYS', ''] as const;
 const COMPS = ['container', 'import', 'zoll', 'serviceLog'] as const;
 type Comp = typeof COMPS[number];
-type SalesYear = { year: number; from: string; to: string; computedAt: string; rows: (string | number)[][]; logisticUnassigned: number; items?: Record<string, number>; lastMonth?: number; coverage?: number[] };
+type SalesYear = { year: number; from: string; to: string; computedAt: string; rows: (string | number)[][]; logisticUnassigned: number; items?: Record<string, number>; lastMonth?: number; coverage?: number[]; shippingGl?: number[]; shippingSource?: string; productEstimated?: { amount: number; sales: number; lines: number; noCost: number } };
 type StorageMonth = { month: string; cost: number; source: string; m3: number; units: number; unitsNoVol: number; skus: number; skusNoVol: number };
 type StorageData = {
   computedAt: string; months: StorageMonth[]; rows: (string | number)[][]; items: (string | number)[][];
@@ -193,11 +193,16 @@ export default function CostsIncreasePage() {
     for (const y of years) {
       const d = sales[y]?.data;
       if (!d) continue;
+      // Envío: cuenta 6740 00 del mes, repartida como el Total Charges de Logistic Cost del mes (sin él, por la venta)
+      const tableM = Array(13).fill(0), salesM = Array(13).fill(0);
+      for (const [m, , s, , l] of d.rows as [number, string, number, number, number][]) { tableM[m] += l; salesM[m] += s; }
       for (const [m, bu0, s, p, l] of d.rows as [number, string, number, number, number][]) {
         if (!inMonths(m, y)) continue;
         const bu = BUS.includes(bu0 as any) ? bu0 : '';
         const a = out[y][bu];
-        a.sales += s; a.product += p; a.shipping += l;
+        const gl = d.shippingGl?.[m - 1];
+        a.sales += s; a.product += p;
+        a.shipping += gl == null ? l : tableM[m] ? l * (gl / tableM[m]) : salesM[m] ? gl * (s / salesM[m]) : 0;
         a.import += p * importRate(y, m, bu);
       }
     }
@@ -447,8 +452,13 @@ export default function CostsIncreasePage() {
                     months: cutMonths.map(m => fmt.monthCode(m)).join(', '),
                     pct: cutMonths.map(m => pct((lastYear?.coverage?.[Number(m.substring(5, 7)) - 1] || 0) * 100, 0)).join(' / '),
                   })}</li>}
-                  <li>{t('Net sales and product cost: every line of the sales invoices and credit memos (Documents LM Components, without Main Item rows): Line Amount LCY and Total Product Cost; Business Unit of the line item.')}</li>
-                  <li>{t('Shipping logistics: Total Charges of each invoice from Logistic Cost, split among the Business Units of the invoice by their sales.')}
+                  <li>{t('Net sales and product cost: every line of the sales invoices and credit memos (Documents LM Components, without Main Item rows): Line Amount LCY and Total Product Cost; Business Unit of the line item.')}
+                    {' '}{t('Item lines with sales but without product cost in the LM get quantity × the average unit cost of the item in its other lines of the year (else the Unit Cost of the item card): {list}.', {
+                      list: years.map(y => { const e = sales[y]?.data?.productEstimated; return e ? `${y} ${eur(e.amount)} ${t('on {sales} of sales', { sales: eur(e.sales) })}` : ''; }).filter(Boolean).join(', '),
+                    })}</li>
+                  <li>{t('Shipping logistics: account 6740 00 Ausgangsfrachten of each month (2024: DATEV BWA; 2025: DATEV January–November and the JAB 2025 closing in December; from 2026: BC), split among the Business Units like the Total Charges of Logistic Cost of that month (each invoice by the sales of each Business Unit on it). The Logistic Cost table does not have all the freight (Amazon, REWE Logistics, other carriers, M+F credit memos): it covers {list}.', {
+                      list: years.map(y => { const d = sales[y]?.data; if (!d?.shippingGl) return ''; const L = lastM(y); let tb = 0, gl = 0; for (const r of d.rows as [number, string, number, number, number][]) if (r[0] <= L) tb += r[4]; for (let i = 0; i < L; i++) gl += d.shippingGl[i]; return gl ? `${y} ${pct((tb / gl) * 100, 0)}` : ''; }).filter(Boolean).join(', '),
+                    })}
                     {years.some(y => sales[y]?.data?.logisticUnassigned) && <> {t('Charges of invoices not found in the LM go to "No BU": {list}.', { list: years.filter(y => sales[y]?.data?.logisticUnassigned).map(y => `${y} ${eur(sales[y].data!.logisticUnassigned)}`).join(', ') })}</>}
                   </li>
                   <li>{t("Import logistics: Container + Import + Zoll + Service Log of each container in the COGS Excel (with the reassigned amounts, without the rows of container \"Reassigned\"). Business Unit of the container: items of its goods invoices (INVOICE NUMBER = Vendor Invoice No. in BC), weighted by GOODS. It is charged when the goods are sold, not when the container arrives: import cost ÷ GOODS of the Business Unit's containers in the 12 months up to the month of the sale (CONTAINER DATE; all containers if the Business Unit has less than €100k of goods), × the product cost of the sales.")}
