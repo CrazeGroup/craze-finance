@@ -289,7 +289,7 @@ export default function CostsIncreasePage() {
   type T2Key = Comp | 'importTotal' | 'storage' | 'total';
   const t2Val = (a: T2, k: T2Key) => (k === 'importTotal' ? COMPS.reduce((t, c) => t + a[c], 0) : k === 'total' ? COMPS.reduce((t, c) => t + a[c], 0) + a.storage : a[k]);
   const t2Rate = (a: T2, k: T2Key) => (a.goods ? t2Val(a, k) / a.goods : null);
-  const t2Show = (a: T2, k: T2Key) => (asAmount ? eur(t2Val(a, k)) : t2Rate(a, k) === null ? '–' : pct(t2Rate(a, k)! * 100, 1));
+  const t2Show = (a: T2, k: T2Key) => (asAmount ? eur(t2Val(a, k)) : t2Rate(a, k) === null ? '–' : eur(t2Rate(a, k)!, 3));
   const t2Delta = (a: T2, b: T2, k: T2Key) => {
     const x = t2Rate(a, k), y = t2Rate(b, k);
     if (x === null || y === null) return <span className="text-gray-300">–</span>;
@@ -297,7 +297,7 @@ export default function CostsIncreasePage() {
     const rel = y ? ((x - y) / y) * 100 : null;
     return (
       <span className={d > 0.05 ? 'text-[#C0392B]' : d < -0.05 ? 'text-[#2E7D4F]' : 'text-gray-500'}>
-        {d > 0 ? '+' : ''}{num(d, 1)} pp{rel !== null && <span className="text-[11px] text-gray-500"> ({rel > 0 ? '+' : ''}{num(rel, 0)} %)</span>}
+        {d > 0 ? '+' : ''}{num(d, 2)} ct{rel !== null && <span className="text-[11px] text-gray-500"> ({rel > 0 ? '+' : ''}{num(rel, 0)} %)</span>}
       </span>
     );
   };
@@ -517,42 +517,8 @@ export default function CostsIncreasePage() {
                 </div>
               </Section>
 
-              <Section title={t('By Business Unit')} source={t('Each selected Business Unit on its own; hover over a value to see the amount (or the other way round)')}>
-                <div className="bg-white rounded-xl border border-gray-200 table-scroll">
-                  <table className="w-full text-sm">
-                    <thead className="bg-gray-50 border-b border-gray-200">
-                      <tr>
-                        <th className={`${th} text-left`} />
-                        <th colSpan={years.length} className={`${th} text-center border-l border-gray-200`}>{t('Net sales')}</th>
-                        {[...KINDS, ['total', 'Total costs'] as const].map(([k, l]) => <th key={k} colSpan={years.length} className={`${th} text-center border-l border-gray-200`}>{t(l)}</th>)}
-                      </tr>
-                      <tr>
-                        <byBu.SortTh k="name" className={`${th} text-left`}>Business Unit</byBu.SortTh>
-                        {(['sales', ...KINDS.map(x => x[0]), 'total'] as string[]).flatMap(k => years.map((y, i) => (
-                          <byBu.SortTh key={`${k}${y}`} k={`${k}${y}`} className={`${th} ${i === 0 ? 'border-l border-gray-200' : ''}`} right>{y === thisYear ? `${y}*` : y}</byBu.SortTh>
-                        )))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {byBu.sorted.map(r => (
-                        <tr key={r.bu || 'none'} className="border-t border-gray-100">
-                          <td className="py-1.5 px-2 font-semibold text-gray-900 whitespace-nowrap">{buLabel(r.bu)}</td>
-                          {years.map((y, i) => <td key={`s${y}`} className={`${td} ${i === 0 ? 'border-l border-gray-100' : ''}`}>{fmt.short(r.a[y].sales)}</td>)}
-                          {[...KINDS.map(x => x[0]), 'total' as const].flatMap(k => years.map((y, i) => {
-                            const v = k === 'total' ? total(r.a[y]) : r.a[y][k];
-                            return <td key={`${k}${y}`} className={`${td} ${i === 0 ? 'border-l border-gray-100' : ''} ${k === 'total' ? 'font-semibold' : ''}`}
-                              title={asAmount ? (r.a[y].sales ? `${eur(v / r.a[y].sales, 3)} / €` : '') : eur(v)}>{asAmount ? fmt.short(v) : showVal(r.a[y], k)}</td>;
-                          }))}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                <p className="text-xs text-gray-500">* {t('{year} up to {date}.', { year: thisYear, date: cutEnd ? fmt.date(cutEnd) : '' })} {t('"No BU" = lines without item or items without Business Unit in BC.')}</p>
-              </Section>
-
               <Section title={t('Import logistics and storage on the value of the goods imported')}
-                source={`${[...sel].map(buLabel).join(' + ')} · ${asAmount ? t('amounts in €') : t('% of the GOODS of the containers that arrived in each year (CONTAINER DATE), independent of the sales; Δ in percentage points')}`}>
+                source={`${[...sel].map(buLabel).join(' + ')} · ${asAmount ? t('amounts in €') : t('€ of cost for each € of goods bought (GOODS of the containers that arrived in each year, CONTAINER DATE), independent of the sales; Δ in euro cents')}`}>
                 {!imp.data?.file ? <p className="text-sm text-gray-500">{t('Upload the COGS Excel to see the import costs.')}</p> : (
                   <>
                     <div className="bg-white rounded-xl border border-gray-200 table-scroll">
@@ -587,35 +553,6 @@ export default function CostsIncreasePage() {
                             {years.map(y => <td key={y} className={td}>{num(t2[y].n, 0)} · {t2[y].n ? eur(t2Val(t2[y], 'importTotal') / t2[y].n) : '–'}</td>)}
                             {!asAmount && years.slice(1).map(y => { const a = t2[y], b = t2[y - 1]; const x = a.n ? t2Val(a, 'importTotal') / a.n : 0, z = b.n ? t2Val(b, 'importTotal') / b.n : 0; return <td key={`d${y}`} className={td}>{x && z ? `${x > z ? '+' : ''}${pct(((x - z) / z) * 100, 1)}` : '–'}</td>; })}
                           </tr>
-                        </tbody>
-                      </table>
-                    </div>
-                    <div className="bg-white rounded-xl border border-gray-200 table-scroll">
-                      <table className="w-full text-sm">
-                        <thead className="bg-gray-50 border-b border-gray-200">
-                          <tr>
-                            <th className={`${th} text-left`} />
-                            <th colSpan={years.length} className={`${th} text-center border-l border-gray-200`}>{t('Goods imported')}</th>
-                            {(['importTotal', 'storage', 'total'] as const).map(k => <th key={k} colSpan={years.length} className={`${th} text-center border-l border-gray-200`}>{k === 'importTotal' ? t('Import logistics') : k === 'storage' ? t('Storage') : t('Total import + storage')}</th>)}
-                          </tr>
-                          <tr>
-                            <t2Bu.SortTh k="bu" className={`${th} text-left`}>Business Unit</t2Bu.SortTh>
-                            {(['goods', 'importTotal', 'storage', 'total'] as const).flatMap(k => years.map((y, i) => (
-                              <t2Bu.SortTh key={`${k}${y}`} k={`${k}${y}`} className={`${th} ${i === 0 ? 'border-l border-gray-200' : ''}`} right>{y === thisYear ? `${y}*` : y}</t2Bu.SortTh>
-                            )))}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {t2Bu.sorted.map(b => (
-                            <tr key={b || 'none'} className="border-t border-gray-100">
-                              <td className="py-1.5 px-2 font-semibold text-gray-900 whitespace-nowrap">{buLabel(b)}</td>
-                              {years.map((y, i) => <td key={`g${y}`} className={`${td} ${i === 0 ? 'border-l border-gray-100' : ''}`}>{fmt.short(t2Sum(y, [b]).goods)}</td>)}
-                              {(['importTotal', 'storage', 'total'] as const).flatMap(k => years.map((y, i) => {
-                                const a = t2Sum(y, [b]);
-                                return <td key={`${k}${y}`} className={`${td} ${i === 0 ? 'border-l border-gray-100' : ''} ${k === 'total' ? 'font-semibold' : ''}`} title={eur(t2Val(a, k))}>{asAmount ? fmt.short(t2Val(a, k)) : t2Show(a, k)}</td>;
-                              }))}
-                            </tr>
-                          ))}
                         </tbody>
                       </table>
                     </div>
@@ -841,6 +778,70 @@ export default function CostsIncreasePage() {
                   )}
                 </Section>
               )}
+              <Section title={t('By Business Unit')} source={t('Each selected Business Unit on its own; hover over a value to see the amount (or the other way round)')}>
+                <div className="bg-white rounded-xl border border-gray-200 table-scroll">
+                  <table className="w-full text-sm">
+                    <thead className="bg-gray-50 border-b border-gray-200">
+                      <tr>
+                        <th className={`${th} text-left`} />
+                        <th colSpan={years.length} className={`${th} text-center border-l border-gray-200`}>{t('Net sales')}</th>
+                        {[...KINDS, ['total', 'Total costs'] as const].map(([k, l]) => <th key={k} colSpan={years.length} className={`${th} text-center border-l border-gray-200`}>{t(l)}</th>)}
+                      </tr>
+                      <tr>
+                        <byBu.SortTh k="name" className={`${th} text-left`}>Business Unit</byBu.SortTh>
+                        {(['sales', ...KINDS.map(x => x[0]), 'total'] as string[]).flatMap(k => years.map((y, i) => (
+                          <byBu.SortTh key={`${k}${y}`} k={`${k}${y}`} className={`${th} ${i === 0 ? 'border-l border-gray-200' : ''}`} right>{y === thisYear ? `${y}*` : y}</byBu.SortTh>
+                        )))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {byBu.sorted.map(r => (
+                        <tr key={r.bu || 'none'} className="border-t border-gray-100">
+                          <td className="py-1.5 px-2 font-semibold text-gray-900 whitespace-nowrap">{buLabel(r.bu)}</td>
+                          {years.map((y, i) => <td key={`s${y}`} className={`${td} ${i === 0 ? 'border-l border-gray-100' : ''}`}>{fmt.short(r.a[y].sales)}</td>)}
+                          {[...KINDS.map(x => x[0]), 'total' as const].flatMap(k => years.map((y, i) => {
+                            const v = k === 'total' ? total(r.a[y]) : r.a[y][k];
+                            return <td key={`${k}${y}`} className={`${td} ${i === 0 ? 'border-l border-gray-100' : ''} ${k === 'total' ? 'font-semibold' : ''}`}
+                              title={asAmount ? (r.a[y].sales ? `${eur(v / r.a[y].sales, 3)} / €` : '') : eur(v)}>{asAmount ? fmt.short(v) : showVal(r.a[y], k)}</td>;
+                          }))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <p className="text-xs text-gray-500">* {t('{year} up to {date}.', { year: thisYear, date: cutEnd ? fmt.date(cutEnd) : '' })} {t('"No BU" = lines without item or items without Business Unit in BC.')}</p>
+                <p className="text-xs font-semibold uppercase tracking-wider text-gray-500 pt-2">{t('Import logistics and storage on the value of the goods imported')}</p>
+                <div className="bg-white rounded-xl border border-gray-200 table-scroll">
+                  <table className="w-full text-sm">
+                    <thead className="bg-gray-50 border-b border-gray-200">
+                      <tr>
+                        <th className={`${th} text-left`} />
+                        <th colSpan={years.length} className={`${th} text-center border-l border-gray-200`}>{t('Goods imported')}</th>
+                        {(['importTotal', 'storage', 'total'] as const).map(k => <th key={k} colSpan={years.length} className={`${th} text-center border-l border-gray-200`}>{k === 'importTotal' ? t('Import logistics') : k === 'storage' ? t('Storage') : t('Total import + storage')}</th>)}
+                      </tr>
+                      <tr>
+                        <t2Bu.SortTh k="bu" className={`${th} text-left`}>Business Unit</t2Bu.SortTh>
+                        {(['goods', 'importTotal', 'storage', 'total'] as const).flatMap(k => years.map((y, i) => (
+                          <t2Bu.SortTh key={`${k}${y}`} k={`${k}${y}`} className={`${th} ${i === 0 ? 'border-l border-gray-200' : ''}`} right>{y === thisYear ? `${y}*` : y}</t2Bu.SortTh>
+                        )))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {t2Bu.sorted.map(b => (
+                        <tr key={b || 'none'} className="border-t border-gray-100">
+                          <td className="py-1.5 px-2 font-semibold text-gray-900 whitespace-nowrap">{buLabel(b)}</td>
+                          {years.map((y, i) => <td key={`g${y}`} className={`${td} ${i === 0 ? 'border-l border-gray-100' : ''}`}>{fmt.short(t2Sum(y, [b]).goods)}</td>)}
+                          {(['importTotal', 'storage', 'total'] as const).flatMap(k => years.map((y, i) => {
+                            const a = t2Sum(y, [b]);
+                            return <td key={`${k}${y}`} className={`${td} ${i === 0 ? 'border-l border-gray-100' : ''} ${k === 'total' ? 'font-semibold' : ''}`} title={eur(t2Val(a, k))}>{asAmount ? fmt.short(t2Val(a, k)) : t2Show(a, k)}</td>;
+                          }))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </Section>
+
             </>
           )}
       </main>
