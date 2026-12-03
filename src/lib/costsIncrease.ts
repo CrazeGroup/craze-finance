@@ -25,8 +25,9 @@ import { logisticYear, INV_COLS } from '@/lib/logisticCost';
 //      desde 2026: movimientos de la cuenta en BC; los años cerrados en el setting costsIncrease:storageFixed), repartida entre los artículos en stock a fin de ese mes según sus m³
 //      (stock en las locations M+F y HUETTEMANN, × Cubage / Qty per UoM de su unidad OUTER, INNER o PAL).
 //   4. Producto: Total_Product_Cost de cada línea de la LM (Documents_LM_Components_Excel, sin filas Main Item). Líneas de
-//      artículo con venta y sin coste: cantidad × coste unitario medio del artículo en sus otras líneas del año (si no
-//      tiene, el Unit Cost de la ficha).
+//      artículo con venta y sin coste: cantidad × coste unitario medio del artículo en sus otras líneas del año; si no
+//      tiene, el Unit Cost de la ficha; si no, su precio medio de compra (purchInvLines); si no, venta × % de coste de
+//      producto de su BU en el año (artículos sin ningún coste en BC).
 // Venta (base): Line_Amount_LCY de las líneas de la LM (facturas − abonos).
 
 export const FIRST_YEAR = 2024;
@@ -66,7 +67,7 @@ export type SalesYear = {
   // facturada desde M+F tiene coste de envío se excluyen de todo el informe); 12 en años cerrados
   lastMonth: number;
   coverage: number[];                                // por mes: % de la venta facturada desde M+F con coste de envío
-  productEstimated: { amount: number; sales: number; lines: number; noCost: number };   // coste estimado de líneas sin coste
+  productEstimated: { amount: number; sales: number; lines: number; noCost: number; byRatio: number; byRatioSales: number };   // coste estimado de líneas sin coste
   shippingGl: number[];                              // por mes: cuenta 6740 00 Ausgangsfrachten
   shippingSource: string;
 };
@@ -78,7 +79,7 @@ export async function salesYear(ctx: BcContext, company: string, year: number, f
   const today = new Date().toISOString().substring(0, 10);
   const closed = `${year}-12-31` < today;
   const fixed = (await readSetting<StorageFixed>(SHIPPING_FIXED_SETTING, {}))[String(year)];
-  return cached(`costsIncrease6:${company}:${year}:${fixed ? 'f' : 'bc'}`, closed ? 7 * 24 * HOUR : 24 * HOUR, () => computeSales(ctx, company, year, today, fixed), force,
+  return cached(`costsIncrease7:${company}:${year}:${fixed ? 'f' : 'bc'}`, closed ? 7 * 24 * HOUR : 24 * HOUR, () => computeSales(ctx, company, year, today, fixed), force,
     { refreshAfterMs: closed ? 7 * 24 * HOUR : HOUR });
 }
 
@@ -103,7 +104,32 @@ async function computeSales(ctx: BcContext, company: string, year: number, today
     u.cost += Math.abs(n(r.Total_Product_Cost)); u.qty += Math.abs(n(r.Quantity));
     unitAcc.set(s(r.No), u);
   }
-  const est = { amount: 0, sales: 0, lines: 0, noCost: 0 };
+  const est = { amount: 0, sales: 0, lines: 0, noCost: 0, byRatio: 0, byRatioSales: 0 };
+  // Artículos sin coste en la LM ni en la ficha: precio medio de compra
+  const needsCost = (r: any) => r.Main_Item_CRZ !== true && /item/i.test(s(r.Type)) && /invoice|credit/i.test(s(r.Document_Type))
+    && !n(r.Total_Product_Cost) && n(r.Line_Amount_LCY) && n(r.Quantity);
+  const noUnit = [...new Set(chunks.flat().filter(r => needsCost(r) && !unitAcc.get(s(r.No))?.qty && !cards.get(s(r.No))).map(r => s(r.No)))];
+  const purchUnit = new Map<string, number>();
+  for (let i = 0; i < noUnit.length; i += 15) {
+    const part = noUnit.slice(i, i + 15);
+    const rows = await bcFetchAll(odataUrl(`${ctx.customApiBase}/purchInvLines`, {
+      $filter: part.map(no => `no eq '${no.replace(/'/g, "''")}'`).join(' or '), $select: 'no,type,quantity,amount',
+    }), ctx.token, 120_000).catch(() => [] as any[]);
+    const acc = new Map<string, { a: number; q: number }>();
+    for (const l of rows) { if (!/item/i.test(s(l.type)) || !n(l.quantity)) continue; const x = acc.get(s(l.no)) || { a: 0, q: 0 }; x.a += n(l.amount); x.q += n(l.quantity); acc.set(s(l.no), x); }
+    for (const [no, x] of acc) if (x.q > 0 && x.a > 0) purchUnit.set(no, x.a / x.q);
+  }
+  // % de coste de producto de cada BU en el año (líneas con coste)
+  const buAcc = new Map<string, { cost: number; sales: number }>();
+  for (const r of chunks.flat()) {
+    if (r.Main_Item_CRZ === true || !/item/i.test(s(r.Type)) || !/invoice|credit/i.test(s(r.Document_Type)) || !n(r.Total_Product_Cost)) continue;
+    const bu = bus.get(s(r.No)) || '';
+    const x = buAcc.get(bu) || { cost: 0, sales: 0 };
+    x.cost += n(r.Total_Product_Cost); x.sales += n(r.Line_Amount_LCY);
+    buAcc.set(bu, x);
+  }
+  const all = [...buAcc.values()].reduce((t, x) => ({ cost: t.cost + x.cost, sales: t.sales + x.sales }), { cost: 0, sales: 0 });
+  const buRatio = (bu: string) => { const x = buAcc.get(bu); return x && x.sales > 0 ? x.cost / x.sales : all.sales ? all.cost / all.sales : 0; };
   // Cuenta 6740 00 por mes
   let shippingGl: number[] = Array(12).fill(0), shippingSource = 'BC';
   if (fixed) { shippingGl = fixed.months.slice(0, 12); shippingSource = fixed.source; }
@@ -146,9 +172,10 @@ async function computeSales(ctx: BcContext, company: string, year: number, today
     let cost = n(r.Total_Product_Cost);
     if (!cost && amount && /item/i.test(s(r.Type)) && n(r.Quantity)) {
       const u = unitAcc.get(s(r.No));
-      const unit = u?.qty ? u.cost / u.qty : cards.get(s(r.No)) || 0;
+      const unit = u?.qty ? u.cost / u.qty : cards.get(s(r.No)) || purchUnit.get(s(r.No)) || 0;
       // Mismo signo que la venta (factura +, abono −), como el Total_Product_Cost de la LM
       cost = Math.sign(amount) * Math.abs(n(r.Quantity)) * unit;
+      if (!cost) { cost = amount * buRatio(bu); est.byRatio += cost; est.byRatioSales += amount; }
       if (cost) { est.amount += cost; est.sales += amount; est.lines++; } else est.noCost += amount;
     }
     c[1] += cost;
@@ -194,7 +221,7 @@ async function computeSales(ctx: BcContext, company: string, year: number, today
     while (lastMonth > 1 && coverage[lastMonth - 1] < MIN_COVERAGE) lastMonth--;
   }
   return { year, from, to, computedAt: new Date().toISOString(), rows, logisticUnassigned: r2(logisticUnassigned), items: itemSales, lastMonth, coverage, shippingGl, shippingSource,
-    productEstimated: { amount: r2(est.amount), sales: r2(est.sales), lines: est.lines, noCost: r2(est.noCost) } };
+    productEstimated: { amount: r2(est.amount), sales: r2(est.sales), lines: est.lines, noCost: r2(est.noCost), byRatio: r2(est.byRatio), byRatioSales: r2(est.byRatioSales) } };
 }
 
 // ---------- Importación (Excel COGS) ----------
