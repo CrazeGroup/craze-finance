@@ -19,7 +19,7 @@ const COMPS = ['container', 'import', 'zoll', 'serviceLog'] as const;
 type Comp = typeof COMPS[number];
 type SalesYear = { year: number; from: string; to: string; computedAt: string; rows: (string | number)[][]; logisticUnassigned: number; items?: Record<string, number>; lastMonth?: number; coverage?: number[]; shippingGl?: number[]; shippingSource?: string; productEstimated?: { amount: number; sales: number; lines: number; noCost: number; byRatio?: number; byRatioSales?: number };
   logisticTotal?: number[]; intercompany?: { sales: number; product: number; logistic: number } };
-type StorageMonth = { month: string; cost: number; source: string; m3: number; units: number; unitsNoVol: number; skus: number; skusNoVol: number };
+type StorageMonth = { month: string; cost: number; source: string; m3: number; units: number; unitsNoVol: number; skus: number; skusNoVol: number; pallets?: number; palletsEst?: number };
 type StorageData = {
   computedAt: string; months: StorageMonth[]; rows: (string | number)[][]; items: (string | number)[][];
   info: Record<string, [string, string]>; noVolume: [string, number][];
@@ -98,6 +98,10 @@ export default function CostsIncreasePage() {
   const [toM, setToM] = useState(12);
   const [showCont, setShowCont] = useState(false);
   const [showStM, setShowStM] = useState(false);
+  // Reparto del almacenaje: por huecos de pallet (mínimo 1 por artículo y almacén) o por m³
+  const [byPallet, setByPallet] = useState(true);
+  useEffect(() => { setByPallet(store.get('costsIncrease:storageBasis') !== 'm3'); }, []);
+  const storCost = (r: (string | number)[]) => Number(byPallet && r[3] != null ? r[3] : r[2]) || 0;
   const [showStI, setShowStI] = useState(false);
   const [stYear, setStYear] = useState(new Date().getFullYear());
   const [stor, setStor] = useState<Load<StorageData>>({ data: null, loading: true, error: null });
@@ -270,7 +274,8 @@ export default function CostsIncreasePage() {
   // Almacenaje (6740 01, repartido por m³) por año y BU
   const storAgg = useMemo(() => {
     const out: Record<number, Record<string, number>> = {};
-    for (const [ym, b0, v] of (stor.data?.rows || []) as [string, string, number][]) {
+    for (const r of (stor.data?.rows || []) as [string, string, number, number][]) {
+      const [ym, b0] = r; const v = storCost(r);
       const y = Number(ym.substring(0, 4));
       if (y < FIRST_YEAR || !inMonths(Number(ym.substring(5, 7)), y)) continue;
       const bu = BUS.includes(b0 as any) ? b0 : '';
@@ -279,7 +284,7 @@ export default function CostsIncreasePage() {
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stor.data, fromM, toM, sales]);
+  }, [stor.data, fromM, toM, sales, byPallet]);
   type T2 = ImpVal & { storage: number };
   const t2Sum = (y: number, bus: string[]): T2 => {
     const a: T2 = { goods: 0, n: 0, container: 0, import: 0, zoll: 0, serviceLog: 0, storage: 0 };
@@ -389,7 +394,8 @@ export default function CostsIncreasePage() {
   // Almacenaje sobre el valor del inventario a fin de mes (M+F + HUETTEMANN): % = Lagerkosten del mes ÷ valor del stock
   const invByMonth = useMemo(() => {
     const cost = new Map<string, number>(), value = new Map<string, number>();
-    for (const [ym, b0, v] of (stor.data?.rows || []) as [string, string, number][]) {
+    for (const r of (stor.data?.rows || []) as [string, string, number, number][]) {
+      const [ym, b0] = r; const v = storCost(r);
       const bu = BUS.includes(b0 as any) ? b0 : '';
       if (sel.has(bu)) cost.set(ym, (cost.get(ym) || 0) + v);
     }
@@ -398,7 +404,7 @@ export default function CostsIncreasePage() {
       if (sel.has(bu)) value.set(ym, (value.get(ym) || 0) + st);
     }
     return { cost, value };
-  }, [stor.data, inv.data, sel]);
+  }, [stor.data, inv.data, sel, byPallet]);
   const ymY = (y: number, m: number) => `${y}-${String(m).padStart(2, '0')}`;
   const invPct = (y: number, m: number) => {
     const c = invByMonth.cost.get(ymY(y, m)), v = invByMonth.value.get(ymY(y, m));
@@ -421,7 +427,12 @@ export default function CostsIncreasePage() {
       if (Number(mo.month.substring(0, 4)) !== y || !mo.m3 || !inMonths(Number(mo.month.substring(5, 7)), y)) continue;
       cost += mo.cost; m3 += mo.m3; n++;
     }
-    return { perM3: m3 ? cost / m3 : null, avgM3: n ? m3 / n : 0 };
+    let pc = 0, pal = 0;
+    for (const mo of stor.data?.months || []) {
+      if (Number(mo.month.substring(0, 4)) !== y || !mo.pallets || !inMonths(Number(mo.month.substring(5, 7)), y)) continue;
+      pc += mo.cost; pal += mo.pallets;
+    }
+    return { perM3: m3 ? cost / m3 : null, avgM3: n ? m3 / n : 0, perPal: pal ? pc / pal : null, avgPal: n ? pal / n : 0 };
   };
   const pctDelta = (x: number | null, y: number | null, digits = 2) => {
     if (x === null || y === null) return <span className="text-gray-300">–</span>;
@@ -444,19 +455,20 @@ export default function CostsIncreasePage() {
     [stor.data, fromM, toM, sales]);
   const stM = useSortable(stMonths, {
     month: m => m.month, cost: m => m.cost, m3: m => m.m3, perM3: m => (m.m3 ? m.cost / m.m3 : null),
+    pallets: m => m.pallets ?? null, perPal: m => (m.pallets ? m.cost / m.pallets : null),
     noVol: m => (m.units ? m.unitsNoVol / m.units : null), skus: m => m.skus,
   });
-  type StItem = { no: string; desc: string; bu: string; cost: number; m3: number; sales: number | null };
+  type StItem = { no: string; desc: string; bu: string; cost: number; m3: number; pal: number | null; sales: number | null };
   const stItems = useMemo<StItem[]>(() => {
     const d = stor.data;
     if (!d) return [];
     const salesOf = sales[stYear]?.data?.items || {};
-    return (d.items as [string, number, number, number][]).filter(([no, y]) => y === stYear && sel.has(BUS.includes(d.info[no]?.[1] as any) ? d.info[no][1] : ''))
-      .map(([no, , cost, m3]) => ({ no, desc: d.info[no]?.[0] || '', bu: d.info[no]?.[1] || '', cost, m3, sales: salesOf[no] ?? null }))
+    return (d.items as [string, number, number, number, number?, number?][]).filter(([no, y]) => y === stYear && sel.has(BUS.includes(d.info[no]?.[1] as any) ? d.info[no][1] : ''))
+      .map(([no, , cost, m3, costP, pal]) => ({ no, desc: d.info[no]?.[0] || '', bu: d.info[no]?.[1] || '', cost: byPallet && costP != null ? costP : cost, m3, pal: pal ?? null, sales: salesOf[no] ?? null }))
       .sort((a, b) => b.cost - a.cost);
-  }, [stor.data, sales, stYear, sel]);
+  }, [stor.data, sales, stYear, sel, byPallet]);
   const stI = useSortable(stItems, {
-    no: r => r.no, desc: r => r.desc, bu: r => r.bu, m3: r => r.m3, cost: r => r.cost, sales: r => r.sales,
+    no: r => r.no, desc: r => r.desc, bu: r => r.bu, m3: r => r.m3, pal: r => r.pal, cost: r => r.cost, sales: r => r.sales,
     perEur: r => (r.sales && r.sales > 0 ? r.cost / r.sales : null),
   });
 
@@ -610,6 +622,16 @@ export default function CostsIncreasePage() {
               </Section>
 
               <Section title={t('Storage cost on the inventory value')} source={`${[...sel].map(buLabel).join(' + ')} · ${t('Lagerkosten (6740 01) of each month ÷ value of the stock in M+F and HUETTEMANN at the end of the month (BC Value Entries, as Inventory Value); Δ in percentage points')}`}>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-semibold uppercase tracking-wider text-gray-500">{t('Storage split among items and Business Units by')}</span>
+                  <div className="flex rounded-lg border border-gray-300 overflow-hidden">
+                    {([[true, 'Pallet places'], [false, 'm³']] as const).map(([v, l]) => (
+                      <button key={l} onClick={() => { setByPallet(v); store.set('costsIncrease:storageBasis', v ? 'pallet' : 'm3'); }}
+                        className={`px-3 py-1 font-semibold ${byPallet === v ? 'bg-gray-900 text-white' : 'bg-white text-gray-600 hover:bg-gray-50'}`}>{t(l)}</button>
+                    ))}
+                  </div>
+                  <span className="text-gray-500">{byPallet ? t('each item takes at least one pallet place per warehouse (stock ÷ units per pallet, rounded up)') : t('exact volume of the stock')}</span>
+                </div>
                 {inv.error ? <ErrorBox message={tx(inv.error)} /> : !inv.data || !stor.data ? <Loading text={t('Loading the inventory value…')} /> : (
                   <>
                     <div className="bg-white rounded-xl border border-gray-200 table-scroll">
@@ -641,6 +663,16 @@ export default function CostsIncreasePage() {
                             <td className="py-1.5 px-2" title={t('All the warehouse: the cost is split by m³, so it is the same for every Business Unit')}>{t('Storage cost per m³ per month')}</td>
                             {years.map(y => { const r = m3Year(y).perM3; return <td key={y} className={td}>{r === null ? '–' : eur(r, 2)}</td>; })}
                             {years.slice(1).map(y => { const a = m3Year(y).perM3, b = m3Year(y - 1).perM3; return <td key={`d${y}`} className={td}>{a !== null && b ? <span className={a > b ? 'text-[#C0392B]' : 'text-[#2E7D4F]'}>{a > b ? '+' : ''}{eur(a - b, 2)} ({a > b ? '+' : ''}{pct(((a - b) / b) * 100, 1)})</span> : '–'}</td>; })}
+                          </tr>
+                          <tr className="border-t border-gray-100">
+                            <td className="py-1.5 px-2 text-gray-700">{t('Average pallet places at month end')}</td>
+                            {years.map(y => <td key={y} className={td}>{num(m3Year(y).avgPal, 0)}</td>)}
+                            {years.slice(1).map(y => { const a = m3Year(y).avgPal, b = m3Year(y - 1).avgPal; return <td key={`d${y}`} className={td}>{b ? `${a > b ? '+' : ''}${pct(((a - b) / b) * 100, 1)}` : '–'}</td>; })}
+                          </tr>
+                          <tr className="border-t border-gray-100 font-semibold">
+                            <td className="py-1.5 px-2">{t('Storage cost per pallet place per month')}</td>
+                            {years.map(y => { const r = m3Year(y).perPal; return <td key={y} className={td}>{r === null ? '–' : eur(r, 2)}</td>; })}
+                            {years.slice(1).map(y => { const a = m3Year(y).perPal, b = m3Year(y - 1).perPal; return <td key={`d${y}`} className={td}>{a !== null && b ? <span className={a > b ? 'text-[#C0392B]' : 'text-[#2E7D4F]'}>{a > b ? '+' : ''}{eur(a - b, 2)} ({a > b ? '+' : ''}{pct(((a - b) / b) * 100, 1)})</span> : '–'}</td>; })}
                           </tr>
                           <tr className="border-t border-gray-100 font-semibold">
                             <td className="py-1.5 px-2">{t('Storage cost per month on the inventory value')}</td>
@@ -829,6 +861,8 @@ export default function CostsIncreasePage() {
                             <th className={`${th} text-left`}>{t('Source')}</th>
                             <stM.SortTh k="m3" className={th} right>{t('m³ in stock')}</stM.SortTh>
                             <stM.SortTh k="perM3" className={th} right>{t('€ per m³')}</stM.SortTh>
+                            <stM.SortTh k="pallets" className={th} right>{t('Pallet places')}</stM.SortTh>
+                            <stM.SortTh k="perPal" className={th} right>{t('€ per pallet')}</stM.SortTh>
                             <stM.SortTh k="skus" className={th} right>{t('Items in stock')}</stM.SortTh>
                             <stM.SortTh k="noVol" className={th} right>{t('Units without volume')}</stM.SortTh>
                           </tr>
@@ -841,6 +875,8 @@ export default function CostsIncreasePage() {
                               <td className="py-1 px-2 text-xs text-gray-500 whitespace-nowrap">{m.source}</td>
                               <td className={td}>{num(m.m3, 0)}</td>
                               <td className={td}>{m.m3 ? eur(m.cost / m.m3, 2) : '–'}</td>
+                              <td className={td} title={m.palletsEst ? t('{n} of them estimated from the m³ (items without PAL unit)', { n: num(m.palletsEst, 0) }) : undefined}>{m.pallets ? num(m.pallets, 0) : '–'}</td>
+                              <td className={td}>{m.pallets ? eur(m.cost / m.pallets, 2) : '–'}</td>
                               <td className={td}>{num(m.skus, 0)}</td>
                               <td className={`${td} ${m.units && m.unitsNoVol / m.units > 0.1 ? 'text-amber-700' : ''}`} title={t('{n} items', { n: m.skusNoVol })}>
                                 {m.units ? pct((m.unitsNoVol / m.units) * 100, 1) : '–'}
@@ -874,6 +910,7 @@ export default function CostsIncreasePage() {
                             <stI.SortTh k="desc" className={`${th} text-left`}>{t('Description')}</stI.SortTh>
                             <stI.SortTh k="bu" className={`${th} text-left`}>Business Unit</stI.SortTh>
                             <stI.SortTh k="m3" className={th} right>{t('Average m³')}</stI.SortTh>
+                            <stI.SortTh k="pal" className={th} right>{t('Average pallets')}</stI.SortTh>
                             <stI.SortTh k="cost" className={th} right>{t('Storage cost')}</stI.SortTh>
                             <stI.SortTh k="sales" className={th} right>{t('Net sales')}</stI.SortTh>
                             <stI.SortTh k="perEur" className={th} right>{t('Storage per €')}</stI.SortTh>
@@ -886,6 +923,7 @@ export default function CostsIncreasePage() {
                               <td className="py-1 px-2 text-xs max-w-[360px] truncate" title={r.desc}>{r.desc}</td>
                               <td className="py-1 px-2 text-xs whitespace-nowrap">{buLabel(r.bu)}</td>
                               <td className={td}>{num(r.m3, 2)}</td>
+                              <td className={td}>{r.pal === null ? '–' : num(r.pal, 1)}</td>
                               <td className={`${td} font-semibold`}>{eur(r.cost)}</td>
                               <td className={td}>{r.sales === null ? '–' : eur(r.sales)}</td>
                               <td className={td}>{r.sales && r.sales > 0 ? eur(r.cost / r.sales, 3) : '–'}</td>

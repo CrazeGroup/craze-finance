@@ -111,5 +111,14 @@ const costs: Record<string, string> = {
   "Average m³ in stock at month end": "m³ medios en stock a fin de mes",
   "Storage cost per m³ per month": "Coste de almacenaje por m³ y mes",
   "All the warehouse: the cost is split by m³, so it is the same for every Business Unit": "Todo el almacén: el coste se reparte por m³, así que es el mismo para todas las Business Units",
+  "Average pallets": "Pallets medios",
+  "Pallet places": "Huecos de pallet",
+  "€ per pallet": "€ por pallet",
+  "{n} of them estimated from the m³ (items without PAL unit)": "{n} de ellos estimados por los m³ (artículos sin unidad PAL)",
+  "Average pallet places at month end": "Huecos de pallet medios a fin de mes",
+  "Storage cost per pallet place per month": "Coste de almacenaje por hueco de pallet y mes",
+  "Storage split among items and Business Units by": "Reparto del almacenaje entre artículos y Business Units por",
+  "each item takes at least one pallet place per warehouse (stock ÷ units per pallet, rounded up)": "cada artículo ocupa al menos un hueco de pallet por almacén (stock ÷ uds por pallet, redondeado hacia arriba)",
+  "exact volume of the stock": "volumen exacto del stock",
 };
 export default costs;
