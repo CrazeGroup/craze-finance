@@ -282,10 +282,13 @@ function parseBankRowsByHeader(rows: unknown[][]): Movement[] {
     const multi = lines.length > 1;
     const amount = cols.amount >= 0 ? cellNumber(row[cols.amount]) : (cellNumber(row[cols.credit]) || 0) - Math.abs(cellNumber(row[cols.debit]) || 0);
     const balance = cols.balance >= 0 ? cellNumber(row[cols.balance]) : NaN;
-    const purpose = [get(row, cols.purpose), ...(multi ? lines.slice(1) : []), ...extras.map(j => get(row, j))].filter(Boolean).join(' ');
+    // Una sola línea sin columnas de concepto ni de nombre (Excel acrevis de la tarjeta Amex: "SWISSCARD AECS GMBH"):
+    // ese texto es el comercio / la contrapartida, también nombre y concepto (feedback 03.12.2026: salía sin propuesta)
+    const single = !multi && lines.length === 1 && cols.name < 0 ? lines[0] : '';
+    const purpose = [get(row, cols.purpose), ...(multi ? lines.slice(1) : []), single, ...extras.map(j => get(row, j))].filter(Boolean).join(' ');
     return {
       idx, date: cellDate(row[cols.date], mdy), valueDate: cellDate(row[cols.value], mdy), text: multi ? lines[0] : get(row, cols.text),
-      purpose: purpose.replace(/\s+/g, ' '), name: get(row, cols.name) || (multi ? lines[1] : ''),
+      purpose: purpose.replace(/\s+/g, ' '), name: get(row, cols.name) || (multi ? lines[1] : single),
       iban: ownIban ? '' : get(row, cols.iban).replace(/\s/g, '').toUpperCase(),
       endToEnd: get(row, cols.e2e), amount, pending: /vorgemerkt|pendiente/i.test(get(row, cols.info)),
       account: (get(row, cols.account) || ownIban || above).replace(/\s/g, '').toUpperCase(),

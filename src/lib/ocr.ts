@@ -320,14 +320,24 @@ export async function existingFor(ctx: BcContext, vendor: string, invoiceNo: str
 // aparecen en facturas normales (Gutschrift de un pago, "abono" de una cuenta) solo cuentan si el documento no se
 // presenta antes como factura.
 // ("Storno zu" es una columna de los albaranes de M+F Spedition, vacía en las facturas: no es un abono)
-const STRONG_CREDIT = /\b(storno[\s-]*rechnung|stornorechnung|storno(?![\s:]*zu\b)|rechnungskorrektur|korrekturrechnung|credit[\s-]*memo|factura rectificativa|nota de cr[eé]dito)\b/i;
+const STRONG_CREDIT = /\b(storno[\s-]*rechnung|stornorechnung|rechnungskorrektur|korrekturrechnung|credit[\s-]*memo|factura rectificativa|nota de cr[eé]dito)\b/i;
+// "Storno" suelto solo cuenta si sale antes de que el documento se presente como factura (Kaufland Marketplace: líneas
+// "Storno Provision zu Bestell-Nr." dentro de una Rechnung, feedback 03.12.2026)
+const BARE_STORNO = /\bstorno(?![\s:]*zu\b)/i;
+const INVOICE_WORD = /\b(rechnung|invoice|factura|facture|fattura)/i;
+const stornoTitle = (head: string) => {
+  const s = head.search(BARE_STORNO);
+  if (s < 0) return false;
+  const inv = head.search(INVOICE_WORD);
+  return inv < 0 || s < inv;
+};
 const WEAK_CREDIT = /\b(credit note|gutschrift|avoir|abono)\b/i;
 // Total negativo: una línea de total (no de descuento) con el importe en negativo
 const TOTAL_LINE = /(rechnungsbetrag|gesamtbetrag|endbetrag|brutto|grand total|total amount|amount due|invoice total|importe total|total factura)[^\n\d-]{0,40}-\s?\d/i;
 const negativeTotal = (text: string) => text.split(/\n/).some(l => TOTAL_LINE.test(l) && !/rabatt|discount|skonto|nachlass|descuento|remise/i.test(l));
 export function isCreditNote(text: string) {
   const head = text.slice(0, 3000);
-  if (STRONG_CREDIT.test(head) || negativeTotal(text)) return true;
+  if (STRONG_CREDIT.test(head) || stornoTitle(head) || negativeTotal(text)) return true;
   return WEAK_CREDIT.test(text.slice(0, 1500)) && !/\b(invoice|rechnung|factura|facture)\b/i.test(text.slice(0, 300));
 }
 
@@ -481,7 +491,16 @@ export function finalTotals(t: string) {
   return last;
 }
 
-export function totals(t: string, model: HistoryInvoice | undefined, rate?: number) {
+// Importes con coma decimal pegados unos a otros ("589,05[94,0519,00495,000,00495,00 EUR", pie de M+F Spedition):
+// se separa tras cada ",dd" seguido de otra cifra. Solo como segundo intento (en "1,234.56" partiría el número)
+const unglue = (t: string) => t.replace(/(\d,\d{2})(?=\d)/g, '$1 ');
+export function totals(t: string, model: HistoryInvoice | undefined, rate?: number): ReturnType<typeof totalsOf> {
+  const res = totalsOf(t, model, rate);
+  if (res.net != null) return res;
+  const u = unglue(t);
+  return u === t ? res : totalsOf(u, model, rate);
+}
+function totalsOf(t: string, model: HistoryInvoice | undefined, rate?: number) {
   // Total final rotulado con neto + IVA = total: manda (si el tipo pedido cuadra con él, con el redondeo por líneas)
   const fin = finalTotals(t);
   if (fin && (rate == null ? true : rate > 0 && Math.abs(fin.vat - fin.net * rate) <= Math.max(0.05, fin.vat * 0.01))) {
@@ -1147,6 +1166,8 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
       suggestion.invoiceNo = h.values.invoiceNo; suggestion.invoiceDate = h.values.invoiceDate;
       // Proveedores de tarjeta ("… (Credit Card)"): se paga al momento, vence el día de la factura
       if (!suggestion.dueDate && vendor && /credit card|kreditkarte|tarjeta/i.test(vendor.name)) suggestion.dueDate = suggestion.invoiceDate;
+      // Abono sin vencimiento en el modelo: vence el día del documento (feedback 03.12.2026, Stegemann G-GU05159)
+      if (!suggestion.dueDate && suggestion.documentType === 'credit_note') suggestion.dueDate = suggestion.invoiceDate;
     }
     if (h.help.invoiceNo) warnings.push(h.values.invoiceNo ? 'Unsure of the invoice no.: check it or pick one of the options read in the PDF.' : 'No invoice no. found in the PDF: enter it.');
     if (h.help.invoiceDate) warnings.push(h.values.invoiceDate ? 'Unsure of the invoice date: check it or pick one of the options read in the PDF.' : 'No invoice date found in the PDF: enter it.');
