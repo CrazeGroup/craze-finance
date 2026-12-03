@@ -17,7 +17,7 @@ const FIRST_YEAR = 2024;
 const BUS = ['CRAZE TOYS', 'COSMETICS', 'PUBLISHING', 'PASMO TOYS', ''] as const;
 const COMPS = ['container', 'import', 'zoll', 'serviceLog'] as const;
 type Comp = typeof COMPS[number];
-type SalesYear = { year: number; from: string; to: string; computedAt: string; rows: (string | number)[][]; logisticUnassigned: number; items?: Record<string, number> };
+type SalesYear = { year: number; from: string; to: string; computedAt: string; rows: (string | number)[][]; logisticUnassigned: number; items?: Record<string, number>; lastMonth?: number; coverage?: number[] };
 type StorageMonth = { month: string; cost: number; source: string; m3: number; units: number; unitsNoVol: number; skus: number; skusNoVol: number };
 type StorageData = {
   computedAt: string; months: StorageMonth[]; rows: (string | number)[][]; items: (string | number)[][];
@@ -148,7 +148,9 @@ export default function CostsIncreasePage() {
   };
 
   // ---------- Agregados por año y BU (periodo de meses elegido) ----------
-  const inMonths = (m: number) => m >= fromM && m <= toM;
+  // Año en curso: hasta el último mes con el Logistic Cost cargado (lastMonth)
+  const lastM = (y: number) => sales[y]?.data?.lastMonth ?? 12;
+  const inMonths = (m: number, y: number) => m >= fromM && m <= toM && m <= lastM(y);
   const agg = useMemo(() => {
     const out: Record<number, Record<string, Agg>> = {};
     for (const y of years) out[y] = Object.fromEntries(BUS.map(b => [b, zero()]));
@@ -156,20 +158,20 @@ export default function CostsIncreasePage() {
       const d = sales[y]?.data;
       if (!d) continue;
       for (const [m, bu, s, p, l] of d.rows as [number, string, number, number, number][]) {
-        if (!inMonths(m)) continue;
+        if (!inMonths(m, y)) continue;
         const a = out[y][BUS.includes(bu as any) ? bu : ''];
         a.sales += s; a.product += p; a.shipping += l;
       }
     }
     for (const c of imp.data?.containers || []) {
       const y = Number(c.month.substring(0, 4));
-      if (!out[y] || !inMonths(Number(c.month.substring(5, 7)))) continue;
+      if (!out[y] || !inMonths(Number(c.month.substring(5, 7)), y)) continue;
       const cost = COMPS.reduce((t, k) => t + c.costs[k], 0);
       for (const [bu, x] of Object.entries(c.bu)) out[y][BUS.includes(bu as any) ? bu : ''].import += cost * x;
     }
     for (const [ym, bu, v] of (stor.data?.rows || []) as [string, string, number][]) {
       const y = Number(ym.substring(0, 4));
-      if (!out[y] || !inMonths(Number(ym.substring(5, 7)))) continue;
+      if (!out[y] || !inMonths(Number(ym.substring(5, 7)), y)) continue;
       out[y][BUS.includes(bu as any) ? bu : ''].storage += v;
     }
     return out;
@@ -226,9 +228,9 @@ export default function CostsIncreasePage() {
   // Contenedores
   const contRows = useMemo(() => (imp.data?.containers || []).filter(c => {
     const y = Number(c.month.substring(0, 4)); const m = Number(c.month.substring(5, 7));
-    return y >= FIRST_YEAR && inMonths(m) && Object.keys(c.bu).some(b => sel.has(BUS.includes(b as any) ? b : ''));
+    return y >= FIRST_YEAR && inMonths(m, y) && Object.keys(c.bu).some(b => sel.has(BUS.includes(b as any) ? b : ''));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [imp.data, fromM, toM, sel]);
+  }), [imp.data, fromM, toM, sel, sales]);
   const ctot = (c: Container) => COMPS.reduce((t, k) => t + c.costs[k], 0);
   const cont = useSortable(contRows, {
     id: c => c.id, month: c => c.month, goods: c => c.goods, container: c => c.costs.container, import: c => c.costs.import,
@@ -245,9 +247,9 @@ export default function CostsIncreasePage() {
   }, [imp.data]);
 
   // Almacenaje por mes y por producto
-  const stMonths = useMemo(() => (stor.data?.months || []).filter(m => inMonths(Number(m.month.substring(5, 7)))),
+  const stMonths = useMemo(() => (stor.data?.months || []).filter(m => inMonths(Number(m.month.substring(5, 7)), Number(m.month.substring(0, 4)))),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [stor.data, fromM, toM]);
+    [stor.data, fromM, toM, sales]);
   const stM = useSortable(stMonths, {
     month: m => m.month, cost: m => m.cost, m3: m => m.m3, perM3: m => (m.m3 ? m.cost / m.m3 : null),
     noVol: m => (m.units ? m.unitsNoVol / m.units : null), skus: m => m.skus,
@@ -269,7 +271,9 @@ export default function CostsIncreasePage() {
   const ymOf = (m: number) => `${thisYear}-${String(m).padStart(2, '0')}`;
   const td = 'py-1.5 px-2 text-right font-mono tabular-nums whitespace-nowrap';
   const th = 'py-2 px-2 text-[11px] font-semibold uppercase tracking-wider text-gray-500 whitespace-nowrap text-right';
-  const yearLabel = (y: number) => (y === thisYear && lastYear ? `${y} (${t('YTD')})` : String(y));
+  const cutEnd = lastYear ? (lastM(thisYear) < Number(lastYear.to.substring(5, 7)) ? new Date(Date.UTC(thisYear, lastM(thisYear), 0)).toISOString().substring(0, 10) : lastYear.to) : '';
+  const cutMonths = lastYear ? Array.from({ length: Number(lastYear.to.substring(5, 7)) - lastM(thisYear) }, (_, i) => `${thisYear}-${String(lastM(thisYear) + 1 + i).padStart(2, '0')}`) : [];
+  const yearLabel = (y: number) => (y === thisYear && lastYear ? `${y} (${lastM(y) < 12 ? `${fmt.monthCode(`${y}-01`).substring(0, 2)}–${fmt.monthCode(ymOf(lastM(y))).substring(0, 2)}` : t('YTD')})` : String(y));
   const compLabel: Record<Comp, string> = { container: 'Container', import: 'Import', zoll: 'Zoll', serviceLog: 'Service Log' };
 
   return (
@@ -281,7 +285,7 @@ export default function CostsIncreasePage() {
             <div>
               <p className="font-bold text-gray-900 leading-tight">Costs Increase Revision</p>
               <p className="text-xs text-gray-500">
-                {FIRST_YEAR} – {lastYear ? fmt.date(lastYear.to) : thisYear} · CRAZE GmbH
+                {FIRST_YEAR} – {cutEnd ? fmt.date(cutEnd) : thisYear} · CRAZE GmbH
                 {lastYear && <> · {t('calculated {date}', { date: new Date(lastYear.computedAt).toLocaleString(locale, { dateStyle: 'short', timeStyle: 'short' }) })}</>}
               </p>
             </div>
@@ -402,11 +406,15 @@ export default function CostsIncreasePage() {
                     </tbody>
                   </table>
                 </div>
-                <p className="text-xs text-gray-500">* {t('{year} up to {date}.', { year: thisYear, date: lastYear ? fmt.date(lastYear.to) : '' })} {t('"No BU" = lines without item or items without Business Unit in BC.')}</p>
+                <p className="text-xs text-gray-500">* {t('{year} up to {date}.', { year: thisYear, date: cutEnd ? fmt.date(cutEnd) : '' })} {t('"No BU" = lines without item or items without Business Unit in BC.')}</p>
               </Section>
 
               <Section title={t('How it is calculated')}>
                 <ul className="text-xs text-gray-600 space-y-1 list-disc pl-5 bg-white rounded-xl border border-gray-200 p-4">
+                  {cutMonths.length > 0 && <li className="text-amber-800">{t('{months} excluded from every cost and from the sales: the shipping costs of those months are not loaded yet in Logistic Cost (only {pct} of the sales invoiced from M+F have them). They come back automatically once at least half is loaded.', {
+                    months: cutMonths.map(m => fmt.monthCode(m)).join(', '),
+                    pct: cutMonths.map(m => pct((lastYear?.coverage?.[Number(m.substring(5, 7)) - 1] || 0) * 100, 0)).join(' / '),
+                  })}</li>}
                   <li>{t('Net sales and product cost: every line of the sales invoices and credit memos (Documents LM Components, without Main Item rows): Line Amount LCY and Total Product Cost; Business Unit of the line item.')}</li>
                   <li>{t('Shipping logistics: Total Charges of each invoice from Logistic Cost, split among the Business Units of the invoice by their sales.')}
                     {years.some(y => sales[y]?.data?.logisticUnassigned) && <> {t('Charges of invoices not found in the LM go to "No BU": {list}.', { list: years.filter(y => sales[y]?.data?.logisticUnassigned).map(y => `${y} ${eur(sales[y].data!.logisticUnassigned)}`).join(', ') })}</>}

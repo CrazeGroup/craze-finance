@@ -53,19 +53,24 @@ export type SalesYear = {
   rows: (string | number)[][];                       // [mes 1-12, BU, ...SALES_COLS]
   logisticUnassigned: number;                        // Total Charges de facturas que no están en la LM
   items: Record<string, number>;                     // artículo → venta del año (para el almacenaje por producto)
+  // Año en curso: último mes con el Logistic Cost cargado (los meses finales en los que menos de la mitad de la venta
+  // facturada desde M+F tiene coste de envío se excluyen de todo el informe); 12 en años cerrados
+  lastMonth: number;
+  coverage: number[];                                // por mes: % de la venta facturada desde M+F con coste de envío
 };
+const MIN_COVERAGE = 0.5;
 
 export async function salesYear(ctx: BcContext, company: string, year: number, force = false): Promise<SalesYear> {
   const today = new Date().toISOString().substring(0, 10);
   const closed = `${year}-12-31` < today;
-  return cached(`costsIncrease2:${company}:${year}`, closed ? 7 * 24 * HOUR : 24 * HOUR, () => computeSales(ctx, company, year, today), force,
+  return cached(`costsIncrease3:${company}:${year}`, closed ? 7 * 24 * HOUR : 24 * HOUR, () => computeSales(ctx, company, year, today), force,
     { refreshAfterMs: closed ? 7 * 24 * HOUR : HOUR });
 }
 
 async function computeSales(ctx: BcContext, company: string, year: number, today: string): Promise<SalesYear> {
   const from = `${year}-01-01`;
   const to = `${year}-12-31` < today ? `${year}-12-31` : today;
-  const SELECT = 'Document_Type,Document_No,Posting_date,Type,No,Main_Item_CRZ,Line_Amount_LCY,Total_Product_Cost';
+  const SELECT = 'Document_Type,Document_No,Posting_date,Type,No,Main_Item_CRZ,Line_Amount_LCY,Total_Product_Cost,Location_Code';
   const [chunks, bus, logistic] = await Promise.all([
     Promise.all(monthParts(from, to).map(([a, b]) => bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/${LM}`, {
       $filter: `Posting_date ge ${a} and Posting_date le ${b}`, $select: SELECT,
@@ -82,6 +87,7 @@ async function computeSales(ctx: BcContext, company: string, year: number, today
   };
   const docBu = new Map<string, Map<string, number>>();   // documento → BU → |venta|
   const itemSales: Record<string, number> = {};
+  const mfInv = new Map<string, { m: number; sales: number }>();   // factura → venta de líneas con location M+F
   for (const r of chunks.flat()) {
     if (r.Main_Item_CRZ === true) continue;
     if (!/invoice|credit/i.test(s(r.Document_Type))) continue;
@@ -92,6 +98,11 @@ async function computeSales(ctx: BcContext, company: string, year: number, today
     c[1] += n(r.Total_Product_Cost);
     if (/item/i.test(s(r.Type)) && s(r.No)) itemSales[s(r.No)] = (itemSales[s(r.No)] || 0) + n(r.Line_Amount_LCY);
     const no = s(r.Document_No);
+    if (/invoice/i.test(s(r.Document_Type)) && s(r.Location_Code) === 'M+F') {
+      const x = mfInv.get(no) || { m, sales: 0 };
+      x.sales += n(r.Line_Amount_LCY);
+      mfInv.set(no, x);
+    }
     if (!docBu.has(no)) docBu.set(no, new Map());
     const d = docBu.get(no)!;
     d.set(bu, (d.get(bu) || 0) + Math.abs(n(r.Line_Amount_LCY)));
@@ -115,7 +126,18 @@ async function computeSales(ctx: BcContext, company: string, year: number, today
     return [Number(m), bu, ...v.map(r2)];
   }).sort((a, b) => (a[0] as number) - (b[0] as number) || String(a[1]).localeCompare(String(b[1])));
   for (const k of Object.keys(itemSales)) itemSales[k] = r2(itemSales[k]);
-  return { year, from, to, computedAt: new Date().toISOString(), rows, logisticUnassigned: r2(logisticUnassigned), items: itemSales };
+
+  // Cobertura del Logistic Cost por mes y último mes utilizable del año en curso
+  const charged = new Set(logistic.invoices.filter(i => Number(i[tc]) > 0).map(i => String(i[0])));
+  const cov = Array.from({ length: 12 }, () => ({ all: 0, with: 0 }));
+  for (const [no, x] of mfInv) { if (x.sales <= 0) continue; cov[x.m - 1].all += x.sales; if (charged.has(no)) cov[x.m - 1].with += x.sales; }
+  const coverage = cov.map(c => (c.all ? Math.round((c.with / c.all) * 1000) / 1000 : 0));
+  let lastMonth = 12;
+  if (to < `${year}-12-31`) {
+    lastMonth = Number(to.substring(5, 7));
+    while (lastMonth > 1 && coverage[lastMonth - 1] < MIN_COVERAGE) lastMonth--;
+  }
+  return { year, from, to, computedAt: new Date().toISOString(), rows, logisticUnassigned: r2(logisticUnassigned), items: itemSales, lastMonth, coverage };
 }
 
 // ---------- Importación (Excel COGS) ----------
