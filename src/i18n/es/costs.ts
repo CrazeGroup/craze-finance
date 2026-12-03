@@ -108,5 +108,8 @@ const costs: Record<string, string> = {
   "Storage cost per month on the inventory value": "Coste de almacenaje mensual sobre el valor del inventario",
   "Annualised (× 12)": "Anualizado (× 12)",
   "per month": "por mes",
+  "Average m³ in stock at month end": "m³ medios en stock a fin de mes",
+  "Storage cost per m³ per month": "Coste de almacenaje por m³ y mes",
+  "All the warehouse: the cost is split by m³, so it is the same for every Business Unit": "Todo el almacén: el coste se reparte por m³, así que es el mismo para todas las Business Units",
 };
 export default costs;

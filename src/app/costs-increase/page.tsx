@@ -414,6 +414,15 @@ export default function CostsIncreasePage() {
     return { cost, avgValue: n ? value / n : 0, monthly: value ? cost / value : null, annual: value ? (cost / value) * 12 : null, n };
   };
   const invMonths = Array.from({ length: 12 }, (_, i) => i + 1).filter(m => m >= fromM && m <= toM);
+  // € por m³ al mes (Lagerkosten total ÷ m³ en almacén; igual para todas las BU porque el reparto es por m³)
+  const m3Year = (y: number) => {
+    let cost = 0, m3 = 0, n = 0;
+    for (const mo of stor.data?.months || []) {
+      if (Number(mo.month.substring(0, 4)) !== y || !mo.m3 || !inMonths(Number(mo.month.substring(5, 7)), y)) continue;
+      cost += mo.cost; m3 += mo.m3; n++;
+    }
+    return { perM3: m3 ? cost / m3 : null, avgM3: n ? m3 / n : 0 };
+  };
   const pctDelta = (x: number | null, y: number | null, digits = 2) => {
     if (x === null || y === null) return <span className="text-gray-300">–</span>;
     const d = (x - y) * 100, rel = y ? ((x - y) / y) * 100 : null;
@@ -622,6 +631,16 @@ export default function CostsIncreasePage() {
                             <td className="py-1.5 px-2 text-gray-700">{t('Average inventory value at month end')}</td>
                             {years.map(y => <td key={y} className={td}>{eur(invYear(y).avgValue)}</td>)}
                             {years.slice(1).map(y => { const a = invYear(y).avgValue, b = invYear(y - 1).avgValue; return <td key={`d${y}`} className={td}>{b ? `${a > b ? '+' : ''}${pct(((a - b) / b) * 100, 1)}` : '–'}</td>; })}
+                          </tr>
+                          <tr className="border-t border-gray-100">
+                            <td className="py-1.5 px-2 text-gray-700">{t('Average m³ in stock at month end')}</td>
+                            {years.map(y => <td key={y} className={td}>{num(m3Year(y).avgM3, 0)} m³</td>)}
+                            {years.slice(1).map(y => { const a = m3Year(y).avgM3, b = m3Year(y - 1).avgM3; return <td key={`d${y}`} className={td}>{b ? `${a > b ? '+' : ''}${pct(((a - b) / b) * 100, 1)}` : '–'}</td>; })}
+                          </tr>
+                          <tr className="border-t border-gray-100 font-semibold">
+                            <td className="py-1.5 px-2" title={t('All the warehouse: the cost is split by m³, so it is the same for every Business Unit')}>{t('Storage cost per m³ per month')}</td>
+                            {years.map(y => { const r = m3Year(y).perM3; return <td key={y} className={td}>{r === null ? '–' : eur(r, 2)}</td>; })}
+                            {years.slice(1).map(y => { const a = m3Year(y).perM3, b = m3Year(y - 1).perM3; return <td key={`d${y}`} className={td}>{a !== null && b ? <span className={a > b ? 'text-[#C0392B]' : 'text-[#2E7D4F]'}>{a > b ? '+' : ''}{eur(a - b, 2)} ({a > b ? '+' : ''}{pct(((a - b) / b) * 100, 1)})</span> : '–'}</td>; })}
                           </tr>
                           <tr className="border-t border-gray-100 font-semibold">
                             <td className="py-1.5 px-2">{t('Storage cost per month on the inventory value')}</td>
