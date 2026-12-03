@@ -11,7 +11,10 @@ import { logisticYear, INV_COLS } from '@/lib/logisticCost';
 //      BU del contenedor: sus facturas de Goods (INVOICE NUMBER = Vendor Invoice No. de la factura de compra registrada)
 //      → líneas de artículo → Business Unit del artículo, ponderado por el importe de Goods de cada factura.
 //      Contenedor marítimo sin un coste: media de ese coste en los contenedores del mismo mes (si ninguno lo tiene, la
-//      del mes anterior más cercano con datos, hasta 3 meses). Mes = CONTAINER DATE.
+//      de los 3 meses anteriores más cercanos con datos). Mes = CONTAINER DATE.
+//      Zoll que falta: arancel teórico de sus artículos (Goods de cada factura × % arancel medio de sus líneas, según el
+//      campo tariff de la ficha del artículo) × factor de calibración (Zoll real / arancel teórico de los contenedores con
+//      Zoll; recoge que el valor en aduana es CIF y no solo goods). Sin facturas enlazadas, la media del mes.
 //      Contenedores sin factura enlazada (y costes sin contenedor): se reparten con el mix de BU del mes.
 //      Imputación a la venta (en la página): % = coste de importación / GOODS de los contenedores de la BU en los 12 meses
 //      hasta el mes de la venta (si la BU no tiene contenedores, el de todas), × coste del producto vendido.
@@ -161,7 +164,9 @@ export type ImportContainer = {
   id: string; month: string; goods: number;
   costs: Record<Comp, number>;
   // Coste estimado: 'month' = media del mes; 'YYYY-MM' = media de ese mes anterior
+  // 'tariff' = Zoll calculado con el arancel de sus artículos
   est: Partial<Record<Comp, string>>;
+  dutyCalc?: number | null;                  // arancel teórico (goods × % de la ficha), sin calibrar
   bu: Record<string, number>;              // BU → parte (suma 1)
   alloc: 'items' | 'mix';                   // por los artículos de sus facturas, o con el mix de BU del mes
   invoices: number; matched: number;        // facturas de Goods y cuántas se han encontrado en BC
@@ -170,6 +175,7 @@ export type ImportData = {
   computedAt: string; file: { name: string; uploadedAt: string; by: string } | null;
   containers: ImportContainer[];
   unmatchedInvoices: string[];              // nº de factura de Goods sin factura de compra en BC
+  zollFactor: number | null;                // Zoll real / arancel teórico de los contenedores con Zoll
 };
 
 const OCEAN = /^[A-Z]{4}\d{7}$/;
@@ -179,8 +185,8 @@ const tok = (v: string) => (v.toUpperCase().match(/[A-Z]+|\d+/g) || []).sort().j
 
 export async function importData(ctx: BcContext, company: string, force = false): Promise<ImportData> {
   const file = await cogsRows();
-  if (!file) return { computedAt: new Date().toISOString(), file: null, containers: [], unmatchedInvoices: [] };
-  return cached(`costsIncreaseImport4:${company}:${file.uploadedAt}`, 24 * HOUR, () => computeImport(ctx, file), force, { refreshAfterMs: 12 * HOUR });
+  if (!file) return { computedAt: new Date().toISOString(), file: null, containers: [], unmatchedInvoices: [], zollFactor: null };
+  return cached(`costsIncreaseImport5:${company}:${file.uploadedAt}`, 24 * HOUR, () => computeImport(ctx, file), force, { refreshAfterMs: 12 * HOUR });
 }
 
 async function computeImport(ctx: BcContext, file: CogsFile): Promise<ImportData> {
@@ -225,11 +231,14 @@ async function computeImport(ctx: BcContext, file: CogsFile): Promise<ImportData
   };
   const allInvNos = new Set<string>();
   for (const c of list) for (const k of c.invs.keys()) for (const [x] of keysOf(k)) allInvNos.add(x);
-  const [headers, bus] = await Promise.all([
+  const [headers, bus, tariffs] = await Promise.all([
     bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/Posted_Purchase_Invoice_Excel`, {
       $filter: `Posting_Date ge ${addDays(`${FIRST_YEAR - 1}-01-01`, -150)}`, $select: 'No,Vendor_Invoice_No,Buy_from_Vendor_Name',
     }), ctx.token, 180_000),
     itemBus(ctx),
+    // % de arancel de la ficha del artículo (algún valor viene como fracción: 0.065 = 6,5 %)
+    bcFetchAll(odataUrl(`${ctx.customApiBase}/items`, { $select: 'no,tariff' }), ctx.token, 120_000)
+      .then(rows => new Map(rows.map((i: any) => { const t = n(i.tariff); return [s(i.no), t > 0 && t < 0.3 ? t * 100 : t] as [string, number]; }))),
   ]);
   const byVendorInv = new Map<string, { no: string; vendor: string }[]>();
   for (const h of headers) {
@@ -263,9 +272,13 @@ async function computeImport(ctx: BcContext, file: CogsFile): Promise<ImportData
     lines.push(...res.flat());
   }
   const docShares = new Map<string, Map<string, number>>();   // factura de compra → BU → importe
+  const docDuty = new Map<string, { amount: number; duty: number }>();   // factura → importe y arancel teórico
   for (const l of lines) {
     if (!/item/i.test(s(l.type)) || !n(l.amount)) continue;
     const no = s(l.documentNo);
+    const dd = docDuty.get(no) || { amount: 0, duty: 0 };
+    dd.amount += Math.abs(n(l.amount)); dd.duty += Math.abs(n(l.amount)) * (tariffs.get(s(l.no)) || 0) / 100;
+    docDuty.set(no, dd);
     if (!docShares.has(no)) docShares.set(no, new Map());
     const d = docShares.get(no)!;
     const bu = bus.get(s(l.no)) || '';
@@ -276,19 +289,25 @@ async function computeImport(ctx: BcContext, file: CogsFile): Promise<ImportData
   const unmatched: string[] = [];
   const out: ImportContainer[] = list.map(c => {
     const acc = new Map<string, number>();
-    let matched = 0;
+    let matched = 0, duty = 0, dutyGoods = 0;
     for (const [k, v] of c.invs) {
       // La primera candidata con líneas de artículo (p. ej. una factura repetida con punto al final sin líneas)
       const sum = (m?: Map<string, number>) => (m ? [...m.values()].reduce((a, b) => a + b, 0) : 0);
-      const d = candidates(k, v.supplier).map(no => docShares.get(no)).find(m => sum(m) > 0);
+      const no = candidates(k, v.supplier).find(x => sum(docShares.get(x)) > 0);
+      const d = no ? docShares.get(no) : undefined;
       const tot = sum(d);
       if (!d || !tot) { unmatched.push(k); continue; }
       matched++;
       for (const [bu, x] of d) acc.set(bu, (acc.get(bu) || 0) + Math.abs(v.goods) * (x / tot));
+      const dd = docDuty.get(no!);
+      if (dd?.amount) { duty += Math.abs(v.goods) * (dd.duty / dd.amount); dutyGoods += Math.abs(v.goods); }
     }
+    // Arancel teórico de todo el contenedor (las facturas sin enlazar, con el % medio de las enlazadas)
+    const goodsAll = [...c.invs.values()].reduce((t, v) => t + Math.abs(v.goods), 0);
+    const dutyCalc = dutyGoods ? duty * (goodsAll / dutyGoods) : null;
     const tot = [...acc.values()].reduce((a, b) => a + b, 0);
     return {
-      id: c.id, month: c.month, goods: r2(c.goods), costs: c.costs, est: {},
+      id: c.id, month: c.month, goods: r2(c.goods), costs: c.costs, est: {}, dutyCalc: dutyCalc === null ? null : r2(dutyCalc),
       bu: tot ? Object.fromEntries([...acc.entries()].map(([bu, x]) => [bu, x / tot])) : {},
       alloc: tot ? 'items' : 'mix', invoices: c.invs.size, matched,
     } as ImportContainer;
@@ -303,14 +322,24 @@ async function computeImport(ctx: BcContext, file: CogsFile): Promise<ImportData
     for (const [m, v] of byMonth) avg.set(`${comp}|${m}`, v.reduce((a, b) => a + b, 0) / v.length);
   }
   const prevMonth = (ym: string) => { const [y, m] = ym.split('-').map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`; };
+  // Factor de calibración del Zoll: Zoll real / arancel teórico de los contenedores que tienen los dos
+  let zReal = 0, zCalc = 0;
+  for (const c of ocean) if (c.costs.zoll > 0 && c.dutyCalc && c.matched === c.invoices) { zReal += c.costs.zoll; zCalc += c.dutyCalc; }
+  const zollFactor = zCalc ? zReal / zCalc : null;
   for (const c of ocean) {
     for (const comp of IMPORT_COMPS) {
       if (c.costs[comp] > 0) continue;
-      let m = c.month;
-      for (let k = 0; k <= 3; k++, m = prevMonth(m)) {
+      if (comp === 'zoll' && zollFactor && c.dutyCalc != null) { c.costs.zoll = c.dutyCalc * zollFactor; c.est.zoll = 'tariff'; continue; }
+      // Media del mismo mes; si no hay, la de los 3 meses anteriores más cercanos con datos (hasta 12 meses atrás)
+      const own = avg.get(`${comp}|${c.month}`);
+      if (own) { c.costs[comp] = own; c.est[comp] = 'month'; continue; }
+      const vals: number[] = [];
+      let first = '';
+      for (let m = prevMonth(c.month), k = 0; k < 12 && vals.length < 3; k++, m = prevMonth(m)) {
         const a = avg.get(`${comp}|${m}`);
-        if (a) { c.costs[comp] = a; c.est[comp] = k === 0 ? 'month' : m; break; }
+        if (a) { vals.push(a); first = first || m; }
       }
+      if (vals.length) { c.costs[comp] = vals.reduce((a, b) => a + b, 0) / vals.length; c.est[comp] = first; }
     }
   }
 
@@ -336,6 +365,7 @@ async function computeImport(ctx: BcContext, file: CogsFile): Promise<ImportData
   return {
     computedAt: new Date().toISOString(), file: { name: file.name, uploadedAt: file.uploadedAt, by: file.by },
     containers: out, unmatchedInvoices: [...new Set(unmatched)].sort(),
+    zollFactor: zollFactor === null ? null : Math.round(zollFactor * 1000) / 1000,
   };
 }
 

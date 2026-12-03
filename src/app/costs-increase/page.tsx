@@ -25,9 +25,9 @@ type StorageData = {
 };
 type Container = {
   id: string; month: string; goods: number; costs: Record<Comp, number>; est: Partial<Record<Comp, string>>;
-  bu: Record<string, number>; alloc: 'items' | 'mix'; invoices: number; matched: number;
+  bu: Record<string, number>; alloc: 'items' | 'mix'; invoices: number; matched: number; dutyCalc?: number | null;
 };
-type ImportData = { computedAt: string; file: { name: string; uploadedAt: string; by: string } | null; containers: Container[]; unmatchedInvoices: string[] };
+type ImportData = { computedAt: string; file: { name: string; uploadedAt: string; by: string } | null; containers: Container[]; unmatchedInvoices: string[]; zollFactor?: number | null };
 type Load<T> = { data: T | null; loading: boolean; error: string | null };
 type Agg = { sales: number; shipping: number; import: number; storage: number; product: number };
 const KINDS = [['shipping', 'Shipping logistics'], ['import', 'Import logistics'], ['storage', 'Storage'], ['product', 'Product cost']] as const;
@@ -270,12 +270,12 @@ export default function CostsIncreasePage() {
     bu: c => Object.entries(c.bu).sort((a, b) => b[1] - a[1])[0]?.[0] || '', matched: c => (c.invoices ? c.matched / c.invoices : null),
   });
   const estCount = useMemo(() => {
-    let n = 0, prev = 0, mix = 0;
+    let n = 0, prev = 0, mix = 0, tariff = 0;
     for (const c of imp.data?.containers || []) {
-      for (const k of COMPS) if (c.est[k]) { n++; if (c.est[k] !== 'month') prev++; }
+      for (const k of COMPS) if (c.est[k]) { if (c.est[k] === 'tariff') { tariff++; continue; } n++; if (c.est[k] !== 'month') prev++; }
       if (c.alloc === 'mix') mix++;
     }
-    return { n, prev, mix };
+    return { n, prev, mix, tariff };
   }, [imp.data]);
 
   // Almacenaje por mes y por producto
@@ -456,7 +456,7 @@ export default function CostsIncreasePage() {
                   <li>{t('Storage: account 6740 01 Lagerkosten of each month (2024: DATEV BWA; 2025: DATEV January–November and the JAB 2025 closing in December; from 2026: BC), split among the items in stock at the end of that month by their volume: stock in locations M+F and HUETTEMANN × m³ per unit (Cubage / Qty per Unit of Measure of the OUTER, INNER or PAL unit in BC).')}
                     {stor.data && stor.data.noVolume.length > 0 && <> {t('Items in stock without volume in BC are not charged ({n} at the end of the last month):', { n: stor.data.noVolume.length })} <span className="font-mono">{stor.data.noVolume.slice(0, 25).map(([no, q]) => `${no} (${num(q, 0)})`).join(', ')}{stor.data.noVolume.length > 25 ? '…' : ''}</span></>}
                   </li>
-                  <li>{t('Sea containers with a missing cost take the average of that cost in the containers of the same month ({n} values; {prev} from an earlier month because no container of the month had it). Containers whose invoices were not found in BC and costs without container are spread with the Business Unit mix of the month ({mix} groups).', { n: estCount.n, prev: estCount.prev, mix: estCount.mix })}</li>
+                  <li>{t('Sea containers with a missing cost take the average of that cost in the containers of the same month ({n} values; {prev} with the average of the 3 nearest earlier months with data because no container of the month had it). Missing Zoll is calculated from the items: GOODS of each invoice × the customs tariff % of its items (Tariff on the item card in BC) × {factor} (real Zoll ÷ calculated tariff of the containers that have Zoll, because customs charges on the CIF value) ({tariff} containers). Containers whose invoices were not found in BC and costs without container are spread with the Business Unit mix of the month ({mix} groups).', { n: estCount.n, prev: estCount.prev, mix: estCount.mix, tariff: estCount.tariff, factor: num(imp.data?.zollFactor || 0, 2) })}</li>
                   {imp.data?.file && <li>{t('COGS Excel: {name}, uploaded {date}{by}.', { name: imp.data.file.name, date: new Date(imp.data.file.uploadedAt).toLocaleString(locale, { dateStyle: 'short', timeStyle: 'short' }), by: imp.data.file.by ? ` ${t('by {user}', { user: imp.data.file.by })}` : '' })}
                     {imp.data.unmatchedInvoices.length > 0 && <> {t('Goods invoices not found in BC ({n}):', { n: imp.data.unmatchedInvoices.length })} <span className="font-mono">{imp.data.unmatchedInvoices.slice(0, 40).join(', ')}{imp.data.unmatchedInvoices.length > 40 ? '…' : ''}</span></>}
                   </li>}
@@ -491,7 +491,7 @@ export default function CostsIncreasePage() {
                               <td className={td}>{eur(c.goods)}</td>
                               {COMPS.map(k => (
                                 <td key={k} className={`${td} ${c.est[k] ? 'bg-amber-50 text-amber-800' : ''}`}
-                                  title={c.est[k] ? (c.est[k] === 'month' ? t('Estimated: average of the month') : t('Estimated: average of {month}', { month: fmt.monthCode(c.est[k]!) })) : undefined}>
+                                  title={c.est[k] ? (c.est[k] === 'tariff' ? t('Estimated: customs tariff of its items ({duty}) × {factor}', { duty: eur(c.dutyCalc || 0), factor: num(imp.data?.zollFactor || 0, 2) }) : c.est[k] === 'month' ? t('Estimated: average of the month') : t('Estimated: average of the 3 months with data up to {month}', { month: fmt.monthCode(c.est[k]!) })) : undefined}>
                                   {c.costs[k] ? eur(c.costs[k]) : '–'}
                                 </td>
                               ))}
