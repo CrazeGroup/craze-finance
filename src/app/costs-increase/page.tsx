@@ -17,7 +17,8 @@ const FIRST_YEAR = 2024;
 const BUS = ['CRAZE TOYS', 'COSMETICS', 'PUBLISHING', 'PASMO TOYS', ''] as const;
 const COMPS = ['container', 'import', 'zoll', 'serviceLog'] as const;
 type Comp = typeof COMPS[number];
-type SalesYear = { year: number; from: string; to: string; computedAt: string; rows: (string | number)[][]; logisticUnassigned: number; items?: Record<string, number>; lastMonth?: number; coverage?: number[]; shippingGl?: number[]; shippingSource?: string; productEstimated?: { amount: number; sales: number; lines: number; noCost: number; byRatio?: number; byRatioSales?: number } };
+type SalesYear = { year: number; from: string; to: string; computedAt: string; rows: (string | number)[][]; logisticUnassigned: number; items?: Record<string, number>; lastMonth?: number; coverage?: number[]; shippingGl?: number[]; shippingSource?: string; productEstimated?: { amount: number; sales: number; lines: number; noCost: number; byRatio?: number; byRatioSales?: number };
+  logisticTotal?: number[]; intercompany?: { sales: number; product: number; logistic: number } };
 type StorageMonth = { month: string; cost: number; source: string; m3: number; units: number; unitsNoVol: number; skus: number; skusNoVol: number };
 type StorageData = {
   computedAt: string; months: StorageMonth[]; rows: (string | number)[][]; items: (string | number)[][];
@@ -196,6 +197,8 @@ export default function CostsIncreasePage() {
       // Envío: cuenta 6740 00 del mes, repartida como el Total Charges de Logistic Cost del mes (sin él, por la venta)
       const tableM = Array(13).fill(0), salesM = Array(13).fill(0);
       for (const [m, , s, , l] of d.rows as [number, string, number, number, number][]) { tableM[m] += l; salesM[m] += s; }
+      // Con el total de la tabla (también las facturas intercompañía), su parte de la cuenta 6740 00 queda fuera
+      if (d.logisticTotal) for (let m = 1; m <= 12; m++) tableM[m] = d.logisticTotal[m - 1] || tableM[m];
       for (const [m, bu0, s, p, l] of d.rows as [number, string, number, number, number][]) {
         if (!inMonths(m, y)) continue;
         const bu = BUS.includes(bu0 as any) ? bu0 : '';
@@ -489,7 +492,9 @@ export default function CostsIncreasePage() {
                     months: cutMonths.map(m => fmt.monthCode(m)).join(', '),
                     pct: cutMonths.map(m => pct((lastYear?.coverage?.[Number(m.substring(5, 7)) - 1] || 0) * 100, 0)).join(' / '),
                   })}</li>}
-                  <li>{t('Net sales and product cost: every line of the sales invoices and credit memos (Documents LM Components, without Main Item rows): Line Amount LCY and Total Product Cost; Business Unit of the line item.')}
+                  <li>{t('Net sales and product cost: every line of the sales invoices and credit memos (Documents LM Components; Main Item rows replaced by their components): Net Turnover (sales after bonus, rebates and skonto) and Total Product Cost; Business Unit of the line item. Intercompany customers are excluded (payment method INTERGROUP, name "CRAZE …", dimension Craze Intercompany or VAT group INTERCOMPANY), with their product cost and shipping: {list}.', {
+                      list: years.map(y => { const i = sales[y]?.data?.intercompany; return i ? `${y} ${eur(i.sales)}` : ''; }).filter(Boolean).join(', '),
+                    })}
                     {' '}{t('Item lines with sales but without product cost in the LM get quantity × the average unit cost of the item in its other lines of the year; else the Unit Cost of the item card; else its average purchase price; else (no cost anywhere in BC) the sales × the product cost % of its Business Unit in the year: {list}.', {
                       list: years.map(y => { const e = sales[y]?.data?.productEstimated; return e ? `${y} ${eur(e.amount)} ${t('on {sales} of sales', { sales: eur(e.sales) })}${e.byRatio ? ` (${t('{amount} with the Business Unit %', { amount: eur(e.byRatio) })})` : ''}` : ''; }).filter(Boolean).join(', '),
                     })}</li>

@@ -37,7 +37,7 @@ export function isIntercompany(l: LmLine, icCustomers: Set<string>) {
   return icCustomers.has(l.custNo) || GROUP_NAME.test(l.custName) || /intercompany/i.test(l.dim) || /^INTERCOMPANY/i.test(l.vatBus);
 }
 
-async function intergroupCustomers(company: string) {
+export async function intergroupCustomers(company: string) {
   const customers = await prisma.customer.findMany({ where: { companyId: company, paymentMethod: 'INTERGROUP' }, select: { bcId: true } });
   return new Set(customers.map(c => c.bcId).filter(Boolean) as string[]);
 }
