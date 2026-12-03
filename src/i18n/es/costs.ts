@@ -78,5 +78,8 @@ const costs: Record<string, string> = {
   "on {sales} of sales": "sobre {sales} de venta",
   "Item lines with sales but without product cost in the LM get quantity × the average unit cost of the item in its other lines of the year; else the Unit Cost of the item card; else its average purchase price; else (no cost anywhere in BC) the sales × the product cost % of its Business Unit in the year: {list}.": "Las líneas de artículo con venta pero sin coste de producto en la LM reciben cantidad × coste unitario medio del artículo en sus otras líneas del año; si no, el Unit Cost de la ficha; si no, su precio medio de compra; si no (sin ningún coste en BC), la venta × % de coste de producto de su Business Unit en el año: {list}.",
   "{amount} with the Business Unit %": "{amount} con el % de la Business Unit",
+  "Import cost on the container value": "Coste de importación sobre el valor del contenedor",
+  "Import costs ÷ GOODS of the containers that arrived in each year (CONTAINER DATE) · selected months and Business Units · this is the rate that the report applies to the product cost of the sales": "Costes de importación ÷ GOODS de los contenedores llegados en cada año (CONTAINER DATE) · meses y Business Units seleccionados · es la tasa que el informe aplica al coste de producto de lo vendido",
+  "€ per container": "€ por contenedor",
 };
 export default costs;

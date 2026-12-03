@@ -274,6 +274,43 @@ export default function CostsIncreasePage() {
     zoll: c => c.costs.zoll, serviceLog: c => c.costs.serviceLog, total: c => ctot(c), pct: c => (c.goods ? ctot(c) / c.goods : null),
     bu: c => Object.entries(c.bu).sort((a, b) => b[1] - a[1])[0]?.[0] || '', matched: c => (c.invoices ? c.matched / c.invoices : null),
   });
+  // Coste de importación sobre el valor del contenedor: por año de llegada (CONTAINER DATE) y BU, con el desglose
+  type ImpVal = { goods: number; n: number } & Record<Comp, number>;
+  const impVal = useMemo(() => {
+    const out: Record<number, Record<string, ImpVal>> = {};
+    for (const c of imp.data?.containers || []) {
+      const y = Number(c.month.substring(0, 4)), m = Number(c.month.substring(5, 7));
+      if (y < FIRST_YEAR || !inMonths(m, y)) continue;
+      for (const [b0, x] of Object.entries(c.bu)) {
+        const bu = BUS.includes(b0 as any) ? b0 : '';
+        out[y] = out[y] || {};
+        const a = out[y][bu] = out[y][bu] || { goods: 0, n: 0, container: 0, import: 0, zoll: 0, serviceLog: 0 };
+        a.goods += Math.max(0, c.goods) * x; a.n += x;
+        for (const k of COMPS) a[k] += c.costs[k] * x;
+      }
+    }
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [imp.data, fromM, toM, sales]);
+  type ImpValRow = { key: string; label: string; y: number; v: ImpVal };
+  const impValRows: ImpValRow[] = [];
+  for (const y of years) {
+    const tot: ImpVal = { goods: 0, n: 0, container: 0, import: 0, zoll: 0, serviceLog: 0 };
+    const sel_ = BUS.filter(b => sel.has(b));
+    for (const b of sel_) { const v = impVal[y]?.[b]; if (!v) continue; tot.goods += v.goods; tot.n += v.n; for (const k of COMPS) tot[k] += v[k]; }
+    impValRows.push({ key: `${y}`, label: sel_.length === BUS.length ? t('All BUs') : sel_.map(buLabel).join(' + '), y, v: tot });
+  }
+  const ivTot = (v: ImpVal) => COMPS.reduce((t, k) => t + v[k], 0);
+  const iv = useSortable(impValRows, {
+    y: r => r.y, n: r => r.v.n, goods: r => r.v.goods, container: r => (r.v.goods ? r.v.container / r.v.goods : null),
+    import: r => (r.v.goods ? r.v.import / r.v.goods : null), zoll: r => (r.v.goods ? r.v.zoll / r.v.goods : null),
+    serviceLog: r => (r.v.goods ? r.v.serviceLog / r.v.goods : null), total: r => (r.v.goods ? ivTot(r.v) / r.v.goods : null),
+    perCont: r => (r.v.n ? ivTot(r.v) / r.v.n : null),
+  });
+  const ivBu = useSortable(BUS.filter(b => sel.has(b)), {
+    bu: b => buLabel(b), ...Object.fromEntries(years.map(y => [`y${y}`, (b: string) => { const v = impVal[y]?.[b]; return v?.goods ? ivTot(v) / v.goods : null; }])),
+  } as Record<string, (b: string) => string | number | null>);
+
   const estCount = useMemo(() => {
     let n = 0, prev = 0, mix = 0, tariff = 0;
     for (const c of imp.data?.containers || []) {
@@ -472,6 +509,55 @@ export default function CostsIncreasePage() {
                   </li>}
                 </ul>
               </Section>
+
+              {imp.data?.file && (
+                <Section title={t('Import cost on the container value')} source={t('Import costs ÷ GOODS of the containers that arrived in each year (CONTAINER DATE) · selected months and Business Units · this is the rate that the report applies to the product cost of the sales')}>
+                  <div className="bg-white rounded-xl border border-gray-200 table-scroll">
+                    <table className="w-full text-sm">
+                      <thead className="bg-gray-50 border-b border-gray-200">
+                        <tr>
+                          <iv.SortTh k="y" className={`${th} text-left`}>{t('Year')}</iv.SortTh>
+                          <iv.SortTh k="n" className={th} right>{t('Containers')}</iv.SortTh>
+                          <iv.SortTh k="goods" className={th} right>Goods</iv.SortTh>
+                          {COMPS.map(k => <iv.SortTh key={k} k={k} className={th} right>{compLabel[k]}</iv.SortTh>)}
+                          <iv.SortTh k="total" className={th} right>{t('Import cost')}</iv.SortTh>
+                          <iv.SortTh k="perCont" className={th} right>{t('€ per container')}</iv.SortTh>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {iv.sorted.map(r => (
+                          <tr key={r.key} className="border-t border-gray-100">
+                            <td className="py-1.5 px-2 font-semibold text-gray-900 whitespace-nowrap">{yearLabel(r.y)} <span className="text-xs font-normal text-gray-500">{r.label}</span></td>
+                            <td className={td}>{num(r.v.n, 0)}</td>
+                            <td className={td}>{eur(r.v.goods)}</td>
+                            {COMPS.map(k => <td key={k} className={td} title={eur(r.v[k])}>{r.v.goods ? pct((r.v[k] / r.v.goods) * 100, 1) : '–'}</td>)}
+                            <td className={`${td} font-semibold`} title={eur(ivTot(r.v))}>{r.v.goods ? pct((ivTot(r.v) / r.v.goods) * 100, 1) : '–'}</td>
+                            <td className={td}>{r.v.n ? eur(ivTot(r.v) / r.v.n) : '–'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="bg-white rounded-xl border border-gray-200 table-scroll">
+                    <table className="w-full text-sm">
+                      <thead className="bg-gray-50 border-b border-gray-200">
+                        <tr>
+                          <ivBu.SortTh k="bu" className={`${th} text-left`}>Business Unit</ivBu.SortTh>
+                          {years.map(y => <ivBu.SortTh key={y} k={`y${y}`} className={th} right>{yearLabel(y)}</ivBu.SortTh>)}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {ivBu.sorted.map(b => (
+                          <tr key={b || 'none'} className="border-t border-gray-100">
+                            <td className="py-1.5 px-2 font-semibold text-gray-900 whitespace-nowrap">{buLabel(b)}</td>
+                            {years.map(y => { const v = impVal[y]?.[b]; return <td key={y} className={td} title={v ? `${eur(ivTot(v))} / ${eur(v.goods)}` : ''}>{v?.goods ? pct((ivTot(v) / v.goods) * 100, 1) : '–'}</td>; })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </Section>
+              )}
 
               {imp.data?.file && (
                 <Section title={`${t('Containers')} (${contRows.length})`} source={t('Import costs per container (month of arrival) of the selected months and Business Units; the report charges them on the sales with the 12-month rate · amber = estimated with the month average')}>
