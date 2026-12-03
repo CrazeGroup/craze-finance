@@ -1,0 +1,433 @@
+'use client';
+
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import Image from 'next/image';
+import * as XLSX from 'xlsx';
+import { ChevronDown, ChevronRight, RefreshCw, Upload } from 'lucide-react';
+import { useCompany } from '@/contexts/CompanyContext';
+import { useLanguage, useT } from '@/contexts/LanguageContext';
+import { useSortable } from '@/components/useSortable';
+import { makeT } from '../reporting/i18n';
+import { ErrorBox, Loading, Section } from '../reporting/ui';
+
+// Costs Increase Revision (CRAZE GmbH): coste por euro facturado de envío, importación y producto, por año (2024 → hoy)
+// y Business Unit. Datos de /api/costs-increase (src/lib/costsIncrease.ts); el Excel COGS se lee aquí y se sube.
+
+const FIRST_YEAR = 2024;
+const BUS = ['CRAZE TOYS', 'COSMETICS', 'PUBLISHING', 'PASMO TOYS', ''] as const;
+const COMPS = ['container', 'import', 'zoll', 'serviceLog'] as const;
+type Comp = typeof COMPS[number];
+type SalesYear = { year: number; from: string; to: string; computedAt: string; rows: (string | number)[][]; logisticUnassigned: number };
+type Container = {
+  id: string; month: string; goods: number; costs: Record<Comp, number>; est: Partial<Record<Comp, string>>;
+  bu: Record<string, number>; alloc: 'items' | 'mix'; invoices: number; matched: number;
+};
+type ImportData = { computedAt: string; file: { name: string; uploadedAt: string; by: string } | null; containers: Container[]; unmatchedInvoices: string[] };
+type Load<T> = { data: T | null; loading: boolean; error: string | null };
+type Agg = { sales: number; shipping: number; import: number; product: number };
+const KINDS = [['shipping', 'Shipping logistics'], ['import', 'Import logistics'], ['product', 'Product cost']] as const;
+type Kind = typeof KINDS[number][0];
+const zero = (): Agg => ({ sales: 0, shipping: 0, import: 0, product: 0 });
+const total = (a: Agg) => a.shipping + a.import + a.product;
+
+const store = {
+  get: (k: string) => { try { return localStorage.getItem(k); } catch { return null; } },
+  set: (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* sin almacenamiento */ } },
+};
+
+// ---------- Lectura del Excel COGS (hoja COST OF GOODS) ----------
+const normHead = (v: unknown) => String(v ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const isoDate = (v: unknown): string => {
+  if (typeof v === 'number' && v > 20000) return new Date(Date.UTC(1899, 11, 30) + Math.round(v) * 86400000).toISOString().substring(0, 10);
+  if (v instanceof Date) return v.toISOString().substring(0, 10);
+  const m = String(v ?? '').match(/(\d{1,2})[./](\d{1,2})[./](\d{2,4})/);
+  if (m) return `${m[3].length === 2 ? '20' + m[3] : m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  return /^\d{4}-\d\d-\d\d/.test(String(v ?? '')) ? String(v).substring(0, 10) : '';
+};
+function parseCogs(buf: ArrayBuffer) {
+  const wb = XLSX.read(buf, { type: 'array' });
+  const names = [...wb.SheetNames].sort((a, b) => (normHead(b) === 'COSTOFGOODS' ? 1 : 0) - (normHead(a) === 'COSTOFGOODS' ? 1 : 0));
+  for (const name of names) {
+    const rows = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[name], { header: 1, raw: true });
+    const h = rows.findIndex(r => Array.isArray(r) && r.some(c => normHead(c) === 'CONTAINERN') && r.some(c => normHead(c) === 'GOODS'));
+    if (h < 0) continue;
+    const head = (rows[h] as unknown[]).map(normHead);
+    const col = (k: string) => head.indexOf(k);
+    const need = { invDate: col('INVOICEDATE'), type: col('INVOICETYPE'), supplier: col('SUPPLIER'), invNo: col('INVOICENUMBER'),
+      bt: col('BTSMLINVOICE'), cont: col('CONTAINERN'), contDate: col('CONTAINERDATE'), goods: col('GOODS'),
+      sl: col('SERVICELOG'), slR: col('SERVICELOGREASSIGNED'), ct: col('CONTAINER'), ctR: col('CONTAINERREASSIGNED'),
+      im: col('IMPORT'), z: col('CUSTOMSZOLL') };
+    const missing = Object.entries(need).filter(([k, i]) => i < 0 && !['bt', 'slR', 'ctR', 'supplier'].includes(k)).map(([k]) => k);
+    if (missing.length) throw new Error(`Columns not found in sheet ${name}: ${missing.join(', ')}`);
+    const num = (r: unknown[], i: number) => (i < 0 ? 0 : Number(r[i]) || 0);
+    const txt = (r: unknown[], i: number) => (i < 0 ? '' : String(r[i] ?? '').trim());
+    const out = rows.slice(h + 1).filter((r): r is unknown[] => Array.isArray(r) && r.length > 0 && (txt(r, need.cont) !== '' || num(r, need.goods) !== 0))
+      .map(r => [
+        isoDate(r[need.invDate]), txt(r, need.type), txt(r, need.supplier), txt(r, need.invNo), txt(r, need.bt), txt(r, need.cont), isoDate(r[need.contDate]),
+        // En el Excel los costes van en negativo
+        -num(r, need.goods), -(num(r, need.sl) + num(r, need.slR)), -(num(r, need.ct) + num(r, need.ctR)), -num(r, need.im), -num(r, need.z),
+      ]);
+    return { sheet: name, rows: out };
+  }
+  throw new Error('No sheet with the columns CONTAINERNº and GOODS (COST OF GOODS) was found.');
+}
+
+export default function CostsIncreasePage() {
+  const { selectedCompany } = useCompany();
+  const { lang } = useLanguage();
+  const fmt = useMemo(() => makeT(lang), [lang]);
+  const { eur, pct, num } = fmt;
+  const { t, tx, locale } = useT();
+  const isGmbh = selectedCompany === 'CRAZE';
+  const thisYear = new Date().getFullYear();
+  const years = useMemo(() => Array.from({ length: thisYear - FIRST_YEAR + 1 }, (_, i) => FIRST_YEAR + i), [thisYear]);
+
+  const [sel, setSel] = useState<Set<string>>(new Set(BUS));
+  const [asAmount, setAsAmount] = useState(false);
+  const [fromM, setFromM] = useState(1);
+  const [toM, setToM] = useState(12);
+  const [showCont, setShowCont] = useState(false);
+  const [sales, setSales] = useState<Record<number, Load<SalesYear>>>({});
+  const [imp, setImp] = useState<Load<ImportData>>({ data: null, loading: true, error: null });
+  const [reload, setReload] = useState({ n: 0, force: false });
+  const [upload, setUpload] = useState<{ busy: boolean; msg: string | null; error: string | null }>({ busy: false, msg: null, error: null });
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const v = store.get('costsIncrease:bu');
+    if (v) { try { const a = JSON.parse(v); if (Array.isArray(a) && a.length) setSel(new Set(a)); } catch { /* ignorar */ } }
+    setAsAmount(store.get('costsIncrease:amount') === '1');
+  }, []);
+  const changeSel = (next: Set<string>) => { setSel(next); store.set('costsIncrease:bu', JSON.stringify([...next])); };
+  const toggleBu = (bu: string) => { const n = new Set(sel); if (n.has(bu)) n.delete(bu); else n.add(bu); if (n.size) changeSel(n); };
+
+  const loadImport = (force: boolean) => {
+    setImp(s => ({ ...s, loading: true, error: null }));
+    return fetch(`/api/costs-increase?part=import${force ? '&force=1' : ''}`, { cache: 'no-store' })
+      .then(async r => { const d = await r.json(); setImp(r.ok && !d.error ? { data: d, loading: false, error: null } : { data: null, loading: false, error: d.error || `HTTP ${r.status}` }); })
+      .catch(e => setImp({ data: null, loading: false, error: e.message }));
+  };
+  useEffect(() => {
+    if (!isGmbh) return;
+    const force = reload.force;
+    for (const y of years) {
+      setSales(p => ({ ...p, [y]: { data: p[y]?.data ?? null, loading: true, error: null } }));
+      // Al forzar, solo el año en curso (los cerrados no cambian)
+      fetch(`/api/costs-increase?part=sales&year=${y}${force && y === thisYear ? '&force=1' : ''}`, { cache: 'no-store' })
+        .then(async r => { const d = await r.json(); setSales(p => ({ ...p, [y]: r.ok && !d.error ? { data: d, loading: false, error: null } : { data: null, loading: false, error: d.error || `HTTP ${r.status}` } })); })
+        .catch(e => setSales(p => ({ ...p, [y]: { data: null, loading: false, error: e.message } })));
+    }
+    loadImport(force);
+  }, [reload, isGmbh, years, thisYear]);
+
+  const onFile = async (f: File) => {
+    setUpload({ busy: true, msg: null, error: null });
+    try {
+      const { rows } = parseCogs(await f.arrayBuffer());
+      const r = await fetch('/api/costs-increase', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: f.name, rows }) });
+      const d = await r.json();
+      if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
+      setUpload({ busy: false, msg: t('{rows} rows, {containers} containers uploaded', { rows: d.rows, containers: d.containers }), error: null });
+      await loadImport(false);
+    } catch (e: any) {
+      setUpload({ busy: false, msg: null, error: e.message });
+    }
+  };
+
+  // ---------- Agregados por año y BU (periodo de meses elegido) ----------
+  const inMonths = (m: number) => m >= fromM && m <= toM;
+  const agg = useMemo(() => {
+    const out: Record<number, Record<string, Agg>> = {};
+    for (const y of years) out[y] = Object.fromEntries(BUS.map(b => [b, zero()]));
+    for (const y of years) {
+      const d = sales[y]?.data;
+      if (!d) continue;
+      for (const [m, bu, s, p, l] of d.rows as [number, string, number, number, number][]) {
+        if (!inMonths(m)) continue;
+        const a = out[y][BUS.includes(bu as any) ? bu : ''];
+        a.sales += s; a.product += p; a.shipping += l;
+      }
+    }
+    for (const c of imp.data?.containers || []) {
+      const y = Number(c.month.substring(0, 4));
+      if (!out[y] || !inMonths(Number(c.month.substring(5, 7)))) continue;
+      const cost = COMPS.reduce((t, k) => t + c.costs[k], 0);
+      for (const [bu, x] of Object.entries(c.bu)) out[y][BUS.includes(bu as any) ? bu : ''].import += cost * x;
+    }
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sales, imp.data, years, fromM, toM]);
+  const sumSel = (y: number, bus: Iterable<string>) => { const a = zero(); for (const b of bus) for (const k of Object.keys(a) as (keyof Agg)[]) a[k] += agg[y]?.[b]?.[k] || 0; return a; };
+
+  const perEur = (a: Agg, k: Kind | 'total') => { const v = k === 'total' ? total(a) : a[k]; return a.sales ? v / a.sales : null; };
+  const showVal = (a: Agg, k: Kind | 'total') => {
+    const v = k === 'total' ? total(a) : a[k];
+    if (asAmount) return eur(v);
+    const r = perEur(a, k);
+    return r === null ? '–' : eur(r, 3);
+  };
+  const delta = (a: Agg, b: Agg, k: Kind | 'total') => {
+    const x = perEur(a, k), y = perEur(b, k);
+    if (x === null || y === null || !b.sales) return <span className="text-gray-300">–</span>;
+    const d = x - y;
+    const rel = y ? (d / y) * 100 : null;
+    return (
+      <span className={d > 0.0005 ? 'text-[#C0392B]' : d < -0.0005 ? 'text-[#2E7D4F]' : 'text-gray-500'}>
+        {d > 0 ? '+' : ''}{num(d * 100, 2)} ct{rel !== null && <span className="text-[11px] text-gray-500"> ({rel > 0 ? '+' : ''}{num(rel, 0)} %)</span>}
+      </span>
+    );
+  };
+
+  const loadingAny = imp.loading || years.some(y => sales[y]?.loading);
+  const errors = [...years.map(y => sales[y]?.error ? `${y}: ${tx(sales[y].error!)}` : ''), imp.error ? `${t('Import (COGS)')}: ${tx(imp.error)}` : ''].filter(Boolean);
+  const ready = years.every(y => sales[y]?.data) && !!imp.data;
+  const lastYear = sales[thisYear]?.data;
+  const buLabel = (b: string) => b || t('No BU');
+
+  // Tabla principal: filas = tipo de coste
+  const selAgg = useMemo(() => Object.fromEntries(years.map(y => [y, sumSel(y, sel)])) as Record<number, Agg>,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [agg, sel, years]);
+  type MainRow = { k: Kind | 'total'; label: string };
+  const mainRows: MainRow[] = KINDS.map(([k, l]) => ({ k, label: t(l) }));
+  const mainGet: Record<string, (r: MainRow) => string | number | null> = { name: r => r.label };
+  for (const y of years) mainGet[`y${y}`] = r => (asAmount ? (r.k === 'total' ? total(selAgg[y]) : selAgg[y][r.k as Kind]) : perEur(selAgg[y], r.k));
+  const main = useSortable(mainRows, mainGet);
+
+  // Tabla por BU
+  type BuRow = { bu: string; a: Record<number, Agg> };
+  const buRows: BuRow[] = BUS.filter(b => sel.has(b)).map(bu => ({ bu, a: Object.fromEntries(years.map(y => [y, agg[y]?.[bu] || zero()])) }));
+  const buGet: Record<string, (r: BuRow) => string | number | null> = { name: r => buLabel(r.bu) };
+  for (const y of years) {
+    buGet[`sales${y}`] = r => r.a[y].sales;
+    for (const [k] of [...KINDS, ['total', '']] as const) buGet[`${k}${y}`] = r => (asAmount ? (k === 'total' ? total(r.a[y]) : r.a[y][k as Kind]) : perEur(r.a[y], k as Kind | 'total'));
+  }
+  const byBu = useSortable(buRows, buGet);
+
+  // Contenedores
+  const contRows = useMemo(() => (imp.data?.containers || []).filter(c => {
+    const y = Number(c.month.substring(0, 4)); const m = Number(c.month.substring(5, 7));
+    return y >= FIRST_YEAR && inMonths(m) && Object.keys(c.bu).some(b => sel.has(BUS.includes(b as any) ? b : ''));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [imp.data, fromM, toM, sel]);
+  const ctot = (c: Container) => COMPS.reduce((t, k) => t + c.costs[k], 0);
+  const cont = useSortable(contRows, {
+    id: c => c.id, month: c => c.month, goods: c => c.goods, container: c => c.costs.container, import: c => c.costs.import,
+    zoll: c => c.costs.zoll, serviceLog: c => c.costs.serviceLog, total: c => ctot(c), pct: c => (c.goods ? ctot(c) / c.goods : null),
+    bu: c => Object.entries(c.bu).sort((a, b) => b[1] - a[1])[0]?.[0] || '', matched: c => (c.invoices ? c.matched / c.invoices : null),
+  });
+  const estCount = useMemo(() => {
+    let n = 0, prev = 0, mix = 0;
+    for (const c of imp.data?.containers || []) {
+      for (const k of COMPS) if (c.est[k]) { n++; if (c.est[k] !== 'month') prev++; }
+      if (c.alloc === 'mix') mix++;
+    }
+    return { n, prev, mix };
+  }, [imp.data]);
+
+  const ymOf = (m: number) => `${thisYear}-${String(m).padStart(2, '0')}`;
+  const td = 'py-1.5 px-2 text-right font-mono tabular-nums whitespace-nowrap';
+  const th = 'py-2 px-2 text-[11px] font-semibold uppercase tracking-wider text-gray-500 whitespace-nowrap text-right';
+  const yearLabel = (y: number) => (y === thisYear && lastYear ? `${y} (${t('YTD')})` : String(y));
+  const compLabel: Record<Comp, string> = { container: 'Container', import: 'Import', zoll: 'Zoll', serviceLog: 'Service Log' };
+
+  return (
+    <div className="rpt-root min-h-screen bg-[#F3F4F7] pb-24">
+      <header className="rpt-header sticky top-0 z-20 bg-white border-b border-gray-200">
+        <div className="w-full px-4 md:px-8 py-3 flex flex-wrap items-center gap-x-6 gap-y-3">
+          <div className="flex items-center gap-4 mr-auto">
+            <Image src="/logo.png" alt="Craze Group" width={104} height={50} className="object-contain" />
+            <div>
+              <p className="font-bold text-gray-900 leading-tight">Costs Increase Revision</p>
+              <p className="text-xs text-gray-500">
+                {FIRST_YEAR} – {lastYear ? fmt.date(lastYear.to) : thisYear} · CRAZE GmbH
+                {lastYear && <> · {t('calculated {date}', { date: new Date(lastYear.computedAt).toLocaleString(locale, { dateStyle: 'short', timeStyle: 'short' }) })}</>}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex rounded-lg border border-gray-300 overflow-hidden text-sm">
+              {([[false, '€ per € invoiced'], [true, 'Amounts €']] as const).map(([v, l]) => (
+                <button key={l} onClick={() => { setAsAmount(v); store.set('costsIncrease:amount', v ? '1' : '0'); }}
+                  className={`px-3 py-1.5 font-semibold ${asAmount === v ? 'bg-gray-900 text-white' : 'bg-white text-gray-600 hover:bg-gray-50'}`}>{t(l)}</button>
+              ))}
+            </div>
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 hidden sm:inline">{t('Months')}</span>
+            <select value={fromM} onChange={e => { const v = Number(e.target.value); setFromM(v); if (v > toM) setToM(v); }} className="border border-gray-300 rounded-lg px-2 py-1.5 text-sm font-semibold bg-white" title={t('From')}>
+              {Array.from({ length: 12 }, (_, i) => i + 1).map(m => <option key={m} value={m}>{fmt.monthCode(ymOf(m)).substring(0, 2)}</option>)}
+            </select>
+            <span className="text-gray-400">–</span>
+            <select value={toM} onChange={e => { const v = Number(e.target.value); setToM(v); if (v < fromM) setFromM(v); }} className="border border-gray-300 rounded-lg px-2 py-1.5 text-sm font-semibold bg-white" title={t('Until')}>
+              {Array.from({ length: 12 }, (_, i) => i + 1).map(m => <option key={m} value={m}>{fmt.monthCode(ymOf(m)).substring(0, 2)}</option>)}
+            </select>
+            {(fromM !== 1 || toM !== 12) && <button onClick={() => { setFromM(1); setToM(12); }} className="text-xs text-gray-500 underline hover:text-gray-900">{t('Whole year')}</button>}
+            <input ref={fileRef} type="file" accept=".xlsx,.xlsm,.xls" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) onFile(f); e.target.value = ''; }} />
+            <button onClick={() => fileRef.current?.click()} disabled={upload.busy || !isGmbh}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-gray-300 bg-white text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-40"
+              title={t('Excel COGS (sheet COST OF GOODS) with the import costs per container')}>
+              <Upload size={14} className={upload.busy ? 'animate-pulse' : ''} />{t('Upload COGS Excel')}
+            </button>
+            <button onClick={() => setReload(r => ({ n: r.n + 1, force: true }))} disabled={loadingAny} title={t('Recalculate from BC')}
+              className="p-2 rounded-lg border border-gray-300 bg-white text-gray-600 hover:text-gray-900 disabled:opacity-40">
+              <RefreshCw size={16} className={loadingAny ? 'animate-spin' : ''} />
+            </button>
+          </div>
+        </div>
+        <div className="w-full px-4 md:px-8 pb-3 flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 mr-1">Business Unit</span>
+          {BUS.map(b => (
+            <button key={b || 'none'} onClick={() => toggleBu(b)}
+              className={`px-3 py-1 rounded-full border text-xs font-semibold ${sel.has(b) ? 'bg-[#C8186C] border-[#C8186C] text-white' : 'bg-white border-gray-300 text-gray-600 hover:bg-gray-50'}`}>
+              {buLabel(b)}
+            </button>
+          ))}
+          <button onClick={() => changeSel(new Set(BUS))} className="text-xs text-gray-500 underline hover:text-gray-900 ml-1">{t('All BUs')}</button>
+          {upload.msg && <span className="text-xs text-[#2E7D4F] ml-3">{upload.msg}</span>}
+          {upload.error && <span className="text-xs text-red-600 ml-3">{tx(upload.error)}</span>}
+        </div>
+      </header>
+
+      <main className="w-full px-4 md:px-8 pt-6 space-y-8">
+        {!isGmbh ? <p className="text-sm text-gray-600">{t('Costs Increase Revision is only available for CRAZE GmbH: select it in the menu.')}</p>
+          : errors.length && !ready ? <ErrorBox message={errors.join(' · ')} />
+          : !ready ? <Loading text={t('Calculating the costs per euro invoiced (the first time it can take a couple of minutes)…')} />
+          : (
+            <>
+              {errors.length > 0 && <ErrorBox message={errors.join(' · ')} />}
+              {!imp.data?.file && <p className="text-sm bg-amber-50 border border-amber-200 text-amber-800 rounded-lg px-3 py-2">{t('Upload the COGS Excel to see the import costs.')}</p>}
+
+              <Section title={t('Cost per euro invoiced')}
+                source={`${[...sel].map(buLabel).join(' + ')} · ${asAmount ? t('amounts in €') : t('€ of cost for each € invoiced; Δ in euro cents')}${fromM !== 1 || toM !== 12 ? ` · ${t('months {from}–{to}', { from: fromM, to: toM })}` : ''}`}>
+                <div className="bg-white rounded-xl border border-gray-200 table-scroll">
+                  <table className="w-full text-sm">
+                    <thead className="bg-gray-50 border-b border-gray-200">
+                      <tr>
+                        <main.SortTh k="name" className={`${th} text-left`}>{t('Cost')}</main.SortTh>
+                        {years.map(y => <main.SortTh key={y} k={`y${y}`} className={th} right>{yearLabel(y)}</main.SortTh>)}
+                        {!asAmount && years.slice(1).map(y => <th key={`d${y}`} className={th}>Δ {y} vs {y - 1}</th>)}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {main.sorted.map(r => (
+                        <tr key={r.k} className="border-t border-gray-100">
+                          <td className="py-1.5 px-2 font-semibold text-gray-900 whitespace-nowrap">{r.label}</td>
+                          {years.map(y => <td key={y} className={td} title={asAmount ? (selAgg[y].sales ? pct(((r.k === 'total' ? total(selAgg[y]) : selAgg[y][r.k as Kind]) / selAgg[y].sales) * 100, 2) : '') : eur(r.k === 'total' ? total(selAgg[y]) : selAgg[y][r.k as Kind])}>{showVal(selAgg[y], r.k)}</td>)}
+                          {!asAmount && years.slice(1).map(y => <td key={`d${y}`} className={td}>{delta(selAgg[y], selAgg[y - 1], r.k)}</td>)}
+                        </tr>
+                      ))}
+                      <tr className="border-t-2 border-gray-900 font-semibold">
+                        <td className="py-2 px-2">{t('Total costs')}</td>
+                        {years.map(y => <td key={y} className={td}>{showVal(selAgg[y], 'total')}</td>)}
+                        {!asAmount && years.slice(1).map(y => <td key={`d${y}`} className={td}>{delta(selAgg[y], selAgg[y - 1], 'total')}</td>)}
+                      </tr>
+                      <tr className="border-t border-gray-200 text-gray-500">
+                        <td className="py-1.5 px-2">{t('Net sales')}</td>
+                        {years.map(y => <td key={y} className={td}>{eur(selAgg[y].sales)}</td>)}
+                        {!asAmount && years.slice(1).map(y => <td key={`d${y}`} className={td}>{selAgg[y - 1].sales ? pct(((selAgg[y].sales - selAgg[y - 1].sales) / Math.abs(selAgg[y - 1].sales)) * 100, 1) : '–'}</td>)}
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </Section>
+
+              <Section title={t('By Business Unit')} source={t('Each selected Business Unit on its own; hover over a value to see the amount (or the other way round)')}>
+                <div className="bg-white rounded-xl border border-gray-200 table-scroll">
+                  <table className="w-full text-sm">
+                    <thead className="bg-gray-50 border-b border-gray-200">
+                      <tr>
+                        <th className={`${th} text-left`} />
+                        <th colSpan={years.length} className={`${th} text-center border-l border-gray-200`}>{t('Net sales')}</th>
+                        {[...KINDS, ['total', 'Total costs'] as const].map(([k, l]) => <th key={k} colSpan={years.length} className={`${th} text-center border-l border-gray-200`}>{t(l)}</th>)}
+                      </tr>
+                      <tr>
+                        <byBu.SortTh k="name" className={`${th} text-left`}>Business Unit</byBu.SortTh>
+                        {(['sales', ...KINDS.map(x => x[0]), 'total'] as string[]).flatMap(k => years.map((y, i) => (
+                          <byBu.SortTh key={`${k}${y}`} k={`${k}${y}`} className={`${th} ${i === 0 ? 'border-l border-gray-200' : ''}`} right>{y === thisYear ? `${y}*` : y}</byBu.SortTh>
+                        )))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {byBu.sorted.map(r => (
+                        <tr key={r.bu || 'none'} className="border-t border-gray-100">
+                          <td className="py-1.5 px-2 font-semibold text-gray-900 whitespace-nowrap">{buLabel(r.bu)}</td>
+                          {years.map((y, i) => <td key={`s${y}`} className={`${td} ${i === 0 ? 'border-l border-gray-100' : ''}`}>{fmt.short(r.a[y].sales)}</td>)}
+                          {[...KINDS.map(x => x[0]), 'total' as const].flatMap(k => years.map((y, i) => {
+                            const v = k === 'total' ? total(r.a[y]) : r.a[y][k];
+                            return <td key={`${k}${y}`} className={`${td} ${i === 0 ? 'border-l border-gray-100' : ''} ${k === 'total' ? 'font-semibold' : ''}`}
+                              title={asAmount ? (r.a[y].sales ? `${eur(v / r.a[y].sales, 3)} / €` : '') : eur(v)}>{asAmount ? fmt.short(v) : showVal(r.a[y], k)}</td>;
+                          }))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <p className="text-xs text-gray-500">* {t('{year} up to {date}.', { year: thisYear, date: lastYear ? fmt.date(lastYear.to) : '' })} {t('"No BU" = lines without item or items without Business Unit in BC.')}</p>
+              </Section>
+
+              <Section title={t('How it is calculated')}>
+                <ul className="text-xs text-gray-600 space-y-1 list-disc pl-5 bg-white rounded-xl border border-gray-200 p-4">
+                  <li>{t('Net sales and product cost: every line of the sales invoices and credit memos (Documents LM Components, without Main Item rows): Line Amount LCY and Total Product Cost; Business Unit of the line item.')}</li>
+                  <li>{t('Shipping logistics: Total Charges of each invoice from Logistic Cost, split among the Business Units of the invoice by their sales.')}
+                    {years.some(y => sales[y]?.data?.logisticUnassigned) && <> {t('Charges of invoices not found in the LM go to "No BU": {list}.', { list: years.filter(y => sales[y]?.data?.logisticUnassigned).map(y => `${y} ${eur(sales[y].data!.logisticUnassigned)}`).join(', ') })}</>}
+                  </li>
+                  <li>{t('Import logistics: Container + Import + Zoll + Service Log of each container in the COGS Excel (with the reassigned amounts, without the rows of container "Reassigned"), in the year and month of the CONTAINER DATE. Business Unit: items of the container\'s goods invoices (INVOICE NUMBER = Vendor Invoice No. in BC), weighted by GOODS.')}</li>
+                  <li>{t('Sea containers with a missing cost take the average of that cost in the containers of the same month ({n} values; {prev} from an earlier month because no container of the month had it). Containers whose invoices were not found in BC and costs without container are spread with the Business Unit mix of the month ({mix} groups).', { n: estCount.n, prev: estCount.prev, mix: estCount.mix })}</li>
+                  {imp.data?.file && <li>{t('COGS Excel: {name}, uploaded {date}{by}.', { name: imp.data.file.name, date: new Date(imp.data.file.uploadedAt).toLocaleString(locale, { dateStyle: 'short', timeStyle: 'short' }), by: imp.data.file.by ? ` ${t('by {user}', { user: imp.data.file.by })}` : '' })}
+                    {imp.data.unmatchedInvoices.length > 0 && <> {t('Goods invoices not found in BC ({n}):', { n: imp.data.unmatchedInvoices.length })} <span className="font-mono">{imp.data.unmatchedInvoices.slice(0, 40).join(', ')}{imp.data.unmatchedInvoices.length > 40 ? '…' : ''}</span></>}
+                  </li>}
+                </ul>
+              </Section>
+
+              {imp.data?.file && (
+                <Section title={`${t('Containers')} (${contRows.length})`} source={t('Import costs per container of the selected months and Business Units · amber = estimated with the month average')}>
+                  <button onClick={() => setShowCont(v => !v)} className="inline-flex items-center gap-1 text-sm font-semibold text-gray-700 hover:text-gray-900">
+                    {showCont ? <ChevronDown size={14} /> : <ChevronRight size={14} />}{showCont ? t('Hide containers') : t('Show containers')}
+                  </button>
+                  {showCont && (
+                    <div className="bg-white rounded-xl border border-gray-200 table-scroll">
+                      <table className="w-full text-sm">
+                        <thead className="bg-gray-50 border-b border-gray-200">
+                          <tr>
+                            <cont.SortTh k="id" className={`${th} text-left`}>{t('Container')}</cont.SortTh>
+                            <cont.SortTh k="month" className={`${th} text-left`}>{t('Month')}</cont.SortTh>
+                            <cont.SortTh k="goods" className={th} right>Goods</cont.SortTh>
+                            {COMPS.map(k => <cont.SortTh key={k} k={k} className={th} right>{compLabel[k]}</cont.SortTh>)}
+                            <cont.SortTh k="total" className={th} right>{t('Import cost')}</cont.SortTh>
+                            <cont.SortTh k="pct" className={th} right>{t('% of goods')}</cont.SortTh>
+                            <cont.SortTh k="bu" className={`${th} text-left`}>Business Unit</cont.SortTh>
+                            <cont.SortTh k="matched" className={th} right>{t('Invoices in BC')}</cont.SortTh>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {cont.sorted.map(c => (
+                            <tr key={c.id} className="border-t border-gray-100">
+                              <td className="py-1 px-2 font-mono text-xs whitespace-nowrap">{c.id.startsWith('—|') ? t('(no container)') : c.id}</td>
+                              <td className="py-1 px-2 text-xs whitespace-nowrap">{fmt.monthCode(c.month)}</td>
+                              <td className={td}>{eur(c.goods)}</td>
+                              {COMPS.map(k => (
+                                <td key={k} className={`${td} ${c.est[k] ? 'bg-amber-50 text-amber-800' : ''}`}
+                                  title={c.est[k] ? (c.est[k] === 'month' ? t('Estimated: average of the month') : t('Estimated: average of {month}', { month: fmt.monthCode(c.est[k]!) })) : undefined}>
+                                  {c.costs[k] ? eur(c.costs[k]) : '–'}
+                                </td>
+                              ))}
+                              <td className={`${td} font-semibold`}>{eur(ctot(c))}</td>
+                              <td className={td}>{c.goods ? pct((ctot(c) / c.goods) * 100, 1) : '–'}</td>
+                              <td className="py-1 px-2 text-xs whitespace-nowrap">
+                                {Object.entries(c.bu).sort((a, b) => b[1] - a[1]).map(([b, x]) => `${buLabel(b)} ${num(x * 100, 0)} %`).join(' · ')}
+                                {c.alloc === 'mix' && <span className="text-gray-400"> ({t('month mix')})</span>}
+                              </td>
+                              <td className={td}>{c.invoices ? `${c.matched}/${c.invoices}` : '–'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </Section>
+              )}
+            </>
+          )}
+      </main>
+    </div>
+  );
+}

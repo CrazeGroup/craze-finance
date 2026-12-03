@@ -1,0 +1,290 @@
+import { bcFetchAll, BcContext, odataUrl } from '@/lib/bcClient';
+import { cached, HOUR, readSetting } from '@/lib/reporting/cache';
+import { logisticYear, INV_COLS } from '@/lib/logisticCost';
+
+// Costs Increase Revision (/costs-increase, CRAZE GmbH): coste por euro facturado, por Business Unit y año, de
+//   1. Envío (logística de salida): Total Charges de cada factura según Logistic Cost (src/lib/logisticCost.ts),
+//      repartido entre las BU de la factura según su venta (líneas de la LM).
+//   2. Importación: Container + Import + Zoll + Service Log de cada contenedor del Excel COGS (hoja COST OF GOODS, subido
+//      en la página; setting costsIncrease:cogs). Sin las filas con contenedor "Reassigned" (sus importes ya están
+//      repartidos por contenedor en las columnas "… REASSIGNED", que se suman a Service Log y Container).
+//      BU del contenedor: sus facturas de Goods (INVOICE NUMBER = Vendor Invoice No. de la factura de compra registrada)
+//      → líneas de artículo → Business Unit del artículo, ponderado por el importe de Goods de cada factura.
+//      Contenedor marítimo sin un coste: media de ese coste en los contenedores del mismo mes (si ninguno lo tiene, la
+//      del mes anterior más cercano con datos, hasta 3 meses). Mes = CONTAINER DATE.
+//      Contenedores sin factura enlazada (y costes sin contenedor): se reparten con el mix de BU del mes.
+//      En el futuro el COGS se meterá en la app; solo cambiará cogsRows().
+//   3. Producto: Total_Product_Cost de cada línea de la LM (Documents_LM_Components_Excel, sin filas Main Item).
+// Venta (base): Line_Amount_LCY de las líneas de la LM (facturas − abonos).
+
+export const FIRST_YEAR = 2024;
+export const BUS = ['CRAZE TOYS', 'COSMETICS', 'PUBLISHING', 'PASMO TOYS'] as const;   // '' = artículo sin BU / línea sin artículo
+const LM = 'Documents_LM_Components_Excel';
+const s = (v: any) => (v == null ? '' : String(v).trim());
+const n = (v: any) => Number(v) || 0;
+const r2 = (v: number) => Math.round(v * 100) / 100;
+const addDays = (d: string, k: number) => new Date(Date.parse(`${d}T00:00:00Z`) + k * 86400000).toISOString().substring(0, 10);
+
+function monthParts(from: string, to: string): [string, string][] {
+  const parts: [string, string][] = [];
+  for (let d = from; d <= to;) {
+    const [y, m] = d.split('-').map(Number);
+    const end = new Date(Date.UTC(y, m, 0)).toISOString().substring(0, 10);
+    parts.push([d, end < to ? end : to]);
+    d = addDays(end, 1);
+  }
+  return parts;
+}
+
+// Business Unit de cada artículo (API custom items)
+async function itemBus(ctx: BcContext): Promise<Map<string, string>> {
+  const items = await bcFetchAll(odataUrl(`${ctx.customApiBase}/items`, { $select: 'no,businessUnit' }), ctx.token, 120_000);
+  return new Map(items.map((i: any) => [s(i.no), s(i.businessUnit)]));
+}
+
+// ---------- Venta, coste del producto y envío (por año) ----------
+
+export const SALES_COLS = ['sales', 'product', 'logistic'] as const;
+export type SalesYear = {
+  year: number; from: string; to: string; computedAt: string;
+  rows: (string | number)[][];                       // [mes 1-12, BU, ...SALES_COLS]
+  logisticUnassigned: number;                        // Total Charges de facturas que no están en la LM
+};
+
+export async function salesYear(ctx: BcContext, company: string, year: number, force = false): Promise<SalesYear> {
+  const today = new Date().toISOString().substring(0, 10);
+  const closed = `${year}-12-31` < today;
+  return cached(`costsIncrease1:${company}:${year}`, closed ? 7 * 24 * HOUR : 24 * HOUR, () => computeSales(ctx, company, year, today), force,
+    { refreshAfterMs: closed ? 7 * 24 * HOUR : HOUR });
+}
+
+async function computeSales(ctx: BcContext, company: string, year: number, today: string): Promise<SalesYear> {
+  const from = `${year}-01-01`;
+  const to = `${year}-12-31` < today ? `${year}-12-31` : today;
+  const SELECT = 'Document_Type,Document_No,Posting_date,Type,No,Main_Item_CRZ,Line_Amount_LCY,Total_Product_Cost';
+  const [chunks, bus, logistic] = await Promise.all([
+    Promise.all(monthParts(from, to).map(([a, b]) => bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/${LM}`, {
+      $filter: `Posting_date ge ${a} and Posting_date le ${b}`, $select: SELECT,
+    }), ctx.token, 180_000))),
+    itemBus(ctx),
+    logisticYear(ctx, company, year),
+  ]);
+
+  const cells = new Map<string, number[]>();   // `${mes}|${bu}` → SALES_COLS
+  const cell = (m: number, bu: string) => {
+    const k = `${m}|${bu}`;
+    if (!cells.has(k)) cells.set(k, SALES_COLS.map(() => 0));
+    return cells.get(k)!;
+  };
+  const docBu = new Map<string, Map<string, number>>();   // documento → BU → |venta|
+  for (const r of chunks.flat()) {
+    if (r.Main_Item_CRZ === true) continue;
+    if (!/invoice|credit/i.test(s(r.Document_Type))) continue;
+    const m = Number(s(r.Posting_date).substring(5, 7));
+    const bu = /item/i.test(s(r.Type)) ? bus.get(s(r.No)) || '' : '';
+    const c = cell(m, bu);
+    c[0] += n(r.Line_Amount_LCY);
+    c[1] += n(r.Total_Product_Cost);
+    const no = s(r.Document_No);
+    if (!docBu.has(no)) docBu.set(no, new Map());
+    const d = docBu.get(no)!;
+    d.set(bu, (d.get(bu) || 0) + Math.abs(n(r.Line_Amount_LCY)));
+  }
+
+  // Envío: Total Charges de cada factura, repartido por la venta de cada BU en la factura
+  const tc = 3 + INV_COLS.indexOf('totalCharges');
+  let logisticUnassigned = 0;
+  for (const inv of logistic.invoices) {
+    const charges = Number(inv[tc]) || 0;
+    if (!charges) continue;
+    const m = Number(String(inv[1]).substring(5, 7));
+    const shares = docBu.get(String(inv[0]));
+    const tot = shares ? [...shares.values()].reduce((a, b) => a + b, 0) : 0;
+    if (!shares || !tot) { cell(m, '')[2] += charges; logisticUnassigned += charges; continue; }
+    for (const [bu, v] of shares) cell(m, bu)[2] += charges * (v / tot);
+  }
+
+  const rows = [...cells.entries()].map(([k, v]) => {
+    const [m, bu] = k.split('|');
+    return [Number(m), bu, ...v.map(r2)];
+  }).sort((a, b) => (a[0] as number) - (b[0] as number) || String(a[1]).localeCompare(String(b[1])));
+  return { year, from, to, computedAt: new Date().toISOString(), rows, logisticUnassigned: r2(logisticUnassigned) };
+}
+
+// ---------- Importación (Excel COGS) ----------
+
+// Fila del Excel COGS ya leída en el navegador (importes en positivo = coste):
+// [invoiceDate, type, supplier, invoiceNo, btInvoiceNo, container, containerDate, goods, serviceLog, container, import, zoll]
+export type CogsRow = [string, string, string, string, string, string, string, number, number, number, number, number];
+export type CogsFile = { name: string; uploadedAt: string; by: string; rows: CogsRow[] };
+export const COGS_SETTING = 'costsIncrease:cogs';
+
+// Origen de los costes de importación. Hoy: el Excel subido; en el futuro, los datos de COGS de la app.
+export async function cogsRows(): Promise<CogsFile | null> {
+  return readSetting<CogsFile | null>(COGS_SETTING, null);
+}
+
+export const IMPORT_COMPS = ['container', 'import', 'zoll', 'serviceLog'] as const;
+type Comp = typeof IMPORT_COMPS[number];
+export type ImportContainer = {
+  id: string; month: string; goods: number;
+  costs: Record<Comp, number>;
+  // Coste estimado: 'month' = media del mes; 'YYYY-MM' = media de ese mes anterior
+  est: Partial<Record<Comp, string>>;
+  bu: Record<string, number>;              // BU → parte (suma 1)
+  alloc: 'items' | 'mix';                   // por los artículos de sus facturas, o con el mix de BU del mes
+  invoices: number; matched: number;        // facturas de Goods y cuántas se han encontrado en BC
+};
+export type ImportData = {
+  computedAt: string; file: { name: string; uploadedAt: string; by: string } | null;
+  containers: ImportContainer[];
+  unmatchedInvoices: string[];              // nº de factura de Goods sin factura de compra en BC
+};
+
+const OCEAN = /^[A-Z]{4}\d{7}$/;
+const norm = (v: string) => v.toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+export async function importData(ctx: BcContext, company: string, force = false): Promise<ImportData> {
+  const file = await cogsRows();
+  if (!file) return { computedAt: new Date().toISOString(), file: null, containers: [], unmatchedInvoices: [] };
+  return cached(`costsIncreaseImport1:${company}:${file.uploadedAt}`, 24 * HOUR, () => computeImport(ctx, file), force, { refreshAfterMs: 12 * HOUR });
+}
+
+async function computeImport(ctx: BcContext, file: CogsFile): Promise<ImportData> {
+  const fromMonth = `${FIRST_YEAR}-01`;
+  type C = { id: string; months: Map<string, number>; goods: number; costs: Record<Comp, number>; invs: Map<string, { goods: number; supplier: string }> };
+  const cs = new Map<string, C>();
+  for (const r of file.rows) {
+    const [invDate, , supplier, invNo, btNo, contRaw, contDate, goods, sl, ct, im, z] = r;
+    const cont = s(contRaw);
+    if (/^reassigned$/i.test(cont)) continue;
+    const month = (contDate || invDate).substring(0, 7);
+    if (!month) continue;
+    // Sin contenedor ("", "-"): un grupo por mes, siempre con el mix de BU
+    const id = !cont || /^[-–]+$/.test(cont) ? `—|${month}` : cont;
+    if (!cs.has(id)) cs.set(id, { id, months: new Map(), goods: 0, costs: { container: 0, import: 0, zoll: 0, serviceLog: 0 }, invs: new Map() });
+    const c = cs.get(id)!;
+    c.goods += goods;
+    c.months.set(month, (c.months.get(month) || 0) + Math.abs(goods) + 1e-9);
+    c.costs.serviceLog += sl; c.costs.container += ct; c.costs.import += im; c.costs.zoll += z;
+    if (goods && (invNo || btNo)) {
+      const k = invNo || btNo;
+      const prev = c.invs.get(k);
+      c.invs.set(k, { goods: (prev?.goods || 0) + goods, supplier });
+      if (btNo && btNo !== invNo) c.invs.get(k)!.supplier = supplier;
+    }
+  }
+  // Mes del contenedor: el de más Goods (o el primero)
+  const list = [...cs.values()].map(c => {
+    const month = [...c.months.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
+    return { ...c, month: c.id.startsWith('—|') ? c.id.substring(2) : month };
+  }).filter(c => c.month >= fromMonth);
+
+  // Facturas de compra registradas por Vendor Invoice No. y sus líneas de artículo
+  const allInvNos = new Set<string>();
+  for (const c of list) for (const k of c.invs.keys()) allInvNos.add(norm(k));
+  const [headers, bus] = await Promise.all([
+    bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/Posted_Purchase_Invoice_Excel`, {
+      $filter: `Posting_Date ge ${addDays(`${FIRST_YEAR}-01-01`, -150)}`, $select: 'No,Vendor_Invoice_No,Buy_from_Vendor_Name',
+    }), ctx.token, 180_000),
+    itemBus(ctx),
+  ]);
+  const byVendorInv = new Map<string, { no: string; vendor: string }[]>();
+  for (const h of headers) {
+    const k = norm(s(h.Vendor_Invoice_No));
+    if (!k || !allInvNos.has(k)) continue;
+    if (!byVendorInv.has(k)) byVendorInv.set(k, []);
+    byVendorInv.get(k)!.push({ no: s(h.No), vendor: s(h.Buy_from_Vendor_Name) });
+  }
+  const firstWord = (v: string) => v.toUpperCase().split(/\s+/)[0] || '';
+  const pick = (invNo: string, supplier: string) => {
+    const cands = byVendorInv.get(norm(invNo)) || [];
+    if (cands.length <= 1) return cands[0]?.no || '';
+    return (cands.find(c => firstWord(c.vendor) === firstWord(supplier)) || cands[0]).no;
+  };
+  const docs = new Set<string>();
+  for (const c of list) for (const [k, v] of c.invs) { const no = pick(k, v.supplier); if (no) docs.add(no); }
+  const docList = [...docs];
+  const batches: string[][] = [];
+  for (let i = 0; i < docList.length; i += 15) batches.push(docList.slice(i, i + 15));
+  const lines: any[] = [];
+  for (let i = 0; i < batches.length; i += 8) {
+    const res = await Promise.all(batches.slice(i, i + 8).map(b => bcFetchAll(odataUrl(`${ctx.customApiBase}/purchInvLines`, {
+      $filter: b.map(no => `documentNo eq '${no.replace(/'/g, "''")}'`).join(' or '), $select: 'documentNo,type,no,amount',
+    }), ctx.token, 120_000)));
+    lines.push(...res.flat());
+  }
+  const docShares = new Map<string, Map<string, number>>();   // factura de compra → BU → importe
+  for (const l of lines) {
+    if (!/item/i.test(s(l.type)) || !n(l.amount)) continue;
+    const no = s(l.documentNo);
+    if (!docShares.has(no)) docShares.set(no, new Map());
+    const d = docShares.get(no)!;
+    const bu = bus.get(s(l.no)) || '';
+    d.set(bu, (d.get(bu) || 0) + Math.abs(n(l.amount)));
+  }
+
+  // Reparto por BU de cada contenedor
+  const unmatched: string[] = [];
+  const out: ImportContainer[] = list.map(c => {
+    const acc = new Map<string, number>();
+    let matched = 0;
+    for (const [k, v] of c.invs) {
+      const d = docShares.get(pick(k, v.supplier));
+      const tot = d ? [...d.values()].reduce((a, b) => a + b, 0) : 0;
+      if (!d || !tot) { unmatched.push(k); continue; }
+      matched++;
+      for (const [bu, x] of d) acc.set(bu, (acc.get(bu) || 0) + Math.abs(v.goods) * (x / tot));
+    }
+    const tot = [...acc.values()].reduce((a, b) => a + b, 0);
+    return {
+      id: c.id, month: c.month, goods: r2(c.goods), costs: c.costs, est: {},
+      bu: tot ? Object.fromEntries([...acc.entries()].map(([bu, x]) => [bu, x / tot])) : {},
+      alloc: tot ? 'items' : 'mix', invoices: c.invs.size, matched,
+    } as ImportContainer;
+  });
+
+  // Costes que faltan en contenedores marítimos: media del mismo mes (o del mes anterior más cercano con datos)
+  const ocean = out.filter(c => OCEAN.test(c.id) && c.goods > 0);
+  const avg = new Map<string, number>();   // `${comp}|${mes}` → media
+  for (const comp of IMPORT_COMPS) {
+    const byMonth = new Map<string, number[]>();
+    for (const c of ocean) if (c.costs[comp] > 0) { if (!byMonth.has(c.month)) byMonth.set(c.month, []); byMonth.get(c.month)!.push(c.costs[comp]); }
+    for (const [m, v] of byMonth) avg.set(`${comp}|${m}`, v.reduce((a, b) => a + b, 0) / v.length);
+  }
+  const prevMonth = (ym: string) => { const [y, m] = ym.split('-').map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`; };
+  for (const c of ocean) {
+    for (const comp of IMPORT_COMPS) {
+      if (c.costs[comp] > 0) continue;
+      let m = c.month;
+      for (let k = 0; k <= 3; k++, m = prevMonth(m)) {
+        const a = avg.get(`${comp}|${m}`);
+        if (a) { c.costs[comp] = a; c.est[comp] = k === 0 ? 'month' : m; break; }
+      }
+    }
+  }
+
+  // Sin artículos: mix de BU de los contenedores del mes (si no hay, del año)
+  const mix = (filter: (c: ImportContainer) => boolean) => {
+    const acc = new Map<string, number>();
+    for (const c of out) if (c.alloc === 'items' && filter(c)) {
+      const cost = IMPORT_COMPS.reduce((t, k) => t + c.costs[k], 0);
+      for (const [bu, x] of Object.entries(c.bu)) acc.set(bu, (acc.get(bu) || 0) + cost * x);
+    }
+    const tot = [...acc.values()].reduce((a, b) => a + b, 0);
+    return tot ? Object.fromEntries([...acc.entries()].map(([bu, x]) => [bu, x / tot])) : null;
+  };
+  for (const c of out) {
+    if (c.alloc !== 'mix') continue;
+    c.bu = mix(x => x.month === c.month) || mix(x => x.month.substring(0, 4) === c.month.substring(0, 4)) || { '': 1 };
+  }
+  for (const c of out) {
+    for (const k of IMPORT_COMPS) c.costs[k] = r2(c.costs[k]);
+    c.bu = Object.fromEntries(Object.entries(c.bu).map(([bu, x]) => [bu, Math.round(x * 1e6) / 1e6]));
+  }
+  out.sort((a, b) => a.month.localeCompare(b.month) || a.id.localeCompare(b.id));
+  return {
+    computedAt: new Date().toISOString(), file: { name: file.name, uploadedAt: file.uploadedAt, by: file.by },
+    containers: out, unmatchedInvoices: [...new Set(unmatched)].sort(),
+  };
+}

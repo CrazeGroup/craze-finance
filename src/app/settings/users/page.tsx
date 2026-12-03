@@ -26,6 +26,7 @@ const MODULES = [
   { id: 'edeka_edi', label: 'EDEKA EDI (invoices to EDEKA via Transus)' },
   { id: 'logistic_cost', label: 'Logistic Cost (CRAZE GmbH)' },
   { id: 'customer_margin', label: 'Customer Margin (CRAZE GmbH)' },
+  { id: 'costs_increase', label: 'Costs Increase Revision (CRAZE GmbH)' },
   { id: 'kam_commissions', label: 'KAM Commissions (CRAZE GmbH)' },
   { id: 'intrastat', label: 'Intrastat (CRAZE GmbH)' },
   { id: 'intercompany', label: 'Intercompany' },
