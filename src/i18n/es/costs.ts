@@ -67,7 +67,7 @@ const costs: Record<string, string> = {
   '{n} items': '{n} artículos',
   'Average m³': 'm³ medio',
   'Storage per €': 'Almacenaje por €',
-  'Storage: account 6740 01 Lagerkosten of each month (2024: DATEV BWA; 2025: DATEV January–November and the JAB 2025 closing in December; from 2026: BC), split among the items in stock at the end of that month by their volume: stock in the warehouse (without TRANSIT and FBA) × m³ per unit (Cubage / Qty per Unit of Measure of the OUTER, INNER or PAL unit in BC).': 'Almacenaje: cuenta 6740 01 Lagerkosten de cada mes (2024: BWA DATEV; 2025: DATEV enero–noviembre y el cierre JAB 2025 en diciembre; desde 2026: BC), repartida entre los artículos en stock a fin de ese mes según su volumen: stock en almacén (sin TRANSIT ni FBA) × m³ por unidad (Cubage / Qty per Unit of Measure de la unidad OUTER, INNER o PAL en BC).',
+  'Storage: account 6740 01 Lagerkosten of each month (2024: DATEV BWA; 2025: DATEV January–November and the JAB 2025 closing in December; from 2026: BC), split among the items in stock at the end of that month by their volume: stock in location M+F × m³ per unit (Cubage / Qty per Unit of Measure of the OUTER, INNER or PAL unit in BC).': 'Almacenaje: cuenta 6740 01 Lagerkosten de cada mes (2024: BWA DATEV; 2025: DATEV enero–noviembre y el cierre JAB 2025 en diciembre; desde 2026: BC), repartida entre los artículos en stock a fin de ese mes según su volumen: stock en la location M+F × m³ por unidad (Cubage / Qty per Unit of Measure de la unidad OUTER, INNER o PAL en BC).',
   'Items in stock without volume in BC are not charged ({n} at the end of the last month):': 'Los artículos en stock sin volumen en BC no reciben coste ({n} a fin del último mes):',
 };
 export default costs;

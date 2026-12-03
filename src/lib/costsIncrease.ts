@@ -16,7 +16,7 @@ import { logisticYear, INV_COLS } from '@/lib/logisticCost';
 //      En el futuro el COGS se meterá en la app; solo cambiará cogsRows().
 //   3. Almacenaje: cuenta 6740 01 Lagerkosten de cada mes (2024: BWA DATEV; 2025: DATEV ene–nov + cierre JAB en dic;
 //      desde 2026: movimientos de la cuenta en BC; los años cerrados en el setting costsIncrease:storageFixed), repartida entre los artículos en stock a fin de ese mes según sus m³
-//      (stock en almacén, sin TRANSIT ni FBA, × Cubage / Qty per UoM de su unidad OUTER, INNER o PAL).
+//      (stock en la location M+F, × Cubage / Qty per UoM de su unidad OUTER, INNER o PAL).
 //   4. Producto: Total_Product_Cost de cada línea de la LM (Documents_LM_Components_Excel, sin filas Main Item).
 // Venta (base): Line_Amount_LCY de las líneas de la LM (facturas − abonos).
 
@@ -321,8 +321,8 @@ export const STORAGE_ACCOUNT = '6740 01';
 // { año: { source, months[12] } }, guardado con POST /api/costs-increase {storageFixed}. Los demás años salen de BC.
 export type StorageFixed = Record<string, { source: string; months: number[] }>;
 export const STORAGE_FIXED_SETTING = 'costsIncrease:storageFixed';
-// Ubicaciones que no son almacén propio: mercancía en camino y stock en Amazon (FBA, lo cobra Amazon)
-const NOT_STORED = /TRANSIT|FBA/i;
+// Lagerkosten = almacén de M+F: solo cuenta el stock de esa location
+export const STORAGE_LOCATION = 'M+F';
 const UOM_ORDER = ['OUTER', 'INNER', 'PAL'];
 
 export type StorageMonth = {
@@ -342,7 +342,7 @@ export type StorageData = {
 export async function storageData(ctx: BcContext, company: string, force = false): Promise<StorageData> {
   const fixed = await readSetting<StorageFixed>(STORAGE_FIXED_SETTING, {});
   const ver = Object.keys(fixed).sort().join('-') || 'bc';
-  return cached(`costsIncreaseStorage1:${company}:${ver}`, 24 * HOUR, () => computeStorage(ctx), force, { refreshAfterMs: 12 * HOUR });
+  return cached(`costsIncreaseStorage2:${company}:${ver}`, 24 * HOUR, () => computeStorage(ctx), force, { refreshAfterMs: 12 * HOUR });
 }
 
 async function computeStorage(ctx: BcContext): Promise<StorageData> {
@@ -388,14 +388,14 @@ async function computeStorage(ctx: BcContext): Promise<StorageData> {
     vol.set(no, n(u.Cubage) / n(u.Qty_per_Unit_of_Measure));
   }
 
-  // Stock por artículo a fin de cada mes (Item Ledger Entries, sin TRANSIT/FBA)
+  // Stock por artículo a fin de cada mes (Item Ledger Entries de la location M+F)
   const ile = await bcFetchByEntryRanges(`${ctx.odataCompanyBase}/Item_Ledger_Entries_Excel`, ctx.token, 'Entry_No',
-    'Entry_No,Posting_Date,Item_No,Location_Code,Quantity', `Posting_Date le ${lastEnd}`, 12, 180_000);
+    'Entry_No,Posting_Date,Item_No,Location_Code,Quantity', `Posting_Date le ${lastEnd} and Location_Code eq '${STORAGE_LOCATION}'`, 12, 180_000);
   const idxOf = (d: string) => Math.max(0, (Number(d.substring(0, 4)) - FIRST_YEAR) * 12 + Number(d.substring(5, 7)) - 1);
   const stock = new Map<string, Float64Array>();
   for (const e of ile) {
     const q = n(e.Quantity);
-    if (!q || NOT_STORED.test(s(e.Location_Code))) continue;
+    if (!q || s(e.Location_Code) !== STORAGE_LOCATION) continue;
     const no = s(e.Item_No);
     if (!stock.has(no)) stock.set(no, new Float64Array(months.length));
     const i = idxOf(s(e.Posting_Date));
