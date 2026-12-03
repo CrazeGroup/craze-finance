@@ -5,7 +5,8 @@ import { AlertCircle, CheckCircle2, ChevronDown, FileText, Loader2, Plus, Send, 
 import { companyLabel, useCompany } from '@/contexts/CompanyContext';
 import { useT } from '@/contexts/LanguageContext';
 import FeedbackButton, { sendFeedback, type FeedbackIssue } from '@/components/FeedbackButton';
-import type { AccountType, MovementResult, SuggestedLine } from '@/lib/banco';
+import ApplyPicker from './ApplyPicker';
+import type { AccountType, AppliesType, MovementResult, SuggestedLine } from '@/lib/banco';
 
 // BANCO: sube el extracto del banco (CSV o Excel), cuadra los movimientos con las Bank Account Ledger Entries de la cuenta elegida
 // y sugiere las líneas del General Journal de los que faltan, para enviarlas al lote del banco (p. ej. SPARKASSE).
@@ -372,7 +373,8 @@ export default function BancoPage() {
                           <LinesEditor row={r} bankNo={bankNo} file={file} input={input} names={names} lists={accountLists} setLine={(i, p) => setLine(r.idx, i, p)}
                             setDoc={v => update(r.idx, x => ({ ...x, documentNo: v }))}
                             addLine={() => update(r.idx, x => ({ ...x, lines: [...x.lines, { accountType: x.lines[0]?.accountType || '', accountNo: x.lines[0]?.accountNo || '', accountName: '', description: x.lines[0]?.description || '', amount: Math.round((x.amount - x.lines.reduce((t, l) => t + l.amount, 0)) * 100) / 100 }] }))}
-                            removeLine={i => update(r.idx, x => ({ ...x, lines: x.lines.filter((_, j) => j !== i) }))} />
+                            removeLine={i => update(r.idx, x => ({ ...x, lines: x.lines.filter((_, j) => j !== i) }))}
+                            replaceLine={(i, ls) => update(r.idx, x => ({ ...x, lines: [...x.lines.slice(0, i), ...ls, ...x.lines.slice(i + 1)] }))} />
                         )}
                       </td>
                     </tr>
@@ -401,9 +403,9 @@ export default function BancoPage() {
   );
 }
 
-function LinesEditor({ row, bankNo, file, input, names, lists, setLine, setDoc, addLine, removeLine }: {
+function LinesEditor({ row, bankNo, file, input, names, lists, setLine, setDoc, addLine, removeLine, replaceLine }: {
   row: Row; bankNo: string; file: File | null; input: string; names: Record<string, string>; lists: Record<string, [string, string][]>; setLine: (i: number, patch: Partial<SuggestedLine>) => void; setDoc: (v: string) => void;
-  addLine: () => void; removeLine: (i: number) => void;
+  addLine: () => void; removeLine: (i: number) => void; replaceLine: (i: number, lines: SuggestedLine[]) => void;
 }) {
   const { t, tx, locale } = useT();
   const fmt = (v: number) => fmtNum(v, locale);
@@ -420,14 +422,24 @@ function LinesEditor({ row, bankNo, file, input, names, lists, setLine, setDoc, 
           <AccountPicker value={l.accountNo} options={lists[l.accountType] || []} onChange={no => setLine(i, { accountNo: no, accountName: '' })}
             className={`${input} w-32 ${!l.accountNo.trim() ? 'border-red-300' : ''}`} />
           {(() => {
-            const name = names[`${l.accountType}|${l.accountNo.trim()}`] || l.accountName;
-            const unknown = !name && (l.accountType === 'G/L Account' || l.accountType === 'Bank Account') && !!l.accountNo.trim() && Object.keys(names).length > 0;
+            const key = `${l.accountType}|${l.accountNo.trim()}`;
+            const name = names[key] || l.accountName;
+            // Una cuenta sin nombre en BC (99999999 de CRAZE Group AG) existe: solo falta si no está en la lista
+            const unknown = !name && !(key in names) && (l.accountType === 'G/L Account' || l.accountType === 'Bank Account') && !!l.accountNo.trim() && Object.keys(names).length > 0;
             return <span title={name} className={`w-44 truncate text-xs ${unknown ? 'text-red-600 font-semibold' : 'text-gray-600'}`}>{name || (unknown ? t('Does not exist in BC') : '')}</span>;
           })()}
           <input value={l.description} onChange={e => setLine(i, { description: e.target.value })} maxLength={100} className={`${input} flex-1 min-w-0`} />
           {row.lines.length > 1 ? (
             <input type="number" step="0.01" value={l.amount} onChange={e => setLine(i, { amount: parseFloat(e.target.value) || 0 })} className={`${input} w-28 text-right`} />
           ) : <span className="w-28 text-right text-gray-500">{fmt(l.amount)}</span>}
+          {(l.accountType === 'Customer' || l.accountType === 'Vendor') && !!l.accountNo.trim() && (
+            <ApplyPicker side={l.accountType} no={l.accountNo.trim()} amount={l.amount} applied={l.appliesToDocNo}
+              onApply={docs => replaceLine(i, docs.map(d => ({
+                ...l, appliesToDocType: appliesType(d.docType), appliesToDocNo: d.docNo,
+                description: `${(names[`${l.accountType}|${l.accountNo.trim()}`] || l.accountName || l.description).replace(/\s+\S*\d\S*$/, '')} ${d.docNo}`.trim().substring(0, 100),
+                amount: docs.length === 1 && row.lines.length === 1 ? l.amount : Math.round(d.remaining * 100) / 100,
+              })))} />
+          )}
           {l.appliesToDocNo && (
             <button onClick={() => setLine(i, { appliesToDocNo: undefined, appliesToDocType: undefined })} title={t('Remove the application')}
               className="text-[11px] bg-sky-50 text-sky-700 border border-sky-200 rounded px-1.5 py-0.5 whitespace-nowrap hover:line-through">{t('appl. {doc}', { doc: l.appliesToDocNo })}</button>
@@ -452,6 +464,7 @@ function LinesEditor({ row, bankNo, file, input, names, lists, setLine, setDoc, 
 
 // Selector de cuenta con búsqueda (nº o nombre) sobre todas las cuentas del tipo: G/L Accounts, Vendors, Customers o
 // Bank Accounts. La lista se abre con posición fija para que no la recorte la tabla; Enter sin resultados deja lo escrito.
+const appliesType = (t: string): AppliesType => (/credit/i.test(t) ? 'Credit Memo' : /refund/i.test(t) ? 'Refund' : /payment/i.test(t) ? 'Payment' : 'Invoice');
 const plain = (v: string) => v.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 function AccountPicker({ value, options, onChange, className }: {
   value: string; options: [string, string][]; onChange: (no: string) => void; className: string;

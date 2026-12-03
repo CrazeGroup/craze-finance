@@ -930,7 +930,12 @@ function matchParty(m: Movement, parties: Party[]) {
     const n = normName(p.name);
     return n && (n === name || (Math.min(n.length, name.length) >= 5 && (n.startsWith(name) || name.startsWith(n))));
   });
-  return hits.find(p => p.side === preferred) || hits[0] || null;
+  if (hits.length) return hits.find(p => p.side === preferred) || hits[0];
+  // Nombre corto que es la primera palabra de un solo cliente/proveedor ("UBER" → 7300610 Uber Belege; feedback 03.12.2026)
+  if (name.length < 4 || name.includes(' ')) return null;
+  const first = parties.filter(p => normName(p.name).startsWith(`${name} `));
+  const pref = first.filter(p => p.side === preferred);
+  return pref.length === 1 ? pref[0] : first.length === 1 ? first[0] : null;
 }
 
 // history: movimientos de banco de la cuenta de los últimos 12 meses; ownName: la empresa (no distingue: "TRANSFERENCIA
