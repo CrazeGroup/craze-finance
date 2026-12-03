@@ -79,7 +79,7 @@ export async function salesYear(ctx: BcContext, company: string, year: number, f
   const today = new Date().toISOString().substring(0, 10);
   const closed = `${year}-12-31` < today;
   const fixed = (await readSetting<StorageFixed>(SHIPPING_FIXED_SETTING, {}))[String(year)];
-  return cached(`costsIncrease7:${company}:${year}:${fixed ? 'f' : 'bc'}`, closed ? 7 * 24 * HOUR : 24 * HOUR, () => computeSales(ctx, company, year, today, fixed), force,
+  return cached(`costsIncrease8:${company}:${year}:${fixed ? 'f' : 'bc'}`, closed ? 7 * 24 * HOUR : 24 * HOUR, () => computeSales(ctx, company, year, today, fixed), force,
     { refreshAfterMs: closed ? 7 * 24 * HOUR : HOUR });
 }
 
@@ -129,7 +129,8 @@ async function computeSales(ctx: BcContext, company: string, year: number, today
     buAcc.set(bu, x);
   }
   const all = [...buAcc.values()].reduce((t, x) => ({ cost: t.cost + x.cost, sales: t.sales + x.sales }), { cost: 0, sales: 0 });
-  const buRatio = (bu: string) => { const x = buAcc.get(bu); return x && x.sales > 0 ? x.cost / x.sales : all.sales ? all.cost / all.sales : 0; };
+  // Solo con una base suficiente (si no, p. ej. "sin BU", sale un % absurdo): si no, el % de toda la empresa
+  const buRatio = (bu: string) => { const x = buAcc.get(bu); return x && x.sales >= 500_000 ? x.cost / x.sales : all.sales ? all.cost / all.sales : 0; };
   // Cuenta 6740 00 por mes
   let shippingGl: number[] = Array(12).fill(0), shippingSource = 'BC';
   if (fixed) { shippingGl = fixed.months.slice(0, 12); shippingSource = fixed.source; }
