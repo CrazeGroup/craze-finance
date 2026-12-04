@@ -442,16 +442,16 @@ export default function CostsIncreasePage() {
 
   // Venta y coste logístico por Shipment Method (LM, sin Main Item): coste de la LM (Logistic_Cost) si viene informado,
   // si no el de Logistic Cost enlazado a cada factura
-  type ShipAgg = { sales: number; table: number; lm: number };
+  type ShipAgg = { sales: number; table: number; lm: number; inv: number; pal: number; shp: number };
   const shipAgg = useMemo(() => {
     const out: Record<number, Record<string, ShipAgg>> = {};
     for (const y of years) {
       out[y] = {};
-      for (const [m, b0, method, sv, tb, lm] of (sales[y]?.data?.byShipment || []) as [number, string, string, number, number, number][]) {
+      for (const [m, b0, method, sv, tb, lm, iv, pl, sh] of (sales[y]?.data?.byShipment || []) as [number, string, string, number, number, number, number?, number?, number?][]) {
         const bu = BUS.includes(b0 as any) ? b0 : '';
         if (!sel.has(bu) || !inMonths(m, y)) continue;
-        const a = out[y][method] = out[y][method] || { sales: 0, table: 0, lm: 0 };
-        a.sales += sv; a.table += tb; a.lm += lm;
+        const a = out[y][method] = out[y][method] || { sales: 0, table: 0, lm: 0, inv: 0, pal: 0, shp: 0 };
+        a.sales += sv; a.table += tb; a.lm += lm; a.inv += iv || 0; a.pal += pl || 0; a.shp += sh || 0;
       }
     }
     return out;
@@ -467,6 +467,27 @@ export default function CostsIncreasePage() {
   const shipTotal = (y: number) => Object.entries(shipAgg[y] || {}).filter(([m]) => !shipOff.has(m)).map(([, a]) => a).reduce((t, a) => ({ sales: t.sales + a.sales, cost: t.cost + shipCost(y, a) }), { sales: 0, cost: 0 });
   const shipMethods = useMemo(() => [...new Set(years.flatMap(y => Object.keys(shipAgg[y] || {})))], [shipAgg, years]);
   const lastY = years[years.length - 1];
+  // Medias por factura y por pallet de cada método, y su variación del último año frente al anterior
+  const shipAvg = (y: number, m: string) => {
+    const a = shipAgg[y]?.[m]; if (!a) return null;
+    const c = shipCost(y, a);
+    return { inv: a.inv, salesInv: a.inv ? a.sales / a.inv : null, costInv: a.inv ? c / a.inv : null, palInv: a.inv ? a.pal / a.inv : null,
+      costPal: a.pal ? a.table / a.pal : null, rate: a.sales ? c / a.sales : null };
+  };
+  const relDelta = (x: number | null | undefined, y: number | null | undefined) => (x != null && y ? x / y - 1 : null);
+  const prevY = years[years.length - 2];
+  const shipA = useSortable(shipMethods.filter(m => !shipOff.has(m) && m !== '(not linked)'), {
+    method: m => m,
+    ...Object.fromEntries(years.flatMap(y => [
+      [`i${y}`, (m: string) => shipAvg(y, m)?.inv ?? null], [`s${y}`, (m: string) => shipAvg(y, m)?.salesInv ?? null],
+      [`c${y}`, (m: string) => shipAvg(y, m)?.costInv ?? null], [`p${y}`, (m: string) => shipAvg(y, m)?.palInv ?? null],
+      [`e${y}`, (m: string) => shipAvg(y, m)?.costPal ?? null],
+    ])),
+    dS: m => relDelta(shipAvg(lastY, m)?.salesInv, shipAvg(prevY, m)?.salesInv),
+    dC: m => relDelta(shipAvg(lastY, m)?.costInv, shipAvg(prevY, m)?.costInv),
+    dE: m => relDelta(shipAvg(lastY, m)?.costPal, shipAvg(prevY, m)?.costPal),
+    dR: m => { const a = shipAvg(lastY, m)?.rate, b = shipAvg(prevY, m)?.rate; return a != null && b != null ? a - b : null; },
+  } as Record<string, (m: string) => string | number | null>);
   const shipLabel = (m: string) => (m === '(not linked)' ? t('(shipments without invoice)') : m === '(blank)' ? t('(no shipment method)') : m);
   const shipT = useSortable(shipMethods.filter(m => !shipOff.has(m)), {
     method: m => m,
@@ -673,6 +694,62 @@ export default function CostsIncreasePage() {
                   </table>
                 </div>
                 <p className="text-xs text-gray-500">{t('Logistic cost as charged by the carriers (Total Charges), without the scaling to account 6740 00 of the table above; shipments without invoice and invoices without LM go to "(shipments without invoice)".')}</p>
+                <p className="text-xs font-semibold uppercase tracking-wider text-gray-500 pt-2">{t('Average per invoice')}</p>
+                <div className="bg-white rounded-xl border border-gray-200 table-scroll">
+                  <table className="w-full text-sm">
+                    <thead className="bg-gray-50 border-b border-gray-200">
+                      <tr>
+                        <th className={`${th} text-left`} />
+                        {years.map(y => <th key={y} colSpan={5} className={`${th} text-center border-l border-gray-200`}>{yearLabel(y)}</th>)}
+                        {prevY && <th colSpan={4} className={`${th} text-center border-l border-gray-200`}>Δ {lastY} vs {prevY}</th>}
+                      </tr>
+                      <tr>
+                        <shipA.SortTh k="method" className={`${th} text-left`}>Shipment Method</shipA.SortTh>
+                        {years.flatMap(y => [
+                          <shipA.SortTh key={`i${y}`} k={`i${y}`} className={`${th} border-l border-gray-200`} right>{t('Invoices')}</shipA.SortTh>,
+                          <shipA.SortTh key={`s${y}`} k={`s${y}`} className={th} right>{t('Net sales / invoice')}</shipA.SortTh>,
+                          <shipA.SortTh key={`c${y}`} k={`c${y}`} className={th} right>{t('Logistic / invoice')}</shipA.SortTh>,
+                          <shipA.SortTh key={`p${y}`} k={`p${y}`} className={th} right>{t('Pallets / invoice')}</shipA.SortTh>,
+                          <shipA.SortTh key={`e${y}`} k={`e${y}`} className={th} right>{t('€ / pallet')}</shipA.SortTh>,
+                        ])}
+                        {prevY && [
+                          <shipA.SortTh key="dS" k="dS" className={`${th} border-l border-gray-200`} right>{t('Net sales / invoice')}</shipA.SortTh>,
+                          <shipA.SortTh key="dC" k="dC" className={th} right>{t('Logistic / invoice')}</shipA.SortTh>,
+                          <shipA.SortTh key="dE" k="dE" className={th} right>{t('€ / pallet')}</shipA.SortTh>,
+                          <shipA.SortTh key="dR" k="dR" className={th} right>{t('Logistic % of sales')}</shipA.SortTh>,
+                        ]}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {shipA.sorted.map(m => {
+                        const color = (v: number | null, up = 'text-[#C0392B]', down = 'text-[#2E7D4F]') => (v == null ? '' : v > 0.005 ? up : v < -0.005 ? down : 'text-gray-500');
+                        const rel = (v: number | null) => (v == null ? '–' : `${v > 0 ? '+' : ''}${pct(v * 100, 1)}`);
+                        const a = shipAvg(lastY, m), b = prevY ? shipAvg(prevY, m) : null;
+                        const dS = relDelta(a?.salesInv, b?.salesInv), dC = relDelta(a?.costInv, b?.costInv), dE = relDelta(a?.costPal, b?.costPal);
+                        const dR = a?.rate != null && b?.rate != null ? a.rate - b.rate : null;
+                        return (
+                          <tr key={m} className="border-t border-gray-100">
+                            <td className="py-1.5 px-2 font-semibold text-gray-900 whitespace-nowrap">{shipLabel(m)}</td>
+                            {years.flatMap(y => { const v = shipAvg(y, m); return [
+                              <td key={`i${y}`} className={`${td} border-l border-gray-100`}>{v?.inv ? num(v.inv, 0) : '–'}</td>,
+                              <td key={`s${y}`} className={td}>{v?.salesInv != null ? eur(v.salesInv) : '–'}</td>,
+                              <td key={`c${y}`} className={td}>{v?.costInv ? eur(v.costInv) : '–'}</td>,
+                              <td key={`p${y}`} className={td}>{v?.palInv ? num(v.palInv, 1) : '–'}</td>,
+                              <td key={`e${y}`} className={td}>{v?.costPal != null ? eur(v.costPal) : '–'}</td>,
+                            ]; })}
+                            {prevY && [
+                              <td key="dS" className={`${td} border-l border-gray-100 ${color(dS, 'text-[#2E7D4F]', 'text-[#C0392B]')}`}>{rel(dS)}</td>,
+                              <td key="dC" className={`${td} ${color(dC)}`}>{rel(dC)}</td>,
+                              <td key="dE" className={`${td} ${color(dE)}`}>{rel(dE)}</td>,
+                              <td key="dR" className={`${td} font-semibold ${color(dR == null ? null : dR * 10)}`}>{dR == null ? '–' : `${dR > 0 ? '+' : ''}${num(dR * 100, 1)} pp`}</td>,
+                            ]}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <p className="text-xs text-gray-500">{t('Invoices = sales invoices of the method (credit memos reduce the sales but do not count as invoices; an invoice with several Business Units is split by their sales). Pallets and € / pallet from Logistic Cost (shipped pallets of the invoices linked to it).')}</p>
               </Section>
 
               <Section title={t('Import logistics and storage on the value of the goods imported')}

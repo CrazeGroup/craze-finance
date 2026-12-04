@@ -133,5 +133,12 @@ const costs: Record<string, string> = {
   "Logistic % of sales": "% logística s/ venta",
   "All methods": "Todos los métodos",
   "Total selected methods": "Total métodos seleccionados",
+  "Average per invoice": "Media por factura",
+  "Invoices": "Facturas",
+  "Net sales / invoice": "Venta neta / factura",
+  "Logistic / invoice": "Logística / factura",
+  "Pallets / invoice": "Pallets / factura",
+  "€ / pallet": "€ / pallet",
+  "Invoices = sales invoices of the method (credit memos reduce the sales but do not count as invoices; an invoice with several Business Units is split by their sales). Pallets and € / pallet from Logistic Cost (shipped pallets of the invoices linked to it).": "Facturas = facturas de venta del método (los abonos restan venta pero no cuentan como factura; una factura con varias Business Units se reparte según su venta). Pallets y € / pallet de Logistic Cost (pallets enviados de las facturas enlazadas).",
 };
 export default costs;
