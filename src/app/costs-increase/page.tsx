@@ -663,7 +663,7 @@ export default function CostsIncreasePage() {
                     </tbody>
                   </table>
                 </div>
-                <p className="text-xs text-gray-500">{t('Logistic cost as charged by the carriers (Total Charges), without the scaling to account 6740 00 of the table above; shipments without invoice and invoices without LM go to "(shipments without invoice)".')}</p>
+                <p className="text-xs text-gray-500">{t('Logistic cost as charged by the carriers (Total Charges), not the total of account 6740 00; shipments without invoice and invoices without LM go to "(shipments without invoice)".')}</p>
                 <p className="text-xs font-semibold uppercase tracking-wider text-gray-500 pt-2">{t('Average per invoice')}</p>
                 <div className="bg-white rounded-xl border border-gray-200 table-scroll">
                   <table className="w-full text-sm">
