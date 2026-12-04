@@ -1,6 +1,6 @@
 import { bcFetchAll, getBcContext, odataUrl, type BcContext } from '@/lib/bcClient';
 import { bcRequest } from '@/lib/bcWrite';
-import { cached, HOUR } from '@/lib/reporting/cache';
+import { cached, readSetting, writeSetting, HOUR } from '@/lib/reporting/cache';
 import { identifiers, learnVendor, refreshVendorIndex } from '@/lib/ocr';
 
 // Proveedor nuevo desde el OCR: cuando el PDF no es de ningún proveedor de BC, se propone la ficha con los datos del
@@ -317,8 +317,31 @@ export async function createNewVendor(d: NewVendorDraft, invoice?: { company: st
   if (invoice?.company && invoice.company !== VENDOR_COMPANY) await learnVendor(invoice.company, ids, number).catch(() => {});
   await refreshVendorIndex(ctx).catch(() => {});
   if (!invoice?.company || invoice.company === VENDOR_COMPANY) return { number, warnings, available: true };
+  const users = d.approvalUsers.map(u => u.userId.trim().toUpperCase()).filter(Boolean);
+  // Hasta que esté en la empresa de la factura, sus aprobadores quedan pendientes (se ponen al comprobar o al enviar)
+  if (users.length) await setPending(invoice.company, number, users).catch(() => {});
   const there = await vendorIn(invoice.company, number, d.approvalUsers);
   return { number, available: there.available, warnings: [...warnings, ...there.warnings] };
+}
+
+// Approval Users pendientes de poner en la empresa de la factura: "<empresa>|<proveedor>" → usuarios. Si se cierra el
+// diálogo antes de que BC replique el proveedor, se ponen al enviar su factura (applyPendingApprovers)
+const PENDING_KEY = 'ocr:pendingApprovers';
+type Pending = Record<string, string[]>;
+async function setPending(company: string, number: string, users: string[] | null) {
+  const all = await readSetting<Pending>(PENDING_KEY, {});
+  const k = `${company}|${number}`;
+  if (users?.length) all[k] = users;
+  else if (k in all) delete all[k];
+  else return;
+  await writeSetting(PENDING_KEY, all);
+}
+// Al enviar una factura: si su proveedor tiene aprobadores pendientes en esa empresa, se ponen. Devuelve los avisos
+export async function applyPendingApprovers(company: string, number: string) {
+  const users = (await readSetting<Pending>(PENDING_KEY, {}))[`${company}|${number}`];
+  if (!users?.length) return [];
+  const r = await vendorIn(company, number, users.map(userId => ({ userId, weight: 0 })));
+  return r.warnings;
 }
 
 // Approval Users del proveedor en una empresa (los que ya tiene no se repiten). Devuelve los avisos de los que fallan
@@ -347,6 +370,8 @@ export async function vendorIn(company: string, number: string, approvalUsers: A
       const page = await publishedPage(ctx, APPROVAL_PAGES).catch(() => null);
       if (!page) warnings.push(`The Approval Users were not added in ${company}: publish page 50041 "Users Entity Posted Doc CRZ" in Web Services as Approval_Users, or add them by hand.`);
       else warnings.push(...await addApprovers(ctx, page.name, number, approvalUsers).catch((e: any) => [`Approval users (${company}): ${e.message}`]));
+      // Puestos todos: ya no quedan pendientes
+      if (!warnings.length) await setPending(company, number, null).catch(() => {});
     }
   }
   return { available: rows.length > 0, warnings };

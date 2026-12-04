@@ -3,6 +3,7 @@ import { cookies } from 'next/headers';
 import { getBcContext } from '@/lib/bcClient';
 import { createOcrInvoice, existingFor, learnFields, learnItemWords, learnVendor, docText, pdfText, type OcrCreateInput } from '@/lib/ocr';
 import { logAction } from '@/lib/logger';
+import { applyPendingApprovers } from '@/lib/newVendor';
 import { recordOcr, type OcrFields } from '@/lib/learningStats';
 
 export const dynamic = 'force-dynamic';
@@ -32,7 +33,11 @@ export async function POST(req: Request) {
     const existing = await existingFor(ctx, body.vendor, invoiceNo, credit);
     if (existing.length && !body.force) return NextResponse.json({ error: `Already exists in BC: ${existing.map(e => e.no).join(', ')}`, existing }, { status: 409 });
 
+    // Proveedor creado desde el OCR cuyo diálogo se cerró antes de que BC lo replicara: sus Approval Users de GmbH se
+    // ponen ahora en esta empresa (antes de crear la factura, para que ya los tenga)
+    const approverWarnings = await applyPendingApprovers(company, body.vendor).catch((e: any) => [`Approval users: ${e.message}`]);
     const result = await createOcrInvoice(ctx, { ...body, invoiceNo }, pdf);
+    result.warnings = [...approverWarnings, ...result.warnings];
     await learnVendor(ctx.companyName, body.ids || [], body.vendor).catch(() => {});
     // Dónde estaban en el PDF el nº y la fecha enviados (confirmados por el usuario): la próxima vez se leen ahí
     const sentText = form.get('text');
