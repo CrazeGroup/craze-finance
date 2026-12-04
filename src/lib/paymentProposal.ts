@@ -16,6 +16,8 @@ export type ProposalEntry = {
   remaining: number; remainingLCY: number | null; currency: string;
   approvalPct: number; approvedUsers: string; pendingUsers: string;
   reminder: boolean; lastReminderDate: string; reminderComment: string;
+  // Applies-to ID: ya está marcado en una línea de un diario de pagos (el nº de documento de esa línea)
+  appliesToId: string;
 };
 // Facturas de proveedor con el check Reminder marcado en Vendor Ledger Entries (reminderBCT): el proveedor ya nos ha
 // reclamado el pago. Todas las abiertas, sin el filtro de vencimiento ni de forma de pago de la propuesta.
@@ -136,6 +138,7 @@ export async function paymentProposal(ctx: BcContext, company: string, from: str
         approvedUsers: joinUsers(approved),
         pendingUsers: joinUsers(pending),
         reminder: isTrue(r.reminderBCT), lastReminderDate: realDate(r.lastReminderDateBCT), reminderComment: str(r.reminderCommentBCT),
+        appliesToId: str(r.appliesToID),
       };
     })
     .sort((a, b) => a.vendorName.localeCompare(b.vendorName) || a.dueDate.localeCompare(b.dueDate));
@@ -162,7 +165,7 @@ export async function paymentProposal(ctx: BcContext, company: string, from: str
         approvalPct: num(pick(r, ['paymentApprovalCRZ', 'percentagePaymentApproval'])),
         reminder: true, lastReminderDate: realDate(r.lastReminderDateBCT), reminderComment: str(r.reminderCommentBCT),
         paymentMethod: str(r.paymentMethodCode), noPayment: isTrue(pick(r, ['noPaymentBCT', 'noPayment'])), onHold: str(r.onHold),
-        inProposal: inProposal.has(num(r.entryNo)),
+        inProposal: inProposal.has(num(r.entryNo)), appliesToId: str(r.appliesToID),
       };
     })
     .sort((a, b) => a.vendorName.localeCompare(b.vendorName) || a.dueDate.localeCompare(b.dueDate));

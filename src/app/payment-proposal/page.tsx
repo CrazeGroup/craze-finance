@@ -2,8 +2,9 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
-import { BellRing, ChevronDown, ChevronRight, Download, Mail, RefreshCw } from 'lucide-react';
+import { BellRing, ChevronDown, ChevronRight, Download, Mail, RefreshCw, Send } from 'lucide-react';
 import ApproverReminderDialog from './ApproverReminderDialog';
+import PaymentJournalDialog from './PaymentJournalDialog';
 import DocPdfLink, { purchasePdfKind } from '@/components/DocPdfLink';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useT } from '@/contexts/LanguageContext';
@@ -14,6 +15,7 @@ type Entry = {
   remaining: number; remainingLCY: number | null; currency: string;
   approvalPct: number; approvedUsers: string; pendingUsers: string;
   reminder?: boolean; lastReminderDate?: string; reminderComment?: string;
+  appliesToId?: string;
 };
 type ReminderEntry = Omit<Entry, 'approvedUsers' | 'pendingUsers'> & { paymentMethod: string; noPayment: boolean; onHold: string; inProposal: boolean };
 type Proposal = {
@@ -79,6 +81,21 @@ export default function PaymentProposalPage() {
   // Recordatorio a aprobadores: null = cerrado; si no, lo que viene marcado al abrir
   const [remind, setRemind] = useState<{ users?: string[]; entryNos?: number[] } | null>(null);
   const approved = entries.filter(e => e.approvalPct >= APPROVED_PCT);
+  // Selección de documentos aprobados para enviarlos al Payment Journal (no los que ya tienen Applies-to ID)
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [journalOpen, setJournalOpen] = useState(false);
+  useEffect(() => { setSelected(new Set()); }, [data]);
+  const selectDocs = (nos: number[], on: boolean) => setSelected(s => {
+    const n = new Set(s);
+    nos.forEach(no => { if (on) n.add(no); else n.delete(no); });
+    return n;
+  });
+  const selectedDocs = approved.filter(e => selected.has(e.entryNo) && !e.appliesToId);
+  // Tras enviar: los documentos enviados quedan con el Applies-to ID del pago (sin releer BC)
+  const markSent = (sent: Map<number, string>) => {
+    if (!sent.size) return;
+    setData(d => d && { ...d, entries: d.entries.map(e => (sent.has(e.entryNo) ? { ...e, appliesToId: sent.get(e.entryNo) } : e)) });
+  };
   const pending = entries.filter(e => e.approvalPct < APPROVED_PCT);
 
   const exportExcel = () => {
@@ -145,7 +162,9 @@ export default function PaymentProposalPage() {
               <Kpi label={t('Total proposal ({lcy})', { lcy })} value={money(sum(entries, e => e.remainingLCY), locale)} sub={t('Due {from} – {to}', { from: dateEs(range.from), to: dateEs(range.to) })} />
             </div>
 
-            <ProposalTable title="Approved for Payment" subtitle={`% Payment Approval ≥ ${APPROVED_PCT}`} entries={approved} currencies={currencies} lcy={lcy} />
+            <ProposalTable title="Approved for Payment" subtitle={`% Payment Approval ≥ ${APPROVED_PCT}`} entries={approved} currencies={currencies} lcy={lcy}
+              selected={selected} onSelect={selectDocs} onSend={() => setJournalOpen(true)} />
+            {journalOpen && <PaymentJournalDialog company={selectedCompany} docs={selectedDocs} lcy={lcy} onClose={() => setJournalOpen(false)} onDone={markSent} />}
             {data.usersSource === 'none' && data.entries.length > 0 && (
               <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 text-sm text-amber-900">
                 {t('The Pending Users could not be read from Business Central, so Pending Approval cannot be grouped by user.')}
@@ -186,14 +205,28 @@ function Kpi({ label, value, sub }: { label: string; value: string; sub?: string
   );
 }
 
-function ProposalTable({ title, subtitle, entries, currencies, lcy, groupByPending, onRemind }: {
+function ProposalTable({ title, subtitle, entries, currencies, lcy, groupByPending, onRemind, selected, onSelect, onSend }: {
   title: string; subtitle: string; entries: Entry[]; currencies: string[]; lcy: string; groupByPending?: boolean;
   onRemind?: (preset: { users?: string[]; entryNos?: number[] }) => void;
+  // Selección para el Payment Journal (solo Approved for Payment)
+  selected?: Set<number>; onSelect?: (entryNos: number[], on: boolean) => void; onSend?: () => void;
 }) {
   const { t, locale } = useT();
   const [open, setOpen] = useState<Set<string>>(new Set());
   const toggle = (key: string) => setOpen(s => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n; });
   const cols = currencies.length + 2;
+  const selectable = !!(selected && onSelect);
+  const payable = (list: Entry[]) => list.filter(e => !e.appliesToId);
+  const nSelected = selectable ? payable(entries).filter(e => selected!.has(e.entryNo)).length : 0;
+  // Casilla de un grupo de documentos: marcada si todos los enviables lo están, a medias si algunos
+  const groupCheck = (list: Entry[]) => {
+    const p = payable(list);
+    const n = p.filter(e => selected!.has(e.entryNo)).length;
+    return <input type="checkbox" disabled={!p.length} checked={!!p.length && n === p.length}
+      ref={el => { if (el) el.indeterminate = n > 0 && n < p.length; }}
+      onClick={e => e.stopPropagation()} onChange={e => onSelect!(p.map(x => x.entryNo), e.target.checked)}
+      title={p.length ? t('Select for the Payment Journal') : t('Already in the Payment Journal')} className="accent-gray-900 cursor-pointer disabled:cursor-default" />;
+  };
   const amountCells = (list: Entry[], bold = false) => (
     <>
       {currencies.map(c => {
@@ -212,6 +245,15 @@ function ProposalTable({ title, subtitle, entries, currencies, lcy, groupByPendi
       <div className="px-4 py-3 border-b border-gray-200 flex flex-wrap items-baseline gap-x-3">
         <h2 className="text-sm font-bold text-gray-900">{title}</h2>
         <span className="text-xs text-gray-500">{subtitle} · {t('click a vendor to see its invoices')}</span>
+        {selectable && entries.length > 0 && (
+          <span className="ml-auto flex items-center gap-2">
+            <label className="flex items-center gap-1.5 text-xs text-gray-600 cursor-pointer">{groupCheck(entries)} {t('Select all')}</label>
+            <button onClick={onSend} disabled={!nSelected}
+              className="flex items-center gap-1.5 bg-gray-900 text-white text-xs font-semibold px-3 py-1.5 rounded-lg hover:bg-black disabled:opacity-40">
+              <Send size={13} /> {t('Send to Payment Journal')}{nSelected ? ` (${nSelected})` : ''}
+            </button>
+          </span>
+        )}
         {onRemind && entries.length > 0 && (
           <button onClick={() => onRemind({})} className="ml-auto flex items-center gap-1.5 bg-gray-900 text-white text-xs font-semibold px-3 py-1.5 rounded-lg hover:bg-black">
             <Mail size={13} /> {t('Remind approvers')}
@@ -254,10 +296,16 @@ function ProposalTable({ title, subtitle, entries, currencies, lcy, groupByPendi
                       <tr onClick={() => toggle(key)} className="border-t border-gray-100 cursor-pointer hover:bg-gray-50 text-gray-900">
                         <td className={`py-2 pr-3 ${groupByPending ? 'pl-7' : 'pl-3'}`}>
                           <span className="inline-flex items-center gap-1.5">
+                            {selectable && groupCheck(docs)}
                             {isOpen ? <ChevronDown size={14} className="text-gray-400" /> : <ChevronRight size={14} className="text-gray-400" />}
                             {vendor}
                             <span className="text-xs text-gray-400">({docs.length})</span>
                             {docs.some(d => d.reminder) && <span title={t('Has invoices with Reminder')} className="text-red-600"><BellRing size={13} /></span>}
+                            {docs.some(d => d.appliesToId) && (
+                              <span title={t('Applies-to ID in Vendor Ledger Entries')} className={`text-[11px] font-semibold px-1.5 py-0.5 rounded ${docs.every(d => d.appliesToId) ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+                                {docs.every(d => d.appliesToId) ? t('In Payment Journal · {doc}', { doc: Array.from(new Set(docs.map(d => d.appliesToId))).join(', ') }) : t('{n} of {total} in Payment Journal', { n: docs.filter(d => d.appliesToId).length, total: docs.length })}
+                              </span>
+                            )}
                           </span>
                         </td>
                         {amountCells(docs)}
@@ -268,6 +316,7 @@ function ProposalTable({ title, subtitle, entries, currencies, lcy, groupByPendi
                             <table className="w-full text-xs">
                               <thead className="text-gray-500">
                                 <tr>
+                                  {selectable && <th className="w-6" />}
                                   <th className="text-left py-1 pr-3">{t('Type')}</th>
                                   <th className="text-left py-1 pr-3">{t('Document No.')}</th>
                                   <th className="text-left py-1 pr-3">{t('Ext. doc. no.')}</th>
@@ -284,10 +333,13 @@ function ProposalTable({ title, subtitle, entries, currencies, lcy, groupByPendi
                               <tbody>
                                 {docs.map(d => (
                                   <tr key={d.entryNo} className="border-t border-gray-200 text-gray-800">
+                                    {selectable && <td className="py-1 pr-2"><input type="checkbox" disabled={!!d.appliesToId} checked={!d.appliesToId && selected!.has(d.entryNo)}
+                                      onChange={e => onSelect!([d.entryNo], e.target.checked)} title={d.appliesToId ? t('Already in the Payment Journal') : t('Select for the Payment Journal')} className="accent-gray-900 cursor-pointer disabled:cursor-default" /></td>}
                                     <td className="py-1 pr-3 whitespace-nowrap">{d.docType === 'Credit Memo' ? t('Credit memo') : t('Invoice')}</td>
                                     <td className="py-1 pr-3 font-mono whitespace-nowrap">
                                       {d.reminder && <span title={t('The vendor has sent a payment reminder{date}{comment}', { date: d.lastReminderDate ? ` (${dateEs(d.lastReminderDate)})` : '', comment: d.reminderComment ? `: ${d.reminderComment}` : '' })} className="inline-flex mr-1 text-red-600 align-middle"><BellRing size={12} /></span>}
-                                      {d.docNo}<DocPdfLink documentNo={d.docNo} kind={purchasePdfKind(d.docType)} /></td>
+                                      {d.docNo}<DocPdfLink documentNo={d.docNo} kind={purchasePdfKind(d.docType)} />
+                                      {d.appliesToId && <span title={t('Applies-to ID in Vendor Ledger Entries')} className="ml-1.5 text-[10px] font-sans font-semibold px-1 py-0.5 rounded bg-emerald-100 text-emerald-800">{d.appliesToId}</span>}</td>
                                     <td className="py-1 pr-3">{d.extDocNo}</td>
                                     <td className="py-1 pr-3">{d.description}</td>
                                     <td className="py-1 pr-3 whitespace-nowrap">{dateEs(d.postingDate)}</td>

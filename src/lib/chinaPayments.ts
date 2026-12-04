@@ -1,6 +1,6 @@
 import prisma from '@/lib/prisma';
 import { getBcContext, bcFetchAll, odataUrl } from '@/lib/bcClient';
-import { bcRequest } from '@/lib/bcWrite';
+import { payDocs, checkPayable, createVendorPayment, paymentBatch } from '@/lib/vendorPaymentJournal';
 
 // Previsión de pagos a China (pestaña "China" de Cashflow): movimientos de proveedor abiertos con forma de pago
 // CHINA TRF (custom vendorLedgerEntries), agrupados en pagos por Scheduled Payment Date (vacía = "To be confirmed").
@@ -103,57 +103,10 @@ export async function chinaCashflowLines(company: string) {
 // Applies-to ID = nº de documento del pago y el importe a liquidar). Si algo falla, se borra la línea (BC quita también
 // el Applies-to ID de las facturas) y no queda nada a medias.
 export const CHINA_BATCH = 'CHINA';
-const r2 = (v: number) => Math.round(v * 100) / 100;
 export async function sendChinaPayment(company: string, entryNos: number[], postingDate: string) {
   const ctx = await getBcContext(company);
   cache.delete(company);
-  const filter = entryNos.map(n => `entryNo eq ${n}`).join(' or ');
-  const rows = await bcFetchAll(odataUrl(base(ctx.customApiBase), { $filter: filter, $select: `${FIELDS},open` }), ctx.token);
-  const list = rows.map(toEntry);
-  const missing = entryNos.filter(n => !rows.some((r: any) => r.entryNo === n && r.open));
-  if (missing.length) throw new Error(`Entries no longer open in BC: ${missing.join(', ')}. Reload from BC.`);
-  const vendors = new Set(list.map(e => e.vendorNo)), currencies = new Set(list.map(e => e.currencyCode));
-  if (vendors.size !== 1) throw new Error('A payment is for one vendor only.');
-  if (currencies.size !== 1) throw new Error(`The invoices are in different currencies (${[...currencies].map(c => c || 'LCY').join(', ')}): send them separately.`);
-  const busy = list.filter(e => e.appliesToId);
-  if (busy.length) throw new Error(`Already in a payment journal line (Applies-to ID ${[...new Set(busy.map(e => e.appliesToId))].join(', ')}): ${busy.map(e => e.externalDocumentNo || e.documentNo).join(', ')}.`);
-  const amount = r2(-list.reduce((t, e) => t + e.remainingAmount, 0));
-  if (amount <= 0) throw new Error('The selected entries do not add up to a payment.');
-  const currency = [...currencies][0];
-  const vendorName = list[0].vendorName;
-
-  const journals = (await (await fetch(odataUrl(`${ctx.apiBase}/vendorPaymentJournals`, { $filter: `code eq '${CHINA_BATCH}'` }), { headers: { Authorization: `Bearer ${ctx.token}`, Accept: 'application/json' } })).json()).value || [];
-  const journal = journals[0];
-  if (!journal) throw new Error(`Payment journal batch ${CHINA_BATCH} not found in ${ctx.companyName}.`);
-  const linesUrl = `${ctx.apiBase}/vendorPaymentJournals(${journal.id})/vendorPayments`;
-  const docs = list.map(e => e.externalDocumentNo || e.documentNo);
-  const line = await bcRequest('POST', linesUrl, ctx.token, {
-    vendorNumber: list[0].vendorNo, postingDate, amount,
-    description: `${vendorName}`.substring(0, 100),
-  });
-  const lineUrl = `${linesUrl}(${line.id})`;
-  const docNo = String(line.documentNumber || '');
-  try {
-    if (currency) {
-      const batch = (await bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/workflowGenJournalBatches`, { $filter: `id eq ${journal.id}`, $select: 'journalTemplateName' }), ctx.token))[0];
-      const key = `${ctx.odataCompanyBase}/General_Journals_Excel(Journal_Template_Name='${encodeURIComponent(batch.journalTemplateName)}',Journal_Batch_Name='${encodeURIComponent(CHINA_BATCH)}',Line_No=${line.lineNumber})`;
-      await bcRequest('PATCH', key, ctx.token, { Currency_Code: currency });
-      await bcRequest('PATCH', key, ctx.token, { Amount: amount });
-    }
-    // Facturas en "Liquidar movimientos": la lista de movimientos abiertos del proveedor, por nº de documento
-    const open = await bcFetchAll(`${lineUrl}/applyVendorEntries`, ctx.token);
-    for (const e of list) {
-      const a = open.find((o: any) => o.documentNumber === e.documentNo && (o.documentType || '').replace(/_x0020_/g, ' ') === e.documentType);
-      if (!a) throw new Error(`${e.documentNo} is not among the vendor's open entries to apply.`);
-      if (!a.applied) await bcRequest('PATCH', `${lineUrl}/applyVendorEntries(${a.id})`, ctx.token, { applied: true });
-    }
-    // Comprobación: todas con el Applies-to ID del pago
-    const check = await bcFetchAll(odataUrl(base(ctx.customApiBase), { $filter: filter, $select: 'entryNo,appliesToID,amountToApply' }), ctx.token);
-    const notApplied = check.filter((r: any) => !r.appliesToID);
-    if (notApplied.length) throw new Error(`BC did not mark ${notApplied.length} invoices for application.`);
-    return { documentNo: docNo || String(check[0]?.appliesToID || ''), amount, currency, invoices: list.length, vendorNo: list[0].vendorNo, vendorName, docs, batch: CHINA_BATCH };
-  } catch (e) {
-    await bcRequest('DELETE', lineUrl, ctx.token).catch(() => {});
-    throw e;
-  }
+  const list = await payDocs(ctx, entryNos);
+  checkPayable(entryNos, list);
+  return createVendorPayment(ctx, await paymentBatch(ctx, CHINA_BATCH), list, postingDate);
 }
