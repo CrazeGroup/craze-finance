@@ -140,6 +140,16 @@ async function vendorIndex(ctx: BcContext, force = false): Promise<{ vendors: Ve
 }
 // Tras crear un proveedor (proveedor nuevo desde el OCR): la lista de proveedores se vuelve a leer
 export const refreshVendorIndex = (ctx: BcContext) => vendorIndex(ctx, true);
+// Proveedores que cumplen `pick`; si la lista cacheada (6 h) no tiene ninguno, se vuelve a leer de BC una vez y se
+// reintenta: un proveedor recién creado en BC (VE-00453, creado a mano en BC) no salía al buscarlo ni al elegirlo.
+// Como mucho una relectura por minuto y empresa, para que buscar nombres que no existen no machaque BC
+const lastRefresh: Record<string, number> = {};
+async function freshVendors<T>(ctx: BcContext, pick: (vendors: VendorRow[]) => T[]): Promise<T[]> {
+  const hit = pick((await vendorIndex(ctx)).vendors);
+  if (hit.length || Date.now() - (lastRefresh[ctx.companyName] || 0) < 60_000) return hit;
+  lastRefresh[ctx.companyName] = Date.now();
+  return pick((await vendorIndex(ctx, true)).vendors);
+}
 
 // Palabras que no distinguen a un proveedor
 const STOP = new Set(['gmbh', 'co', 'kg', 'ltd', 'limited', 'llc', 'inc', 'sl', 'slu', 'sa', 'sas', 'sarl', 'srl', 'ag', 'se', 'bv', 'nv', 'ab', 'oy', 'as',
@@ -218,7 +228,7 @@ export async function learnVendor(company: string, ids: string[], vendor: string
 }
 
 export async function vendorByNumber(ctx: BcContext, number: string): Promise<VendorCandidate | null> {
-  const v = (await vendorIndex(ctx)).vendors.find(x => x.number.toLowerCase() === number.trim().toLowerCase());
+  const [v] = await freshVendors(ctx, vs => vs.filter(x => x.number.toLowerCase() === number.trim().toLowerCase()));
   return v ? { number: v.number, name: v.name, currency: vendorCurrency(v) || companyCurrency(ctx.companyName), score: 0, reasons: ['chosen manually'], invoices: v.invoices } : null;
 }
 
@@ -226,8 +236,7 @@ export async function vendorByNumber(ctx: BcContext, number: string): Promise<Ve
 export async function searchVendors(ctx: BcContext, term: string) {
   const t = norm(term.trim());
   if (t.length < 2) return [];
-  return (await vendorIndex(ctx)).vendors
-    .filter(v => v.number.toLowerCase().includes(t) || norm(v.name).includes(t))
+  return (await freshVendors(ctx, vs => vs.filter(v => v.number.toLowerCase().includes(t) || norm(v.name).includes(t))))
     .sort((a, b) => b.invoices - a.invoices)
     .slice(0, 20)
     .map(v => ({ number: v.number, name: v.name, currency: vendorCurrency(v) || companyCurrency(ctx.companyName), invoices: v.invoices }));

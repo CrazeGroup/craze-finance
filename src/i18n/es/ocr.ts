@@ -84,6 +84,7 @@ const es: Record<string, string> = {
   "Search another vendor (no. or name)": "Buscar otro proveedor (nº o nombre)",
   "Search": "Buscar",
   "{n} found: pick it in the drop-down": "{n} encontrados: elígelo en el desplegable",
+  "No vendor found for \"{q}\"": "Ningún proveedor encontrado para «{q}»",
   "Remove": "Quitar",
   "Email «{subject}»: {n} PDF ({files})": "Correo «{subject}»: {n} PDF ({files})",
   "Email «{subject}»: no PDF attachments": "Correo «{subject}»: no tiene PDFs adjuntos",

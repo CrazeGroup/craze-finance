@@ -750,12 +750,17 @@ function VendorPicker({ d, onVendor, pdf, ocrText, items }: { d: Doc; onVendor: 
   const [term, setTerm] = useState('');
   const [results, setResults] = useState<{ number: string; name: string; currency: string; invoices: number }[]>([]);
   const [searching, setSearching] = useState(false);
+  const [searched, setSearched] = useState('');
   const search = async () => {
     if (term.trim().length < 2) return;
     setSearching(true);
     try {
       const json = await (await fetch(`/api/ocr/vendors?q=${encodeURIComponent(term.trim())}`)).json();
-      setResults(json.vendors || []);
+      const found = json.vendors || [];
+      setResults(found);
+      setSearched(term.trim());
+      // Un solo resultado: se asigna directamente
+      if (found.length === 1 && found[0].number !== d.vendor?.number) onVendor(found[0].number);
     } finally {
       setSearching(false);
     }
@@ -780,7 +785,8 @@ function VendorPicker({ d, onVendor, pdf, ocrText, items }: { d: Doc; onVendor: 
           {searching ? <RefreshCw size={14} className="animate-spin" /> : <Search size={14} />}
         </button>
       </div>
-      {results.length > 0 && <span className="text-xs text-gray-500">{t('{n} found: pick it in the drop-down', { n: results.length })}</span>}
+      {results.length > 1 && <span className="text-xs text-gray-500">{t('{n} found: pick it in the drop-down', { n: results.length })}</span>}
+      {!searching && searched && !results.length && <span className="text-xs text-red-700">{t('No vendor found for "{q}"', { q: searched })}</span>}
       <button onClick={() => setNewVendor(true)} title={t('Create the vendor in CRAZE GmbH with the data of the PDF')}
         className={`inline-flex items-center gap-1.5 text-sm font-semibold rounded-lg px-3 py-2 border ${suggestNew ? 'border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100' : 'border-gray-300 text-gray-700 hover:bg-gray-50'}`}>
         <UserPlus size={14} /> {t('New vendor')}
