@@ -69,7 +69,7 @@ export type SalesYear = {
   logisticTotal: number[];                           // por mes: Total Charges de todas las facturas (también intercompañía)
   intercompany: { sales: number; product: number; logistic: number };   // lo excluido
   // Por Shipment Method de la LM: [mes, BU, método, venta, coste Logistic Cost enlazado, Logistic_Cost de la LM,
-  //   facturas (repartidas por la venta de cada BU en la factura), pallets enviados, envíos]
+  //   facturas (repartidas por la venta de cada BU en la factura), pallets enviados, envíos, facturas sin coste, venta de ellas]
   byShipment: (string | number)[][];
   items: Record<string, number>;                     // artículo → venta del año (para el almacenaje por producto)
   // Año en curso: último mes con el Logistic Cost cargado (los meses finales en los que menos de la mitad de la venta
@@ -88,7 +88,7 @@ export async function salesYear(ctx: BcContext, company: string, year: number, f
   const today = new Date().toISOString().substring(0, 10);
   const closed = `${year}-12-31` < today;
   const fixed = (await readSetting<StorageFixed>(SHIPPING_FIXED_SETTING, {}))[String(year)];
-  return cached(`costsIncrease11:${company}:${year}:${fixed ? 'f' : 'bc'}`, closed ? 7 * 24 * HOUR : 24 * HOUR, () => computeSales(ctx, company, year, today, fixed), force,
+  return cached(`costsIncrease12:${company}:${year}:${fixed ? 'f' : 'bc'}`, closed ? 7 * 24 * HOUR : 24 * HOUR, () => computeSales(ctx, company, year, today, fixed), force,
     { refreshAfterMs: closed ? 7 * 24 * HOUR : HOUR });
 }
 
@@ -164,10 +164,12 @@ async function computeSales(ctx: BcContext, company: string, year: number, today
     return cells.get(k)!;
   };
   const docBu = new Map<string, Map<string, number>>();   // documento → BU → |venta|
-  const ship = new Map<string, number[]>();   // `${mes}|${BU}|${método}` → [venta, coste tabla, coste LM, facturas, pallets, envíos]
-  const shipCell = (m: number, bu: string, method: string) => { const k = `${m}|${bu}|${method}`; if (!ship.has(k)) ship.set(k, [0, 0, 0, 0, 0, 0]); return ship.get(k)!; };
+  const ship = new Map<string, number[]>();   // `${mes}|${BU}|${método}` → [venta, coste tabla, coste LM, facturas, pallets, envíos,
+  //   facturas sin coste logístico, venta de las facturas sin coste]
+  const shipCell = (m: number, bu: string, method: string) => { const k = `${m}|${bu}|${method}`; if (!ship.has(k)) ship.set(k, [0, 0, 0, 0, 0, 0, 0, 0]); return ship.get(k)!; };
   const docMethod = new Map<string, string>();
   const docMonth = new Map<string, number>();   // facturas (no abonos) → mes
+  const docSales = new Map<string, Map<string, number>>();   // factura → BU → venta neta
   const itemSales: Record<string, number> = {};
   const mfInv = new Map<string, { m: number; sales: number }>();   // factura → venta de líneas con location M+F
   // Display/BOM (Main Item) desglosado en componentes: se usan los componentes (con la BU de cada uno), pero su venta se
@@ -204,7 +206,12 @@ async function computeSales(ctx: BcContext, company: string, year: number, today
     const sc = shipCell(m, bu, method);
     sc[0] += amount; sc[2] += n(r.Logistic_Cost);
     if (!docMethod.has(s(r.Document_No))) docMethod.set(s(r.Document_No), method);
-    if (/invoice/i.test(s(r.Document_Type))) docMonth.set(s(r.Document_No), m);
+    if (/invoice/i.test(s(r.Document_Type))) {
+      docMonth.set(s(r.Document_No), m);
+      const ds = docSales.get(s(r.Document_No)) || new Map<string, number>();
+      ds.set(bu, (ds.get(bu) || 0) + amount);
+      docSales.set(s(r.Document_No), ds);
+    }
     if (/item/i.test(s(r.Type)) && s(r.No)) itemSales[s(r.No)] = (itemSales[s(r.No)] || 0) + amount;
     const no = s(r.Document_No);
     if (/invoice/i.test(s(r.Document_Type)) && s(r.Location_Code) === 'M+F') {
@@ -263,9 +270,14 @@ async function computeSales(ctx: BcContext, company: string, year: number, today
         const shares = docBu.get(no);
         const tot = shares ? [...shares.values()].reduce((a, b) => a + b, 0) : 0;
         if (!shares || !tot) continue;
-        for (const [bu, v] of shares) shipCell(m, bu, docMethod.get(no) || '(blank)')[3] += v / tot;
+        const noCost = !charged.has(no);
+        for (const [bu, v] of shares) {
+          const sc = shipCell(m, bu, docMethod.get(no) || '(blank)');
+          sc[3] += v / tot;
+          if (noCost) { sc[6] += v / tot; sc[7] += docSales.get(no)?.get(bu) || 0; }
+        }
       }
-      return [...ship.entries()].map(([k, v]) => { const [m, bu, method] = k.split('|'); return [Number(m), bu, method, r2(v[0]), r2(v[1]), r2(v[2]), Math.round(v[3] * 1000) / 1000, Math.round(v[4] * 100) / 100, Math.round(v[5] * 100) / 100]; });
+      return [...ship.entries()].map(([k, v]) => { const [m, bu, method] = k.split('|'); return [Number(m), bu, method, r2(v[0]), r2(v[1]), r2(v[2]), Math.round(v[3] * 1000) / 1000, Math.round(v[4] * 100) / 100, Math.round(v[5] * 100) / 100, Math.round(v[6] * 1000) / 1000, r2(v[7])]; });
     })(),
     logisticTotal: logisticTotal.map(r2), intercompany: { sales: r2(ic.sales), product: r2(ic.product), logistic: r2(ic.logistic) }, lastMonth, coverage, shippingGl, shippingSource,
     productEstimated: { amount: r2(est.amount), sales: r2(est.sales), lines: est.lines, noCost: r2(est.noCost), byRatio: r2(est.byRatio), byRatioSales: r2(est.byRatioSales) } };
