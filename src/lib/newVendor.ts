@@ -309,30 +309,47 @@ export async function createNewVendor(d: NewVendorDraft, invoice?: { company: st
   }
   if (d.approvalUsers.length) {
     if (!options.approvalPage) warnings.push('The Approval Users were not created: publish page 50041 "Users Entity Posted Doc CRZ" in Web Services as Approval_Users, or add them by hand.');
-    else {
-      const f = await approvalFields(ctx, options.approvalPage);
-      for (const u of d.approvalUsers.filter(u => u.userId.trim())) {
-        try {
-          // (el % Weight es de solo lectura en la página: lo pone BC; solo se envían el proveedor y el usuario)
-          await bcRequest('POST', `${ctx.odataCompanyBase}/${options.approvalPage}`, ctx.token, { [f.no]: number, [f.user]: u.userId.trim().toUpperCase() });
-        } catch (e: any) { warnings.push(`Approval user ${u.userId}: ${e.message}`); }
-      }
-    }
+    else warnings.push(...await addApprovers(ctx, options.approvalPage, number, d.approvalUsers));
   }
   // Para que el OCR lo reconozca: sus identificadores apuntan al proveedor nuevo (GmbH y la empresa de la factura)
   const ids = invoice?.ids || [];
   await learnVendor(VENDOR_COMPANY, ids, number).catch(() => {});
   if (invoice?.company && invoice.company !== VENDOR_COMPANY) await learnVendor(invoice.company, ids, number).catch(() => {});
   await refreshVendorIndex(ctx).catch(() => {});
-  return { number, warnings, ...(invoice?.company ? await vendorIn(invoice.company, number) : { available: true }) };
+  if (!invoice?.company || invoice.company === VENDOR_COMPANY) return { number, warnings, available: true };
+  const there = await vendorIn(invoice.company, number, d.approvalUsers);
+  return { number, available: there.available, warnings: [...warnings, ...there.warnings] };
 }
 
-// ¿Está ya el proveedor en la empresa de la factura? (BC lo replica desde GmbH)
-export async function vendorIn(company: string, number: string) {
+// Approval Users del proveedor en una empresa (los que ya tiene no se repiten). Devuelve los avisos de los que fallan
+// (el % Weight es de solo lectura en la página: lo pone BC; solo se envían el proveedor y el usuario)
+async function addApprovers(ctx: BcContext, page: string, number: string, users: ApprovalUser[]) {
+  const f = await approvalFields(ctx, page);
+  const have = new Set((await bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/${page}`, { $filter: `${f.no} eq '${number.replace(/'/g, "''")}'` }), ctx.token).catch(() => []))
+    .map((r: any) => String(r[f.user] || '').toUpperCase()));
+  const warnings: string[] = [];
+  for (const u of users.filter(u => u.userId.trim() && !have.has(u.userId.trim().toUpperCase()))) {
+    try { await bcRequest('POST', `${ctx.odataCompanyBase}/${page}`, ctx.token, { [f.no]: number, [f.user]: u.userId.trim().toUpperCase() }); }
+    catch (e: any) { warnings.push(`Approval user ${u.userId} (${ctx.companyName}): ${e.message}`); }
+  }
+  return warnings;
+}
+
+// ¿Está ya el proveedor en la empresa de la factura? (BC lo replica desde GmbH, sin los Approval Users: cuando ya
+// está, se le ponen allí los mismos que en GmbH, porque la factura se aprueba en su empresa)
+export async function vendorIn(company: string, number: string, approvalUsers: ApprovalUser[] = []) {
   const ctx = await getBcContext(company);
   const rows = await bcFetchAll(odataUrl(`${ctx.apiBase}/vendors`, { $filter: `number eq '${number.replace(/'/g, "''")}'`, $select: 'number' }), ctx.token).catch(() => []);
-  if (rows.length) await refreshVendorIndex(ctx).catch(() => {});
-  return { available: rows.length > 0 };
+  const warnings: string[] = [];
+  if (rows.length) {
+    await refreshVendorIndex(ctx).catch(() => {});
+    if (company !== VENDOR_COMPANY && approvalUsers.some(u => u.userId.trim())) {
+      const page = await publishedPage(ctx, APPROVAL_PAGES).catch(() => null);
+      if (!page) warnings.push(`The Approval Users were not added in ${company}: publish page 50041 "Users Entity Posted Doc CRZ" in Web Services as Approval_Users, or add them by hand.`);
+      else warnings.push(...await addApprovers(ctx, page.name, number, approvalUsers).catch((e: any) => [`Approval users (${company}): ${e.message}`]));
+    }
+  }
+  return { available: rows.length > 0, warnings };
 }
 
 // Completa un proveedor ya creado: el país (si el código postal lo borró) y los Approval Users que faltan
@@ -351,12 +368,7 @@ export async function completeNewVendor(number: string, d: { country?: string; a
   }
   const options = await newVendorOptions();
   if (d.approvalUsers?.length && options.approvalPage) {
-    const f = await approvalFields(ctx, options.approvalPage);
-    const have = new Set((await bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/${options.approvalPage}`, { $filter: `${f.no} eq '${number.replace(/'/g, "''")}'` }), ctx.token)).map((r: any) => String(r[f.user]).toUpperCase()));
-    for (const u of d.approvalUsers.filter(u => u.userId.trim() && !have.has(u.userId.trim().toUpperCase()))) {
-      try { await bcRequest('POST', `${ctx.odataCompanyBase}/${options.approvalPage}`, ctx.token, { [f.no]: number, [f.user]: u.userId.trim().toUpperCase() }); }
-      catch (e: any) { warnings.push(`Approval user ${u.userId}: ${e.message}`); }
-    }
+    warnings.push(...await addApprovers(ctx, options.approvalPage, number, d.approvalUsers));
   }
   const final = await read();
   const approvers = options.approvalPage ? await bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/${options.approvalPage}`, { $filter: `No eq '${number.replace(/'/g, "''")}'` }), ctx.token).catch(() => []) : [];

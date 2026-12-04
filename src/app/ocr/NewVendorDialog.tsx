@@ -72,9 +72,11 @@ export default function NewVendorDialog({ file, ocrText, ids, items, company, on
     if (!result) return;
     setChecking(true);
     try {
-      const d = await (await fetch(`/api/ocr/new-vendor?check=${encodeURIComponent(result.number)}`)).json();
-      setResult(r => (r ? { ...r, available: !!d.available } : r));
-      if (d.available && !result.warnings.length) onCreated(result.number);
+      const approvers = (draft?.approvalUsers || []).map(u => u.userId.trim()).filter(Boolean).join(',');
+      const d = await (await fetch(`/api/ocr/new-vendor?check=${encodeURIComponent(result.number)}${approvers ? `&approvers=${encodeURIComponent(approvers)}` : ''}`)).json();
+      const warnings = [...result.warnings, ...(d.warnings || [])];
+      setResult(r => (r ? { ...r, available: !!d.available, warnings } : r));
+      if (d.available && !warnings.length) onCreated(result.number);
     } finally { setChecking(false); }
   };
 

@@ -11,12 +11,18 @@ export const maxDuration = 120;
 
 const company = async () => (await cookies()).get('craze_selected_company')?.value || 'CRAZE';
 
-// GET ?check=<nº>: ¿está ya el proveedor (creado en CRAZE GmbH) en la empresa de la factura?
+// GET ?check=<nº>[&approvers=]: ¿está ya el proveedor (creado en CRAZE GmbH) en la empresa de la factura? Si está, le pone los Approval Users
 export async function GET(req: Request) {
   try {
-    const no = new URL(req.url).searchParams.get('check') || '';
+    const params = new URL(req.url).searchParams;
+    const no = params.get('check') || '';
     if (!no) return NextResponse.json({ error: 'Missing vendor no.' }, { status: 400 });
-    return NextResponse.json(await vendorIn(await company(), no));
+    // &approvers=U1,U2: los Approval Users puestos en GmbH, para ponerlos también en la empresa de la factura
+    const approvers = (params.get('approvers') || '').split(',').filter(Boolean).map(userId => ({ userId, weight: 0 }));
+    const co = await company();
+    const r = await vendorIn(co, no, approvers);
+    if (r.available && approvers.length) await logAction('OCR: new vendor approvers added', `${no} in ${co}: ${approvers.map(u => u.userId).join(', ')}${r.warnings.length ? ` · ${r.warnings.join(' | ')}` : ''}`.slice(0, 2000), co);
+    return NextResponse.json(r);
   } catch (e: any) {
     return NextResponse.json({ error: e.message }, { status: 500 });
   }
