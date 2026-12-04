@@ -7,7 +7,8 @@ import { identifiers, learnVendor, refreshVendorIndex } from '@/lib/ocr';
 // emisor (cabecera / pie: nombre, dirección, NIF, IBAN, correo) y se crea SIEMPRE en CRAZE GmbH, aunque la factura sea
 // de otra empresa: los grupos contables van desde el punto de vista alemán (DE → NAC, UE → UE, resto → NO UE) y BC los
 // pasa a cada empresa al replicar el proveedor. Además: Payment Terms / Method, cuenta bancaria preferida "1" con el
-// IBAN del PDF (página 425 publicada) y los Approval Users (página 50041 "Users Entity Posted Doc CRZ" publicada).
+// IBAN del PDF (página 425 publicada) y los Approval Users (página 50041 "Users Entity Posted Doc CRZ" publicada); la
+// cuenta bancaria y los Approval Users se ponen también en la empresa de la factura en cuanto BC replica el proveedor.
 export const VENDOR_COMPANY = 'CRAZE';
 
 export type ApprovalUser = { userId: string; weight: number };
@@ -318,20 +319,22 @@ export async function createNewVendor(d: NewVendorDraft, invoice?: { company: st
   await refreshVendorIndex(ctx).catch(() => {});
   if (!invoice?.company || invoice.company === VENDOR_COMPANY) return { number, warnings, available: true };
   const users = d.approvalUsers.map(u => u.userId.trim().toUpperCase()).filter(Boolean);
-  // Hasta que esté en la empresa de la factura, sus aprobadores quedan pendientes (se ponen al comprobar o al enviar)
-  if (users.length) await setPending(invoice.company, number, users).catch(() => {});
+  // Hasta que esté en la empresa de la factura, sus aprobadores y su cuenta bancaria quedan pendientes (se ponen al
+  // comprobar o al enviar)
+  if (users.length || d.iban) await setPending(invoice.company, number, users).catch(() => {});
   const there = await vendorIn(invoice.company, number, d.approvalUsers);
   return { number, available: there.available, warnings: [...warnings, ...there.warnings] };
 }
 
-// Approval Users pendientes de poner en la empresa de la factura: "<empresa>|<proveedor>" → usuarios. Si se cierra el
-// diálogo antes de que BC replique el proveedor, se ponen al enviar su factura (applyPendingApprovers)
+// Approval Users (y cuenta bancaria) pendientes de poner en la empresa de la factura: "<empresa>|<proveedor>" → usuarios
+// (vacío = solo la cuenta bancaria). Si se cierra el diálogo antes de que BC replique el proveedor, se ponen al enviar
+// su factura (applyPendingApprovers)
 const PENDING_KEY = 'ocr:pendingApprovers';
 type Pending = Record<string, string[]>;
 async function setPending(company: string, number: string, users: string[] | null) {
   const all = await readSetting<Pending>(PENDING_KEY, {});
   const k = `${company}|${number}`;
-  if (users?.length) all[k] = users;
+  if (users) all[k] = users;
   else if (k in all) delete all[k];
   else return;
   await writeSetting(PENDING_KEY, all);
@@ -339,7 +342,7 @@ async function setPending(company: string, number: string, users: string[] | nul
 // Al enviar una factura: si su proveedor tiene aprobadores pendientes en esa empresa, se ponen. Devuelve los avisos
 export async function applyPendingApprovers(company: string, number: string) {
   const users = (await readSetting<Pending>(PENDING_KEY, {}))[`${company}|${number}`];
-  if (!users?.length) return [];
+  if (!users) return [];
   const r = await vendorIn(company, number, users.map(userId => ({ userId, weight: 0 })));
   return r.warnings;
 }
@@ -358,21 +361,52 @@ async function addApprovers(ctx: BcContext, page: string, number: string, users:
   return warnings;
 }
 
-// ¿Está ya el proveedor en la empresa de la factura? (BC lo replica desde GmbH, sin los Approval Users: cuando ya
-// está, se le ponen allí los mismos que en GmbH, porque la factura se aprueba en su empresa)
+// Cuentas bancarias del proveedor en GmbH → en otra empresa (las que ya tiene no se repiten), y la preferida igual que
+// en GmbH: BC replica el proveedor sin ellas y el pago se hace desde la empresa de la factura
+async function copyBankAccounts(ctx: BcContext, number: string) {
+  const g = await gmbh();
+  const page = await publishedPage(g, BANK_PAGES);
+  if (!page) return [`The bank account was not added in ${ctx.companyName}: publish page 425 "Vendor Bank Account Card" in Web Services as Vendor_Bank_Account_Card, or add it by hand.`];
+  const f = `Vendor_No eq '${number.replace(/'/g, "''")}'`;
+  const card = (c: BcContext) => `${c.odataCompanyBase}/Vendor_Card_Excel('${encodeURIComponent(number.replace(/'/g, "''"))}')`;
+  const [src, have, gCard, card0] = await Promise.all([
+    bcFetchAll(odataUrl(`${g.odataCompanyBase}/${page.name}`, { $filter: f }), g.token),
+    bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/${page.name}`, { $filter: f }), ctx.token),
+    bcFetchAll(odataUrl(`${g.odataCompanyBase}/Vendor_Card_Excel`, { $filter: `No eq '${number.replace(/'/g, "''")}'`, $select: 'No,Preferred_Bank_Account_Code' }), g.token),
+    bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/Vendor_Card_Excel`, { $filter: `No eq '${number.replace(/'/g, "''")}'`, $select: 'No,Preferred_Bank_Account_Code' }), ctx.token),
+  ]);
+  const codes = new Set(have.map((r: any) => String(r.Code || '')));
+  const warnings: string[] = [];
+  for (const b of src.filter((r: any) => !codes.has(String(r.Code || '')))) {
+    const body: Record<string, unknown> = { Vendor_No: number, Code: b.Code };
+    for (const k of ['Name', 'IBAN', 'SWIFT_Code', 'Bank_Account_No', 'Bank_Branch_No', 'Country_Region_Code', 'Currency_Code']) if (b[k]) body[k] = b[k];
+    try { await bcRequest('POST', `${ctx.odataCompanyBase}/${page.name}`, ctx.token, body); codes.add(String(b.Code)); }
+    catch (e: any) { warnings.push(`Bank account ${b.Code} (${ctx.companyName}): ${e.message}`); }
+  }
+  const preferred = String(gCard[0]?.Preferred_Bank_Account_Code || '');
+  if (preferred && codes.has(preferred) && String(card0[0]?.Preferred_Bank_Account_Code || '') !== preferred) {
+    try { await bcRequest('PATCH', card(ctx), ctx.token, { Preferred_Bank_Account_Code: preferred }); }
+    catch (e: any) { warnings.push(`Preferred bank account (${ctx.companyName}): ${e.message}`); }
+  }
+  return warnings;
+}
+
+// ¿Está ya el proveedor en la empresa de la factura? (BC lo replica desde GmbH, sin los Approval Users ni la cuenta
+// bancaria: cuando ya está, se le ponen allí los mismos que en GmbH, porque la factura se aprueba y se paga en su empresa)
 export async function vendorIn(company: string, number: string, approvalUsers: ApprovalUser[] = []) {
   const ctx = await getBcContext(company);
   const rows = await bcFetchAll(odataUrl(`${ctx.apiBase}/vendors`, { $filter: `number eq '${number.replace(/'/g, "''")}'`, $select: 'number' }), ctx.token).catch(() => []);
   const warnings: string[] = [];
   if (rows.length) {
     await refreshVendorIndex(ctx).catch(() => {});
+    if (company !== VENDOR_COMPANY) warnings.push(...await copyBankAccounts(ctx, number).catch((e: any) => [`Bank account (${company}): ${e.message}`]));
     if (company !== VENDOR_COMPANY && approvalUsers.some(u => u.userId.trim())) {
       const page = await publishedPage(ctx, APPROVAL_PAGES).catch(() => null);
       if (!page) warnings.push(`The Approval Users were not added in ${company}: publish page 50041 "Users Entity Posted Doc CRZ" in Web Services as Approval_Users, or add them by hand.`);
       else warnings.push(...await addApprovers(ctx, page.name, number, approvalUsers).catch((e: any) => [`Approval users (${company}): ${e.message}`]));
-      // Puestos todos: ya no quedan pendientes
-      if (!warnings.length) await setPending(company, number, null).catch(() => {});
     }
+    // Puestos todos: ya no quedan pendientes
+    if (company !== VENDOR_COMPANY && !warnings.length) await setPending(company, number, null).catch(() => {});
   }
   return { available: rows.length > 0, warnings };
 }
