@@ -472,7 +472,9 @@ export default function CostsIncreasePage() {
     const a = shipAgg[y]?.[m]; if (!a) return null;
     // Medias solo con las facturas que tienen coste logístico (las que no lo tienen bajarían las medias)
     const c = shipCost(y, a), invC = a.inv - a.invNo, salesC = a.sales - a.salesNo;
-    return { inv: a.inv, invNo: a.invNo, salesInv: invC > 0.5 ? salesC / invC : null, costInv: invC > 0.5 ? c / invC : null, palInv: invC > 0.5 ? a.pal / invC : null,
+    // Sin muestra suficiente (menos de 20 facturas con coste o menos de la mitad de las facturas): sin medias
+    if (invC < 20 || invC < a.inv / 2) return { inv: a.inv, invNo: a.invNo, salesInv: null, costInv: null, palInv: null, costPal: null, rate: null, few: true };
+    return { few: false, inv: a.inv, invNo: a.invNo, salesInv: invC > 0.5 ? salesC / invC : null, costInv: invC > 0.5 ? c / invC : null, palInv: invC > 0.5 ? a.pal / invC : null,
       costPal: a.pal ? a.table / a.pal : null, rate: salesC > 0 && c ? c / salesC : null };
   };
   const relDelta = (x: number | null | undefined, y: number | null | undefined) => (x != null && y ? x / y - 1 : null);
@@ -741,7 +743,7 @@ export default function CostsIncreasePage() {
                               <td key={`c${y}`} className={td}>{v?.costInv ? eur(v.costInv) : '–'}</td>,
                               <td key={`p${y}`} className={td}>{v?.palInv ? num(v.palInv, 1) : '–'}</td>,
                               <td key={`e${y}`} className={td}>{v?.costPal != null ? eur(v.costPal) : '–'}</td>,
-                              <td key={`r${y}`} className={`${td} font-semibold`} title={v?.rate != null ? pct(v.rate * 100, 1) : ''}>{v?.rate != null ? eur(v.rate, 3) : '–'}</td>,
+                              <td key={`r${y}`} className={`${td} font-semibold`} title={v?.few ? t('Too few invoices with logistic cost for an average') : v?.rate != null ? pct(v.rate * 100, 1) : ''}>{v?.rate != null ? eur(v.rate, 3) : v?.few ? <span className="text-amber-700 font-normal">{t('few data')}</span> : '–'}</td>,
                             ]; })}
                             {prevY && [
                               <td key="dS" className={`${td} border-l border-gray-100 ${color(dS, 'text-[#2E7D4F]', 'text-[#C0392B]')}`}>{rel(dS)}</td>,
