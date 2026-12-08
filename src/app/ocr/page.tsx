@@ -497,7 +497,7 @@ function DocCard({ d, f, attachments, onAttachNow, st, selected, onToggle, onRem
     </div>
     {pdfUrl && (
       <div className="px-4 py-3 border-b border-gray-200 bg-gray-50">
-        <iframe src={pdfUrl} title={d.file} className="w-full max-w-3xl h-[480px] border border-gray-300 rounded-lg bg-white" />
+        <iframe src={pdfUrl} title={d.file} className="w-full h-[85vh] min-h-[600px] border border-gray-300 rounded-lg bg-white" />
         <a href={pdfUrl} target="_blank" rel="noreferrer" className="inline-block mt-1 text-xs text-indigo-700 hover:underline">{t('Open in a new tab')}</a>
       </div>
     )}
