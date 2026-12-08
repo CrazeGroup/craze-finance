@@ -504,7 +504,7 @@ function DocCard({ d, f, attachments, onAttachNow, st, selected, onToggle, onRem
     {sheetHtml != null && (
       // Tabla generada por SheetJS a partir del propio fichero (solo texto de celdas)
       <div className="px-4 py-3 border-b border-gray-200 bg-gray-50">
-        <div className="max-h-[480px] overflow-auto bg-white border border-gray-300 rounded-lg p-2 text-xs [&_td]:border [&_td]:border-gray-200 [&_td]:px-1.5 [&_td]:py-0.5 [&_table]:border-collapse" dangerouslySetInnerHTML={{ __html: sheetHtml }} />
+        <div className="max-h-[85vh] overflow-auto bg-white border border-gray-300 rounded-lg p-2 text-xs [&_td]:border [&_td]:border-gray-200 [&_td]:px-1.5 [&_td]:py-0.5 [&_table]:border-collapse" dangerouslySetInnerHTML={{ __html: sheetHtml }} />
       </div>
     )}
     {d.einvoice && !d.loading && <EInvoiceLines e={d.einvoice} fmt={fmt} />}
