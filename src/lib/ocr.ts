@@ -1,5 +1,6 @@
 import { getDocumentProxy, extractText } from 'unpdf';
 import { bcFetchAll, BcContext, odataUrl } from '@/lib/bcClient';
+import { wolffstoreRules } from '@/lib/ocrWolffstore';
 import { attachFile, bcRequest } from '@/lib/bcWrite';
 import { cached, readSetting, writeSetting, HOUR } from '@/lib/reporting/cache';
 import { companyCurrency } from '@/lib/royalties';
@@ -1158,6 +1159,7 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
     applyEInvoice(suggestion, einv.invoice, rates, warnings);
   } else if (suggestion && text && !amazonReturnDoc) { applyVatRates(suggestion, text, rates); foreignVatRules(suggestion, text, rates, warnings); }
   if (suggestion && vendor && text) await sparkasseLoanRules(ctx, suggestion, text, vendor.name, history, warnings);
+  if (suggestion && vendor && text) wolffstoreRules(suggestion, text, vendor.name, warnings);
   if (suggestion?.documentType === 'credit_note') warnings.push('This is a credit note: it will be created as a Purchase Credit Memo (change the document type if it is an invoice).');
   // La divisa del PDF manda aunque el proveedor no tenga facturas en ella (Uber en Macao: MOP; el modelo puede estar en
   // CHF); la local va vacía al crearla. Se avisa si no existe en BC
