@@ -48,9 +48,14 @@ export function wolffstoreRules(s: OcrSuggestion, text: string, vendorName: stri
   const line = (it: { number: string; description: string }, amount: number): OcrLine =>
     ({ lineType: 'Item', number: it.number, description: it.description, description2: '', quantity: 1, unitCost: amount, taxCode });
   if (s.documentType === 'credit_note') {
-    // Abono (daños de DHL reconocidos): todo a envíos
-    for (const l of items) if (l.number === WOLFF_STORAGE.number) Object.assign(l, { number: WOLFF_SHIPPING.number, description: WOLFF_SHIPPING.description });
-    s.comment += ' · Wolffstore credit note (DHL damages) → AA-00118.';
+    // Abono (daños de DHL reconocidos): todo a envíos; sin IVA en el PDF ("zzgl. 0,00% MwSt.") → OHNE MWST, como
+    // CRZ-PC26-00005 / 00130 / 00557
+    const noVat = s.vat === 0;
+    for (const l of items) {
+      if (l.number === WOLFF_STORAGE.number) Object.assign(l, { number: WOLFF_SHIPPING.number, description: WOLFF_SHIPPING.description });
+      if (noVat) l.taxCode = 'OHNE MWST';
+    }
+    s.comment += ` · Wolffstore credit note (DHL damages) → AA-00118${noVat ? ', OHNE MWST' : ''}.`;
     return;
   }
   const split = wolffstoreSplit(text);
