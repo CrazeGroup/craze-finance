@@ -52,6 +52,26 @@ const esc = (t: string) => t.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;
 const COMPANY_NAMES: Record<string, string> = { CRAZE: 'CRAZE GmbH' };
 // Aviso a quien envió el feedback de que está resuelto: qué se ha corregido y su fichero (PDF / extracto) adjunto
 // para volver a subirlo. Desde el buzón común (invoice@), siempre en inglés
+// Aviso al recibir un caso de feedback manual (POST /api/feedback): correo desde el buzón común a FEEDBACK_NOTIFY_TO
+// (por defecto FEEDBACK_REMIND_TO / Christian) con el texto, el enlace y, si caben (< 3 MB), el fichero y las capturas
+export async function notifyNew(f: Feedback, appUrl: string, files: { name: string; type: string; data: Buffer }[]) {
+  const to = process.env.FEEDBACK_NOTIFY_TO || process.env.FEEDBACK_REMIND_TO || 'christian.ostermann@craze-group.com';
+  const area = f.area === 'ocr' ? 'OCR' : 'Banco';
+  const company = COMPANY_NAMES[f.company] || f.company;
+  const changes = f.changes.slice(0, 10).map(x => `<li>${esc(x)}</li>`).join('');
+  let size = 0;
+  const attachments = files.filter(x => (size += x.data.length) < 3_000_000).map(x => ({ name: x.name, contentType: x.type, content: x.data }));
+  const html = `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#111">
+<p><b>${esc(f.by.split('@')[0] || 'Alguien')}</b> ha enviado feedback desde <b>${area}</b> (${esc(company)}):</p>
+<p style="margin-left:12px"><b>${esc(f.title)}</b></p>
+${f.message ? `<p style="border-left:3px solid #f59e0b;padding-left:10px;white-space:pre-wrap">${esc(f.message)}</p>` : ''}
+${changes ? `<p>Cambios en la propuesta:</p><ul>${changes}</ul>` : ''}
+${files.length ? `<p>${attachments.length === files.length ? 'Adjuntos' : `Adjuntos ${attachments.length} de ${files.length} (el resto, en la app)`}: ${files.map(x => esc(x.name)).join(', ')}</p>` : ''}
+<p><a href="${appUrl}">Abrir Feedback en la app</a></p>
+</div>`;
+  await sendAsMailbox({ to, subject: `Nuevo feedback (${area} · ${f.company}): ${f.title}`.slice(0, 200), html, attachments });
+}
+
 export async function notifyResolved(f: Feedback) {
   const file = f.hasPdf ? await readPdf(f.id) : null;
   const area = f.area === 'ocr' ? 'OCR' : 'Bank';

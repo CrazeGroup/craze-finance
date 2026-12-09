@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { getSession } from '@/lib/auth';
-import { getFeedback, listFeedback, notifyResolved, saveFeedback, saveImage, savePdf, type Feedback, type FeedbackStatus } from '@/lib/feedback';
+import { getFeedback, listFeedback, notifyNew, notifyResolved, saveFeedback, saveImage, savePdf, type Feedback, type FeedbackStatus } from '@/lib/feedback';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -43,9 +43,18 @@ export async function POST(req: Request) {
     const pdf = form.get('pdf');
     const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
     const hasPdf = pdf instanceof File && pdf.size > 0 && pdf.size <= 4 * 1024 * 1024;
-    if (hasPdf) await savePdf(id, Buffer.from(await (pdf as File).arrayBuffer()));
+    const files: { name: string; type: string; data: Buffer }[] = [];
+    if (hasPdf) {
+      const data = Buffer.from(await (pdf as File).arrayBuffer());
+      await savePdf(id, data);
+      files.push({ name: (pdf as File).name, type: fileTypeOf(pdf as File), data });
+    }
     const imgs = form.getAll('images').filter((x): x is File => x instanceof File && x.size > 0 && x.size <= 2 * 1024 * 1024 && /^image\//.test(x.type)).slice(0, 6);
-    for (let n = 0; n < imgs.length; n++) await saveImage(id, n, imgs[n].type, Buffer.from(await imgs[n].arrayBuffer()));
+    for (let n = 0; n < imgs.length; n++) {
+      const data = Buffer.from(await imgs[n].arrayBuffer());
+      await saveImage(id, n, imgs[n].type, data);
+      files.push({ name: imgs[n].name || `captura-${n + 1}.png`, type: imgs[n].type, data });
+    }
     const f: Feedback = {
       id, at: new Date().toISOString(), by: await user(), company: (await cookies()).get('craze_selected_company')?.value || 'CRAZE',
       area, kind, title: String(data.title || '').slice(0, 300), message,
@@ -54,7 +63,10 @@ export async function POST(req: Request) {
       images: imgs.length ? imgs.map(x => ({ name: x.name, type: x.type })) : undefined, status: 'pending',
     };
     await saveFeedback(f);
-    return NextResponse.json({ ok: true, id });
+    // Aviso por correo de cada feedback manual (las correcciones automáticas al enviar solo van al resumen diario)
+    let notifyError = '';
+    if (kind === 'manual') await notifyNew(f, new URL('/feedback', req.url).toString(), files).catch(e => { notifyError = e.message; console.error('Feedback notify:', e.message); });
+    return NextResponse.json({ ok: true, id, ...(notifyError ? { notifyError } : {}) });
   } catch (error: any) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
