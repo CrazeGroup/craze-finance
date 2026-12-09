@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { getDocumentProxy, extractText } from 'unpdf';
 import { bcFetchAll, BcContext, odataUrl } from '@/lib/bcClient';
 import { wolffstoreRules } from '@/lib/ocrWolffstore';
@@ -109,7 +110,8 @@ const ISO_CURRENCIES = ['AED', 'AUD', 'BGN', 'BRL', 'CAD', 'CLP', 'COP', 'CZK', 
 export function detectCurrency(text: string) {
   const count = (re: RegExp) => (text.match(re) || []).length;
   const scores: [string, number][] = [
-    ['EUR', count(/\bEUR\b|€/g)], ['USD', count(/\bUSD\b|US\$/g)], ['GBP', count(/\bGBP\b|£/g)],
+    // "$8.22" también es USD (3CG Dimetyd: importes solo con $, y "EUR 50.48" en el texto de la línea); no C$/A$/HK$/S$
+    ['EUR', count(/\bEUR\b|€/g)], ['USD', count(/\bUSD\b|US\$|(?<![A-Za-z])\$\s?\d/g)], ['GBP', count(/\bGBP\b|£/g)],
     ['CHF', count(/\bCHF\b/g)], ['CNY', count(/\bCNY\b|\bRMB\b/g)],
     // Las demás (MOP, AED, HKD…): solo junto a un importe ("71,00 MOP", "MOP 71.00"), para no confundir palabras
     ...ISO_CURRENCIES.map(c => [c, count(new RegExp(`\\d[.,]\\d{2}\\s?${c}\\b|\\b${c}\\s?\\d[\\d.,]*[.,]\\d{2}`, 'g'))] as [string, number]),
@@ -366,13 +368,33 @@ const MONTHS: Record<string, string> = {
 };
 // Fechas: 2026-10-24, 24.10.2026, 24/10/26, 24-OCT-26, 24 Aug 2026, Aug 24, 2026
 const DATE_RE = /\d{4}-\d{2}-\d{2}|\d{1,2}[./]\d{1,2}[./]\d{2,4}|\d{1,2}-\d{1,2}-\d{4}|\d{1,2}[ -][A-Za-zä]{3,9}\.?[ -]\d{2,4}|[A-Za-z]{3,9}\.? \d{1,2},? \d{4}/g;
+// Fechas americanas M/D/A (3CG Dimetyd LLC: "Invoice Date: 11/30/2026", feedback 09.12.2026): el documento entero se
+// lee como M/D/A cuando alguna fecha con barras solo cabe así (segundo número > 12) y ninguna es D/M/A sin duda. Se
+// decide una vez por documento (setDocDates en processPdf / learnFields) porque dates() lee trozos del texto
+const usDates = new AsyncLocalStorage<boolean>();
+export function isMdyText(text: string) {
+  let mdy = false, dmy = false;
+  for (const m of text.matchAll(/(?<![\d./])(\d{1,2})\/(\d{1,2})\/(?:\d{4}|\d{2})(?![\d/])/g)) {
+    if (+m[1] <= 12 && +m[2] > 12 && +m[2] <= 31) mdy = true;
+    if (+m[1] > 12 && +m[1] <= 31 && +m[2] <= 12) dmy = true;
+  }
+  return mdy && !dmy;
+}
+export const setDocDates = (text: string) => usDates.enterWith(isMdyText(text));
 function parseDate(s: string) {
   let m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (m) return `${m[1]}-${m[2]}-${m[3]}`;
   // "28-11-2026" (Amazon Ads UK): con guiones solo con el año de 4 cifras
   m = s.match(/^(\d{1,2})[./](\d{1,2})[./](\d{2,4})$/) || s.match(/^(\d{1,2})-(\d{1,2})-(\d{4})$/);
   if (m && s.includes('-') && (+m[2] > 12 || +m[1] > 31)) m = null;
-  if (m) return `${m[3].length === 2 ? '20' + m[3] : m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  if (m) {
+    let [d, mo] = [+m[1], +m[2]];
+    // Con barras: M/D/A en un documento americano, o cuando solo cabe así ("11/30/2026")
+    if (s.includes('/') && (usDates.getStore() || (mo > 12 && d <= 12))) [d, mo] = [mo, d];
+    // Nunca una fecha imposible: BC rechaza '2026-30-11'
+    if (mo < 1 || mo > 12 || d < 1 || d > 31) return '';
+    return `${m[3].length === 2 ? '20' + m[3] : m[3]}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  }
   m = s.match(/^(\d{1,2})[ -]([A-Za-zä]{3})[A-Za-zä]*\.?[ -](\d{2,4})$/);
   if (m && MONTHS[m[2].toLowerCase()]) return `${m[3].length === 2 ? '20' + m[3] : m[3]}-${MONTHS[m[2].toLowerCase()]}-${m[1].padStart(2, '0')}`;
   m = s.match(/^([A-Za-z]{3})[A-Za-z]*\.? (\d{1,2}),? (\d{4})$/);
@@ -1079,6 +1101,7 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
   const ocr = scanned && !!ocrText && ocrText.replace(/\s/g, '').length >= 20;
   if (ocr) { text = ocrText!.replace(/[ \t]+/g, ' ').trim(); warnings.push('PDF without text: read from the image with OCR (Tesseract). Check the date, invoice no. and amounts.'); }
   else if (scanned) { text = ''; warnings.push(ocrText == null ? 'Scanned PDF (no text): it cannot be read. Choose the vendor and enter the data manually.' : 'Scanned PDF: OCR (Tesseract) did not extract readable text. Choose the vendor and enter the data manually.'); }
+  setDocDates(text);
   const ids = [...new Set([...identifiers(text), ...(einv ? eInvoiceIds(einv.invoice) : [])])];
   const currency = einv?.invoice.currency || detectCurrency(text);
   const candidates = text ? await matchVendors(ctx, text, ids, currency) : [];
@@ -1406,6 +1429,7 @@ export function fieldHelpFor(s: OcrSuggestion | null, text: string, history: His
 export async function learnFields(company: string, vendor: string, text: string, invoiceNo: string, invoiceDate: string) {
   const t = flat(text || '');
   if (!t || !vendor) return;
+  setDocDates(t);
   const found: { invoiceNo?: string; invoiceDate?: string } = {};
   // Etiquetas en columna: se aprende la etiqueta del mismo puesto
   const cols = columnPairs(t);
