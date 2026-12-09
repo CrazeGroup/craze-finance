@@ -260,26 +260,30 @@ async function bcGet(ctx: BcContext, url: string) {
   return res.json();
 }
 
-// Últimas facturas registradas del proveedor con sus líneas, y el texto del PDF adjunto de hasta 3 con líneas distintas
-export async function vendorHistory(ctx: BcContext, vendor: string) {
-  const data = await bcGet(ctx, odataUrl(`${ctx.apiBase}/purchaseInvoices`, {
-    $filter: `vendorNumber eq '${q(vendor)}' and status ne 'Draft' and status ne 'Canceled'`,
+// Últimas facturas registradas del proveedor con sus líneas, y el texto del PDF adjunto de hasta 3 con líneas distintas.
+// credit = sus abonos registrados (Purchase Credit Memos, sin los Corrective, que son anulaciones de BC con las líneas
+// de la factura): un abono se propone como los abonos del proveedor, no como sus facturas (RaumSystem: facturas de
+// almacenaje en AA-00080, sus Gutschriften en AA-00126, feedback 09.12.2026)
+export async function vendorHistory(ctx: BcContext, vendor: string, credit = false) {
+  const data = await bcGet(ctx, odataUrl(`${ctx.apiBase}/${credit ? 'purchaseCreditMemos' : 'purchaseInvoices'}`, {
+    $filter: `vendorNumber eq '${q(vendor)}' and status ne 'Draft' and status ne 'Canceled'${credit ? " and status ne 'Corrective'" : ''}`,
     $orderby: 'postingDate desc', $top: '30',
   }));
   // La más reciente primero por nº de documento (BC lo numera al registrar; la fecha de registro puede ser anterior):
   // la forma de registrarlas va mejorando y la última es el modelo
-  const raw: any[] = (data.value || []).sort((a: any, b: any) => b.number.localeCompare(a.number, undefined, { numeric: true })).slice(0, 15);
+  const raw: any[] = (data.value || []).map((i: any) => credit ? { ...i, vendorInvoiceNumber: i.vendorCreditMemoNumber, invoiceDate: i.creditMemoDate } : i)
+    .sort((a: any, b: any) => b.number.localeCompare(a.number, undefined, { numeric: true })).slice(0, 15);
   if (!raw.length) return { history: [] as HistoryInvoice[], examples: [] as { number: string; text: string }[] };
   // Líneas de Posted Purchase Invoice Lines y Posting Description = descripción del movimiento de proveedor
   // (la cabecera registrada no la publica)
   const oldest = raw.map(i => i.postingDate as string).sort()[0];
   const [lines, entries] = await Promise.all([
-    bcFetchAll(odataUrl(`${ctx.customApiBase}/purchInvLines`, {
+    bcFetchAll(odataUrl(`${ctx.customApiBase}/${credit ? 'purchCrMemoLines' : 'purchInvLines'}`, {
       $filter: raw.map(i => `documentNo eq '${q(i.number)}'`).join(' or '),
       $select: 'documentNo,lineNo,type,no,description,description2,quantity,directUnitCost,vatProdPostingGroup',
     }), ctx.token),
     bcFetchAll(odataUrl(`${ctx.customApiBase}/vendorLedgerEntries`, {
-      $filter: `vendorNo eq '${q(vendor)}' and documentType eq 'Invoice' and postingDate ge ${oldest}`, $select: 'documentNo,description',
+      $filter: `vendorNo eq '${q(vendor)}' and documentType eq '${credit ? 'Credit Memo' : 'Invoice'}' and postingDate ge ${oldest}`, $select: 'documentNo,description',
     }), ctx.token).catch(() => []),
   ]);
   const linesBy = new Map<string, any[]>();
@@ -301,7 +305,7 @@ export async function vendorHistory(ctx: BcContext, vendor: string) {
   const examples = (await Promise.all(picks.map(async i => {
     try {
       const atts = (await bcGet(ctx, odataUrl(`${ctx.apiBase}/documentAttachments`, {
-        $filter: `parentType eq 'Purchase Invoice' and parentId eq ${i.id}`, $select: 'id,fileName',
+        $filter: `parentType eq '${credit ? 'Purchase Credit Memo' : 'Purchase Invoice'}' and parentId eq ${i.id}`, $select: 'id,fileName',
       }))).value || [];
       const pdf = atts.find((a: any) => /\.pdf$/i.test(a.fileName));
       if (!pdf) return null;
@@ -1129,7 +1133,11 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
     warnings.push(`Uncertain vendor: ${candidates[1].number} ${candidates[1].name} also fits. Check it.`);
   }
 
-  let { history, examples } = vendor ? await vendorHistory(ctx, vendor.number) : { history: [] as HistoryInvoice[], examples: [] as { number: string; text: string }[] };
+  // Un abono toma como modelo los abonos registrados del proveedor; sin ninguno, sus facturas
+  const creditDoc = einv ? einv.invoice.creditNote : !!text && isCreditNote(text);
+  const creditHistory = vendor && creditDoc ? await vendorHistory(ctx, vendor.number, true).catch(() => null) : null;
+  let { history, examples } = creditHistory?.history.length ? creditHistory
+    : vendor ? await vendorHistory(ctx, vendor.number) : { history: [] as HistoryInvoice[], examples: [] as { number: string; text: string }[] };
   // Amazon sin facturas propias (una sucursal nueva: Amazon EU SARL (PL)): las de otras sucursales de Amazon como
   // modelo, porque sus facturas y debit notes son iguales. El VAT Bus. Posting Group sigue siendo el del proveedor
   const borrowed: string[] = [];
