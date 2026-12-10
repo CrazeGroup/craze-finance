@@ -34,6 +34,8 @@ type Load<T> = { data: T | null; loading: boolean; error: string | null };
 type PurchaseData = { computedAt: string; rows: (string | number)[][]; info: Record<string, [string, string, number?, number?]> };
 // Base de la subida del precio de compra: HAP (UVP) de la ficha (valor de hoy) o Purchase Value (precio del año anterior)
 type PriceBase = 'uvp' | 'prev';
+// Precio de compra ÷ UVP fuera de este rango = UVP de la ficha en otra unidad (display ↔ unidad): fuera de la base UVP
+const UVP_MIN = 0.05, UVP_MAX = 0.6;
 type InventoryMonths = { computedAt: string; rows: (string | number)[][] };
 // Tabla 1 (sobre la venta): envío y producto. Importación y almacenaje van en la tabla 2, sobre el valor de lo importado
 type Agg = { sales: number; shipping: number; product: number };
@@ -344,8 +346,8 @@ export default function CostsIncreasePage() {
   // Con base HAP (UVP) (fijo, de la ficha): subida = Σ unidades × (precio − precio año anterior) ÷ Σ unidades × UVP;
   // nivel = compras ÷ Σ unidades × base. Los artículos sin ese dato en la ficha quedan fuera de esa base.
   type PAgg = { cost: number; units: number; items: number; common: number; p1: number; p0: number; outliers: number;
-    dV: number; bV: number; cV: number; lV: number; lbV: number };
-  const pZero = (): PAgg => ({ cost: 0, units: 0, items: 0, common: 0, p1: 0, p0: 0, outliers: 0, dV: 0, bV: 0, cV: 0, lV: 0, lbV: 0 });
+    dV: number; bV: number; cV: number; lV: number; lbV: number; oddV: number };
+  const pZero = (): PAgg => ({ cost: 0, units: 0, items: 0, common: 0, p1: 0, p0: 0, outliers: 0, dV: 0, bV: 0, cV: 0, lV: 0, lbV: 0, oddV: 0 });
   const purchAgg = useMemo(() => {
     const d = purch.data;
     const out: Record<number, Record<string, PAgg>> = {};
@@ -379,7 +381,10 @@ export default function CostsIncreasePage() {
       out[y] = out[y] || {};
       const a = out[y][bu] = out[y][bu] || pZero();
       a.cost += x.c; a.units += x.q; a.items++;
-      const uvp = Number(d.info[no]?.[2]) || 0;
+      let uvp = Number(d.info[no]?.[2]) || 0;
+      // UVP de la ficha en otra unidad (precio de compra < 5 % o > 60 % del UVP; lo normal es 13–20 %): p. ej. 51702
+      // comprado a 0,68 € con UVP 95,76 € (el del display) o 66720 VE6 a 36,6 € con UVP 29,99 € (el de una unidad)
+      if (uvp > 0 && (x.c / x.q / uvp < UVP_MIN || x.c / x.q / uvp > UVP_MAX)) { a.oddV += x.c; uvp = 0; }
       if (uvp > 0) { a.lV += x.c; a.lbV += x.q * uvp; }
       let prev = byItem.get(`${y - 1}|${no}`);
       if (!prev || prev.q <= 0 || prev.c <= 0) prev = byBase.get(`${y - 1}|${base(no)}`);
@@ -403,6 +408,14 @@ export default function CostsIncreasePage() {
   // Nivel: compras ÷ HAP (UVP), p. ej. el precio de compra es el 19 % del UVP
   const pLevel = (a: PAgg) => (priceBase === 'uvp' && a.lbV ? a.lV / a.lbV : null);
   const baseName = 'HAP (UVP)';
+  // Variación del nivel compras ÷ UVP frente al año anterior (todas las compras con UVP, también artículos nuevos), en pp
+  const pLevelChg = (y: number) => {
+    const bus = BUS.filter(b => sel.has(b));
+    const a = pLevel(pSum(y, bus)), b = pLevel(pSum(y - 1, bus));
+    return a === null || b === null ? null : a - b;
+  };
+  // Subida en puntos del UVP (base fija) o en % (Purchase Value)
+  const fmtChange = (c: number | null) => (c === null ? '–' : priceBase === 'uvp' ? `${c > 0 ? '+' : ''}${num(c * 100, 2)} pp` : `${c > 0 ? '+' : ''}${pct(c * 100, 1)}`);
   const priceSelector = (note: string) => (
     <div className="flex flex-wrap items-center gap-3">
       <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">{t('Price change on')}</span>
@@ -419,7 +432,7 @@ export default function CostsIncreasePage() {
   const pRows: PRow[] = years.map(y => ({ y, a: pSum(y, BUS.filter(b => sel.has(b))) }));
   const pt = useSortable(pRows, {
     y: r => r.y, cost: r => r.a.cost, units: r => r.a.units, items: r => r.a.items,
-    change: r => pChange(r.a), level: r => pLevel(r.a), coverage: r => (r.a.cost ? pCommon(r.a) / r.a.cost : null),
+    change: r => pChange(r.a), level: r => pLevel(r.a), lchg: r => pLevelChg(r.y), coverage: r => (r.a.cost ? pCommon(r.a) / r.a.cost : null),
   });
   const ptBu = useSortable(BUS.filter(b => sel.has(b)), {
     bu: b => buLabel(b), ...Object.fromEntries(years.map(y => [`y${y}`, (b: string) => { const x = purchAgg[y]?.[b]; return x ? pChange(x) : null; }])),
@@ -844,7 +857,7 @@ export default function CostsIncreasePage() {
                   <>
                     {priceSelector(priceBase === 'prev'
                       ? t('change of the purchase price vs its own price of the previous year')
-                      : t('Σ units × (purchase price − previous year price) ÷ Σ units × {base} of the item card (today\'s value, BC keeps no history); items without {base} are left out', { base: baseName }))}
+                      : t('Price change on the HAP (UVP) = Σ units × (purchase price − previous year price) ÷ Σ units × HAP (UVP) of the item card, in points of the HAP (UVP), only items also bought the previous year; Δ purchases ÷ HAP (UVP) = the same ratio with every purchase of the year (also new items) vs the previous year. HAP (UVP) = today\'s value of the card (BC keeps no history); items without it, or whose purchase price is under 5 % or over 60 % of it (HAP (UVP) in another unit), are left out'))}
                     <div className="bg-white rounded-xl border border-gray-200 table-scroll">
                       <table className="w-full text-sm">
                         <thead className="bg-gray-50 border-b border-gray-200">
@@ -855,6 +868,7 @@ export default function CostsIncreasePage() {
                             <pt.SortTh k="items" className={th} right>{t('Items')}</pt.SortTh>
                             <pt.SortTh k="change" className={th} right>{priceBase === 'prev' ? t('Price vs previous year') : t('Price change on the {base}', { base: baseName })}</pt.SortTh>
                             {priceBase !== 'prev' && <pt.SortTh k="level" className={th} right>{t('Purchases ÷ {base}', { base: baseName })}</pt.SortTh>}
+                            {priceBase !== 'prev' && <pt.SortTh k="lchg" className={th} right>{t('Δ purchases ÷ {base} (all items)', { base: baseName })}</pt.SortTh>}
                             <th className={th}>{priceBase === 'prev' ? `${t('Index')} (${years[0]} = 100)` : `${t('Cumulative')} (${years[0]} = 100)`}</th>
                             <pt.SortTh k="coverage" className={th} right>{t('Compared purchases')}</pt.SortTh>
                           </tr>
@@ -868,8 +882,9 @@ export default function CostsIncreasePage() {
                                 <td className={td}>{eur(r.a.cost)}</td>
                                 <td className={td}>{num(r.a.units, 0)}</td>
                                 <td className={td}>{num(r.a.items, 0)}</td>
-                                <td className={`${td} font-semibold ${c !== null && c > 0.0005 ? 'text-[#C0392B]' : c !== null && c < -0.0005 ? 'text-[#2E7D4F]' : ''}`}>{c === null ? '–' : `${c > 0 ? '+' : ''}${pct(c * 100, 1)}`}</td>
-                                {priceBase !== 'prev' && <td className={td} title={t('Purchases of the year ÷ units × {base} of the item card', { base: baseName })}>{(() => { const l = pLevel(r.a); return l === null ? '–' : pct(l * 100, 1); })()}</td>}
+                                <td className={`${td} font-semibold ${c !== null && c > 0.0005 ? 'text-[#C0392B]' : c !== null && c < -0.0005 ? 'text-[#2E7D4F]' : ''}`}>{fmtChange(c)}</td>
+                                {priceBase !== 'prev' && <td className={td} title={t('Purchases of the year ÷ units × {base} of the item card', { base: baseName }) + (r.a.oddV ? ` · ${t('{amount} of purchases left out: HAP (UVP) of the card in another unit', { amount: eur(r.a.oddV) })}` : '')}>{(() => { const l = pLevel(r.a); return l === null ? '–' : pct(l * 100, 1); })()}</td>}
+                                {priceBase !== 'prev' && <td className={td}>{(() => { const l = pLevelChg(r.y), b = pLevel(pSum(r.y - 1, BUS.filter(x => sel.has(x)))); return l === null ? '–' : <span className={l > 0.00005 ? 'text-[#C0392B]' : l < -0.00005 ? 'text-[#2E7D4F]' : ''}>{l > 0 ? '+' : ''}{num(l * 100, 2)} pp{b ? <span className="text-[11px] text-gray-500"> ({l > 0 ? '+' : ''}{num((l / b) * 100, 1)} %)</span> : null}</span>; })()}</td>}
                                 <td className={td}>{num(pIndex(r.y), 1)}</td>
                                 <td className={td} title={t('Share of the purchases of the year in items also bought the previous year')}>{r.a.cost ? pct((pCommon(r.a) / r.a.cost) * 100, 0) : '–'}</td>
                               </tr>
@@ -893,7 +908,7 @@ export default function CostsIncreasePage() {
                               {years.map(y => {
                                 const x = purchAgg[y]?.[b]; const c = x ? pChange(x) : null;
                                 return <td key={y} className={`${td} ${c !== null && c > 0.0005 ? 'text-[#C0392B]' : c !== null && c < -0.0005 ? 'text-[#2E7D4F]' : ''}`}
-                                  title={x ? `${t('Purchases')} ${eur(x.cost)} · ${t('Compared purchases')} ${x.cost ? pct((pCommon(x) / x.cost) * 100, 0) : '–'}` : ''}>{c === null ? '–' : `${c > 0 ? '+' : ''}${pct(c * 100, 1)}`}</td>;
+                                  title={x ? `${t('Purchases')} ${eur(x.cost)} · ${t('Compared purchases')} ${x.cost ? pct((pCommon(x) / x.cost) * 100, 0) : '–'}` : ''}>{fmtChange(c)}</td>;
                               })}
                             </tr>
                           ))}

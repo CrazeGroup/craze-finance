@@ -326,7 +326,7 @@ const tok = (v: string) => (v.toUpperCase().match(/[A-Z]+|\d+/g) || []).sort().j
 export async function importData(ctx: BcContext, company: string, force = false): Promise<ImportData> {
   const file = await cogsRows();
   if (!file) return { computedAt: new Date().toISOString(), file: null, containers: [], unmatchedInvoices: [], zollFactor: null };
-  return cached(`costsIncreaseImport6:${company}:${file.uploadedAt}`, 24 * HOUR, () => computeImport(ctx, file), force, { refreshAfterMs: 12 * HOUR });
+  return cached(`costsIncreaseImport7:${company}:${file.uploadedAt}`, 24 * HOUR, () => computeImport(ctx, file), force, { refreshAfterMs: 12 * HOUR });
 }
 
 async function computeImport(ctx: BcContext, file: CogsFile): Promise<ImportData> {
@@ -427,7 +427,9 @@ async function computeImport(ctx: BcContext, file: CogsFile): Promise<ImportData
     const bu = bus.get(s(l.no)) || '';
     d.set(bu, (d.get(bu) || 0) + Math.abs(n(l.amount)));
     const uvp = uvpOf.get(s(l.no)) || 0;
-    if (uvp > 0 && n(l.quantityBase)) {
+    // UVP en otra unidad (precio de compra < 5 % o > 60 % del UVP, p. ej. 51702 a 0,68 € con UVP 95,76 €): sin UVP
+    const ratio = uvp > 0 && n(l.quantityBase) ? Math.abs(n(l.amount)) / Math.abs(n(l.quantityBase)) / uvp : 0;
+    if (uvp > 0 && n(l.quantityBase) && ratio >= 0.05 && ratio <= 0.6) {
       if (!docUvp.has(no)) docUvp.set(no, new Map());
       const u = docUvp.get(no)!; const x = u.get(bu) || [0, 0];
       x[0] += Math.abs(n(l.amount)); x[1] += Math.abs(n(l.quantityBase)) * uvp;
