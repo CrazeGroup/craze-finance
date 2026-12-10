@@ -688,17 +688,20 @@ async function computeStorage(ctx: BcContext): Promise<StorageData> {
 export type PurchaseData = {
   computedAt: string;
   rows: (string | number)[][];                     // [YYYY-MM, artículo, unidades, coste]
-  info: Record<string, [string, string]>;          // artículo → [descripción, BU]
+  info: Record<string, [string, string, number]>;   // artículo → [descripción, BU, UVP] (HAP; ficha de hoy)
 };
 
 export async function purchaseData(ctx: BcContext, company: string, force = false): Promise<PurchaseData> {
-  return cached(`costsIncreasePurch1:${company}`, 24 * HOUR, async () => {
-    const [ile, bus, names] = await Promise.all([
+  return cached(`costsIncreasePurch2:${company}`, 24 * HOUR, async () => {
+    const [ile, bus, names, cards] = await Promise.all([
       bcFetchByEntryRanges(`${ctx.odataCompanyBase}/Item_Ledger_Entries_Excel`, ctx.token, 'Entry_No',
         'Entry_No,Posting_Date,Item_No,Quantity,Cost_Amount_Actual', `Entry_Type eq 'Purchase' and Posting_Date ge ${FIRST_YEAR - 1}-01-01`, 12, 180_000),
       itemBus(ctx),
       bcFetchAll(odataUrl(`${ctx.apiBase}/items`, { $select: 'number,displayName' }), ctx.token, 120_000),
+      // UVP (precio de venta recomendado, HAP; campo UVP de la ficha; sin histórico en BC: el de hoy)
+      bcFetchAll(odataUrl(`${ctx.customApiBase}/items`, { $select: 'no,uvp' }), ctx.token, 120_000),
     ]);
+    const uvpOf = new Map(cards.map((i: any) => [s(i.no), n(i.uvp)] as [string, number]));
     const acc = new Map<string, { q: number; c: number }>();
     for (const e of ile) {
       const k = `${s(e.Posting_Date).substring(0, 7)}|${s(e.Item_No)}`;
@@ -707,10 +710,10 @@ export async function purchaseData(ctx: BcContext, company: string, force = fals
       acc.set(k, x);
     }
     const nameOf = new Map(names.map((i: any) => [s(i.number), s(i.displayName)]));
-    const info: Record<string, [string, string]> = {};
+    const info: Record<string, [string, string, number]> = {};
     const rows = [...acc.entries()].filter(([, x]) => x.q || x.c).map(([k, x]) => {
       const [ym, no] = k.split('|');
-      info[no] = info[no] || [nameOf.get(no) || '', bus.get(no) || ''];
+      info[no] = info[no] || [nameOf.get(no) || '', bus.get(no) || '', uvpOf.get(no) || 0];
       return [ym, no, Math.round(x.q * 1000) / 1000, r2(x.c)];
     });
     return { computedAt: new Date().toISOString(), rows, info };

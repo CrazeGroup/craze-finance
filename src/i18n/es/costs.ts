@@ -144,5 +144,12 @@ const costs: Record<string, string> = {
   "Invoices = sales invoices of the method (credit memos reduce the sales but do not count as invoices; an invoice with several Business Units is split by their sales). Averages and € per € invoiced only with the invoices that have a logistic cost; \"Without logistic cost\" = invoices with no shipment linked in Logistic Cost (amber when more than 10 %). Pallets and € / pallet from Logistic Cost.": "Facturas = facturas de venta del método (los abonos restan venta pero no cuentan como factura; una factura con varias Business Units se reparte según su venta). Medias y € por € facturado solo con las facturas que tienen coste logístico; \"Sin coste logístico\" = facturas sin ningún envío enlazado en Logistic Cost (ámbar si son más del 10 %). Pallets y € / pallet de Logistic Cost.",
   "Too few invoices with logistic cost for an average": "Muy pocas facturas con coste logístico para hacer una media",
   "few data": "pocos datos",
+  "Price change on": "Subida del precio sobre",
+  "change of the purchase price vs its own price of the previous year": "variación del precio de compra frente a su propio precio del año anterior",
+  "Σ units × (purchase price − previous year price) ÷ Σ units × {base} of the item card (today's value, BC keeps no history); items without {base} are left out": "Σ unidades × (precio de compra − precio del año anterior) ÷ Σ unidades × {base} de la ficha del artículo (valor de hoy, BC no guarda histórico); los artículos sin {base} quedan fuera",
+  "Price change on the {base}": "Subida sobre el {base}",
+  "Purchases ÷ {base}": "Compras ÷ {base}",
+  "Purchases of the year ÷ units × {base} of the item card": "Compras del año ÷ unidades × {base} de la ficha del artículo",
+  "Cumulative": "Acumulado",
 };
 export default costs;
