@@ -813,6 +813,7 @@ export function propose(text: string, history: HistoryInvoice[], examples: Examp
 // Proveedor común de los tickets de cada empresa: se propone cuando el emisor no se reconoce (feedback 10.12.2026,
 // Ramon: casi todos los tickets de Iberia van ahí salvo los de proveedores propios: Viena, El Corte Inglés, Sushi21…)
 const TICKETS_VENDOR: Record<string, string> = { 'Craze Iberia SL': 'VE-00078' };
+const TICKETS_MIN_INVOICES = 3;
 const LEGAL_END = /\s(?:S\.?L\.?U?|S\.?A\.?U?|S\.?C\.?P\.?|GmbH|AG|KG|Ltd\.?|SARL|S\.?r\.?l\.?|B\.?V\.?|Inc\.?)\.?$/i;
 const STREET = /\b(carrer|calle|c\/|avda|avinguda|avenida|plaza|pla[çc]a|passeig|paseo|ronda|strasse|straße|str\.|gasse|weg|platz|rue|road|street|via|cam[ií])\b/i;
 const NOT_MERCHANT = /(factura|ticket|rechnung|receipt|cardholder|buchung|simplificada|original|recibo|quittung|beleg|invoice|gracias|danke|thank|www\.|@|craze)/i;
@@ -1238,10 +1239,14 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
   // desconocido: eso es una factura de un proveedor por dar de alta
   const ticketsVendor = !vendorNo && text && !unknownVat ? TICKETS_VENDOR[ctx.companyName] : undefined;
   let ticketFallback = false;
-  if (ticketsVendor && (!vendor || (nameOnly(vendor as VendorCandidate) && partialName(vendor as VendorCandidate)))) {
+  // También cuando el nombre coincide entero pero sin ningún identificador y el proveedor casi no factura (< 3 facturas en
+  // el último año): solo van a su propio proveedor los emisores claros o que se repiten (regla del usuario 10.12.2026)
+  const rareName = (c: VendorCandidate) => nameOnly(c) && (c.invoices || 0) < TICKETS_MIN_INVOICES;
+  if (ticketsVendor && ticketsVendor !== vendor?.number && (!vendor || (nameOnly(vendor as VendorCandidate) && partialName(vendor as VendorCandidate)) || rareName(vendor as VendorCandidate))) {
     const tv = await vendorByNumber(ctx, ticketsVendor);
     if (tv) {
-      const partial = vendor ? `; ${vendor.number} ${vendor.name} only shares part of the name` : '';
+      const partial = !vendor ? '' : partialName(vendor as VendorCandidate) ? `; ${vendor.number} ${vendor.name} only shares part of the name`
+        : `; ${vendor.number} ${vendor.name} matches only by name and has few invoices (${(vendor as VendorCandidate).invoices || 0} in the last year)`;
       warnings.push(`Issuer not recognised as a vendor: proposed ${tv.number} ${tv.name}, the vendor for tickets in ${ctx.companyName}${partial}. Change it if the issuer is a vendor in BC.`);
       vendor = { ...tv, reasons: ['default vendor for tickets'] };
       ticketFallback = true;
