@@ -860,7 +860,8 @@ export default function CostsIncreasePage() {
                     {priceSelector(priceBase === 'prev'
                       ? t('change of the purchase price vs its own price of the previous year')
                       : t('Purchases ÷ HAP (UVP) = what every purchase of the year costs for each € of HAP (UVP) (purchases ÷ units × HAP (UVP) of the item card), also new items; Δ = its % change vs the previous year (pp in the tooltip). HAP (UVP) = today\'s value of the card (BC keeps no history); items without it, or whose purchase price is under 5 % or over 60 % of it (HAP (UVP) in another unit), are left out'))}
-                    <div className="bg-white rounded-xl border border-gray-200 table-scroll">
+                    {/* Con HAP (UVP) solo tiene 3 columnas: tabla estrecha (petición del usuario) */}
+                    <div className={`bg-white rounded-xl border border-gray-200 table-scroll ${priceBase === 'uvp' ? 'max-w-2xl' : ''}`}>
                       <table className="w-full text-sm">
                         <thead className="bg-gray-50 border-b border-gray-200">
                           <tr>
