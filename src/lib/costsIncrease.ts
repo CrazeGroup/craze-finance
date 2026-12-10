@@ -308,6 +308,8 @@ export type ImportContainer = {
   bu: Record<string, number>;              // BU → parte (suma 1)
   alloc: 'items' | 'mix';                   // por los artículos de sus facturas, o con el mix de BU del mes
   invoices: number; matched: number;        // facturas de Goods y cuántas se han encontrado en BC
+  // Valor a HAP (UVP): BU → [Σ cantidad × UVP de la ficha, goods que cubre] (líneas de artículo con UVP de sus facturas)
+  uvp?: Record<string, [number, number]>;
 };
 export type ImportData = {
   computedAt: string; file: { name: string; uploadedAt: string; by: string } | null;
@@ -324,7 +326,7 @@ const tok = (v: string) => (v.toUpperCase().match(/[A-Z]+|\d+/g) || []).sort().j
 export async function importData(ctx: BcContext, company: string, force = false): Promise<ImportData> {
   const file = await cogsRows();
   if (!file) return { computedAt: new Date().toISOString(), file: null, containers: [], unmatchedInvoices: [], zollFactor: null };
-  return cached(`costsIncreaseImport5:${company}:${file.uploadedAt}`, 24 * HOUR, () => computeImport(ctx, file), force, { refreshAfterMs: 12 * HOUR });
+  return cached(`costsIncreaseImport6:${company}:${file.uploadedAt}`, 24 * HOUR, () => computeImport(ctx, file), force, { refreshAfterMs: 12 * HOUR });
 }
 
 async function computeImport(ctx: BcContext, file: CogsFile): Promise<ImportData> {
@@ -369,15 +371,17 @@ async function computeImport(ctx: BcContext, file: CogsFile): Promise<ImportData
   };
   const allInvNos = new Set<string>();
   for (const c of list) for (const k of c.invs.keys()) for (const [x] of keysOf(k)) allInvNos.add(x);
-  const [headers, bus, tariffs] = await Promise.all([
+  const [headers, bus, cardsT] = await Promise.all([
     bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/Posted_Purchase_Invoice_Excel`, {
       $filter: `Posting_Date ge ${addDays(`${FIRST_YEAR - 1}-01-01`, -150)}`, $select: 'No,Vendor_Invoice_No,Buy_from_Vendor_Name',
     }), ctx.token, 180_000),
     itemBus(ctx),
     // % de arancel de la ficha del artículo (algún valor viene como fracción: 0.065 = 6,5 %)
-    bcFetchAll(odataUrl(`${ctx.customApiBase}/items`, { $select: 'no,tariff' }), ctx.token, 120_000)
-      .then(rows => new Map(rows.map((i: any) => { const t = n(i.tariff); return [s(i.no), t > 0 && t < 0.3 ? t * 100 : t] as [string, number]; }))),
+    // y UVP (HAP) de la ficha, para valorar la mercancía a precio de venta recomendado
+    bcFetchAll(odataUrl(`${ctx.customApiBase}/items`, { $select: 'no,tariff,uvp' }), ctx.token, 120_000),
   ]);
+  const tariffs = new Map(cardsT.map((i: any) => { const t = n(i.tariff); return [s(i.no), t > 0 && t < 0.3 ? t * 100 : t] as [string, number]; }));
+  const uvpOf = new Map(cardsT.map((i: any) => [s(i.no), n(i.uvp)] as [string, number]));
   const byVendorInv = new Map<string, { no: string; vendor: string }[]>();
   for (const h of headers) {
     for (const [k] of keysOf(s(h.Vendor_Invoice_No))) {
@@ -405,12 +409,13 @@ async function computeImport(ctx: BcContext, file: CogsFile): Promise<ImportData
   const lines: any[] = [];
   for (let i = 0; i < batches.length; i += 8) {
     const res = await Promise.all(batches.slice(i, i + 8).map(b => bcFetchAll(odataUrl(`${ctx.customApiBase}/purchInvLines`, {
-      $filter: b.map(no => `documentNo eq '${no.replace(/'/g, "''")}'`).join(' or '), $select: 'documentNo,type,no,amount',
+      $filter: b.map(no => `documentNo eq '${no.replace(/'/g, "''")}'`).join(' or '), $select: 'documentNo,type,no,amount,quantityBase',
     }), ctx.token, 120_000)));
     lines.push(...res.flat());
   }
   const docShares = new Map<string, Map<string, number>>();   // factura de compra → BU → importe
   const docDuty = new Map<string, { amount: number; duty: number }>();   // factura → importe y arancel teórico
+  const docUvp = new Map<string, Map<string, [number, number]>>();     // factura → BU → [importe con UVP, cantidad × UVP]
   for (const l of lines) {
     if (!/item/i.test(s(l.type)) || !n(l.amount)) continue;
     const no = s(l.documentNo);
@@ -421,12 +426,20 @@ async function computeImport(ctx: BcContext, file: CogsFile): Promise<ImportData
     const d = docShares.get(no)!;
     const bu = bus.get(s(l.no)) || '';
     d.set(bu, (d.get(bu) || 0) + Math.abs(n(l.amount)));
+    const uvp = uvpOf.get(s(l.no)) || 0;
+    if (uvp > 0 && n(l.quantityBase)) {
+      if (!docUvp.has(no)) docUvp.set(no, new Map());
+      const u = docUvp.get(no)!; const x = u.get(bu) || [0, 0];
+      x[0] += Math.abs(n(l.amount)); x[1] += Math.abs(n(l.quantityBase)) * uvp;
+      u.set(bu, x);
+    }
   }
 
   // Reparto por BU de cada contenedor
   const unmatched: string[] = [];
   const out: ImportContainer[] = list.map(c => {
     const acc = new Map<string, number>();
+    const uv = new Map<string, [number, number]>();
     let matched = 0, duty = 0, dutyGoods = 0;
     for (const [k, v] of c.invs) {
       // La primera candidata con líneas de artículo (p. ej. una factura repetida con punto al final sin líneas)
@@ -436,7 +449,13 @@ async function computeImport(ctx: BcContext, file: CogsFile): Promise<ImportData
       const tot = sum(d);
       if (!d || !tot) { unmatched.push(k); continue; }
       matched++;
-      for (const [bu, x] of d) acc.set(bu, (acc.get(bu) || 0) + Math.abs(v.goods) * (x / tot));
+      for (const [bu, x] of d) {
+        const g = Math.abs(v.goods) * (x / tot);
+        acc.set(bu, (acc.get(bu) || 0) + g);
+        // Parte de esos goods con UVP (por el importe de las líneas con UVP) y su valor a UVP (misma proporción)
+        const u = docUvp.get(no!)?.get(bu);
+        if (u && u[0] > 0 && x > 0) { const cov = g * Math.min(1, u[0] / x); const w = uv.get(bu) || [0, 0]; w[0] += cov * (u[1] / u[0]); w[1] += cov; uv.set(bu, w); }
+      }
       const dd = docDuty.get(no!);
       if (dd?.amount) { duty += Math.abs(v.goods) * (dd.duty / dd.amount); dutyGoods += Math.abs(v.goods); }
     }
@@ -448,6 +467,7 @@ async function computeImport(ctx: BcContext, file: CogsFile): Promise<ImportData
       id: c.id, month: c.month, goods: r2(c.goods), costs: c.costs, est: {}, dutyCalc: dutyCalc === null ? null : r2(dutyCalc),
       bu: tot ? Object.fromEntries([...acc.entries()].map(([bu, x]) => [bu, x / tot])) : {},
       alloc: tot ? 'items' : 'mix', invoices: c.invs.size, matched,
+      uvp: Object.fromEntries([...uv.entries()].map(([bu, [a, b]]) => [bu, [r2(a), r2(b)]])),
     } as ImportContainer;
   });
 

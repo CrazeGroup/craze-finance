@@ -27,6 +27,7 @@ type StorageData = {
 type Container = {
   id: string; month: string; goods: number; costs: Record<Comp, number>; est: Partial<Record<Comp, string>>;
   bu: Record<string, number>; alloc: 'items' | 'mix'; invoices: number; matched: number; dutyCalc?: number | null;
+  uvp?: Record<string, [number, number]>;   // BU → [valor a HAP (UVP), goods que cubre]
 };
 type ImportData = { computedAt: string; file: { name: string; uploadedAt: string; by: string } | null; containers: Container[]; unmatchedInvoices: string[]; zollFactor?: number | null };
 type Load<T> = { data: T | null; loading: boolean; error: string | null };
@@ -255,8 +256,13 @@ export default function CostsIncreasePage() {
     zoll: c => c.costs.zoll, serviceLog: c => c.costs.serviceLog, total: c => ctot(c), pct: c => (c.goods ? ctot(c) / c.goods : null),
     bu: c => Object.entries(c.bu).sort((a, b) => b[1] - a[1])[0]?.[0] || '', matched: c => (c.invoices ? c.matched / c.invoices : null),
   });
-  // Coste de importación sobre el valor del contenedor: por año de llegada (CONTAINER DATE) y BU, con el desglose
-  type ImpVal = { goods: number; n: number } & Record<Comp, number>;
+  // Base de las subidas / del coste de importación: HAP (UVP) de la ficha o Purchase Value (lo que se pagó)
+  const [priceBase, setPriceBase] = useState<PriceBase>('uvp');
+  useEffect(() => { const v = store.get('costsIncrease:priceBase'); if (v === 'prev' || v === 'uvp') setPriceBase(v); }, []);
+  const changePriceBase = (v: PriceBase) => { setPriceBase(v); store.set('costsIncrease:priceBase', v); };
+  // Coste de importación sobre el valor del contenedor: por año de llegada (CONTAINER DATE) y BU, con el desglose.
+  // uvp / ucov: valor a HAP (UVP) de la parte de los goods con UVP en sus líneas y los goods que cubre
+  type ImpVal = { goods: number; n: number; uvp: number; ucov: number } & Record<Comp, number>;
   const impVal = useMemo(() => {
     const out: Record<number, Record<string, ImpVal>> = {};
     for (const c of imp.data?.containers || []) {
@@ -265,8 +271,11 @@ export default function CostsIncreasePage() {
       for (const [b0, x] of Object.entries(c.bu)) {
         const bu = BUS.includes(b0 as any) ? b0 : '';
         out[y] = out[y] || {};
-        const a = out[y][bu] = out[y][bu] || { goods: 0, n: 0, container: 0, import: 0, zoll: 0, serviceLog: 0 };
+        const a = out[y][bu] = out[y][bu] || { goods: 0, n: 0, uvp: 0, ucov: 0, container: 0, import: 0, zoll: 0, serviceLog: 0 };
         a.goods += Math.max(0, c.goods) * x; a.n += x;
+        // Valor a UVP del contenedor en esta BU (ya en valor absoluto, no por la parte x)
+        const u = c.uvp?.[b0];
+        if (u && c.goods > 0) { a.uvp += u[0]; a.ucov += u[1]; }
         for (const k of COMPS) a[k] += c.costs[k] * x;
       }
     }
@@ -287,12 +296,16 @@ export default function CostsIncreasePage() {
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stor.data, fromM, toM, sales, byPallet]);
-  type T2 = ImpVal & { storage: number };
+  // base = denominador: goods (Purchase Value) o goods a HAP (UVP) = goods × (valor a UVP ÷ goods con UVP) de cada BU;
+  // con HAP (UVP), una BU sin ningún goods valorable a UVP queda fuera (también su coste y almacenaje)
+  type T2 = ImpVal & { storage: number; base: number };
   const t2Sum = (y: number, bus: string[]): T2 => {
-    const a: T2 = { goods: 0, n: 0, container: 0, import: 0, zoll: 0, serviceLog: 0, storage: 0 };
+    const a: T2 = { goods: 0, n: 0, uvp: 0, ucov: 0, container: 0, import: 0, zoll: 0, serviceLog: 0, storage: 0, base: 0 };
     for (const b of bus) {
       const v = impVal[y]?.[b];
-      if (v) { a.goods += v.goods; a.n += v.n; for (const k of COMPS) a[k] += v[k]; }
+      const base = !v ? 0 : priceBase === 'uvp' ? (v.ucov > 0 ? v.goods * (v.uvp / v.ucov) : 0) : v.goods;
+      if (priceBase === 'uvp' && !base) continue;
+      if (v) { a.goods += v.goods; a.n += v.n; a.uvp += v.uvp; a.ucov += v.ucov; a.base += base; for (const k of COMPS) a[k] += v[k]; }
       a.storage += storAgg[y]?.[b] || 0;
     }
     return a;
@@ -301,7 +314,7 @@ export default function CostsIncreasePage() {
   const t2 = Object.fromEntries(years.map(y => [y, t2Sum(y, selBus)])) as Record<number, T2>;
   type T2Key = Comp | 'importTotal' | 'storage' | 'total';
   const t2Val = (a: T2, k: T2Key) => (k === 'importTotal' ? COMPS.reduce((t, c) => t + a[c], 0) : k === 'total' ? COMPS.reduce((t, c) => t + a[c], 0) + a.storage : a[k]);
-  const t2Rate = (a: T2, k: T2Key) => (a.goods ? t2Val(a, k) / a.goods : null);
+  const t2Rate = (a: T2, k: T2Key) => (a.base ? t2Val(a, k) / a.base : null);
   const t2Show = (a: T2, k: T2Key) => (asAmount ? eur(t2Val(a, k)) : t2Rate(a, k) === null ? '–' : eur(t2Rate(a, k)!, 3));
   const t2Delta = (a: T2, b: T2, k: T2Key) => {
     const x = t2Rate(a, k), y = t2Rate(b, k);
@@ -333,9 +346,6 @@ export default function CostsIncreasePage() {
   type PAgg = { cost: number; units: number; items: number; common: number; p1: number; p0: number; outliers: number;
     dV: number; bV: number; cV: number; lV: number; lbV: number };
   const pZero = (): PAgg => ({ cost: 0, units: 0, items: 0, common: 0, p1: 0, p0: 0, outliers: 0, dV: 0, bV: 0, cV: 0, lV: 0, lbV: 0 });
-  const [priceBase, setPriceBase] = useState<PriceBase>('uvp');
-  useEffect(() => { const v = store.get('costsIncrease:priceBase'); if (v === 'prev' || v === 'uvp') setPriceBase(v); }, []);
-  const changePriceBase = (v: PriceBase) => { setPriceBase(v); store.set('costsIncrease:priceBase', v); };
   const purchAgg = useMemo(() => {
     const d = purch.data;
     const out: Record<number, Record<string, PAgg>> = {};
@@ -393,6 +403,18 @@ export default function CostsIncreasePage() {
   // Nivel: compras ÷ HAP (UVP), p. ej. el precio de compra es el 19 % del UVP
   const pLevel = (a: PAgg) => (priceBase === 'uvp' && a.lbV ? a.lV / a.lbV : null);
   const baseName = 'HAP (UVP)';
+  const priceSelector = (note: string) => (
+    <div className="flex flex-wrap items-center gap-3">
+      <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">{t('Price change on')}</span>
+      <div className="inline-flex rounded-lg border border-gray-200 overflow-hidden text-sm">
+        {([['uvp', 'HAP (UVP)'], ['prev', 'Purchase Value']] as [PriceBase, string][]).map(([k, l]) => (
+          <button key={k} onClick={() => changePriceBase(k)}
+            className={`px-3 py-1.5 font-semibold ${priceBase === k ? 'bg-gray-900 text-white' : 'bg-white text-gray-700 hover:bg-gray-50'}`}>{l}</button>
+        ))}
+      </div>
+      <span className="text-xs text-gray-500">{note}</span>
+    </div>
+  );
   type PRow = { y: number; a: PAgg };
   const pRows: PRow[] = years.map(y => ({ y, a: pSum(y, BUS.filter(b => sel.has(b))) }));
   const pt = useSortable(pRows, {
@@ -758,6 +780,7 @@ export default function CostsIncreasePage() {
 
               <Section title={t('Import logistics and storage on the value of the goods imported')}
                 source={`${[...sel].map(buLabel).join(' + ')} · ${asAmount ? t('amounts in €') : t('€ of cost for each € of goods bought (GOODS of the containers that arrived in each year, CONTAINER DATE), independent of the sales; Δ in euro cents')}`}>
+                {priceSelector(t('€ of cost for each € of goods valued at {base}', { base: priceBase === 'uvp' ? 'HAP (UVP)' : 'Purchase Value' }) + (priceBase === 'uvp' ? ` · ${t('Σ quantity × HAP (UVP) of the item card of the Goods invoice lines of each container (today\'s value); goods without HAP (UVP) take the ratio of their year and Business Unit')}` : ''))}
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span className="font-semibold uppercase tracking-wider text-gray-500">{t('Storage split among items and Business Units by')}</span>
                   <div className="flex rounded-lg border border-gray-300 overflow-hidden">
@@ -792,6 +815,13 @@ export default function CostsIncreasePage() {
                             {years.map(y => <td key={y} className={td} title={eur(t2Val(t2[y], 'total'))}>{t2Show(t2[y], 'total')}</td>)}
                             {!asAmount && years.slice(1).map(y => <td key={`d${y}`} className={td}>{t2Delta(t2[y], t2[y - 1], 'total')}</td>)}
                           </tr>
+                          {priceBase === 'uvp' && (
+                            <tr className="border-t border-gray-200 text-gray-500">
+                              <td className="py-1.5 px-2" title={t('Goods valued at HAP (UVP): share of the goods covered by item lines with HAP (UVP)')}>{t('Goods imported at HAP (UVP)')}</td>
+                              {years.map(y => <td key={y} className={td} title={t2[y].goods ? `${t('Covered')} ${pct((t2[y].ucov / t2[y].goods) * 100, 0)}` : ''}>{eur(t2[y].base)}</td>)}
+                              {!asAmount && years.slice(1).map(y => <td key={`d${y}`} className={td}>{t2[y - 1].base ? pct(((t2[y].base - t2[y - 1].base) / t2[y - 1].base) * 100, 1) : '–'}</td>)}
+                            </tr>
+                          )}
                           <tr className="border-t border-gray-200 text-gray-500">
                             <td className="py-1.5 px-2">{t('Goods imported (container value)')}</td>
                             {years.map(y => <td key={y} className={td}>{eur(t2[y].goods)}</td>)}
@@ -812,18 +842,9 @@ export default function CostsIncreasePage() {
               <Section title={t('Purchase price evolution')} source={t('Purchases of each year (selected months and Business Units), independent of the sales: Item Ledger Entries of type Purchase, cost in EUR (with assigned item charges and exchange rate). Price change = average price per unit of each item vs the previous year, same items (or variants with the same base number), weighted by the units of the year; jumps of ×2 or ÷2 are left out as a change of unit.')}>
                 {purch.error ? <ErrorBox message={tx(purch.error)} /> : !purch.data ? <Loading text={t('Loading the purchases…')} /> : (
                   <>
-                    <div className="flex flex-wrap items-center gap-3">
-                      <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">{t('Price change on')}</span>
-                      <div className="inline-flex rounded-lg border border-gray-200 overflow-hidden text-sm">
-                        {([['uvp', 'HAP (UVP)'], ['prev', 'Purchase Value']] as [PriceBase, string][]).map(([k, l]) => (
-                          <button key={k} onClick={() => changePriceBase(k)}
-                            className={`px-3 py-1.5 font-semibold ${priceBase === k ? 'bg-gray-900 text-white' : 'bg-white text-gray-700 hover:bg-gray-50'}`}>{l}</button>
-                        ))}
-                      </div>
-                      <span className="text-xs text-gray-500">{priceBase === 'prev'
-                        ? t('change of the purchase price vs its own price of the previous year')
-                        : t('Σ units × (purchase price − previous year price) ÷ Σ units × {base} of the item card (today\'s value, BC keeps no history); items without {base} are left out', { base: baseName })}</span>
-                    </div>
+                    {priceSelector(priceBase === 'prev'
+                      ? t('change of the purchase price vs its own price of the previous year')
+                      : t('Σ units × (purchase price − previous year price) ÷ Σ units × {base} of the item card (today\'s value, BC keeps no history); items without {base} are left out', { base: baseName }))}
                     <div className="bg-white rounded-xl border border-gray-200 table-scroll">
                       <table className="w-full text-sm">
                         <thead className="bg-gray-50 border-b border-gray-200">

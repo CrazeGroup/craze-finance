@@ -151,5 +151,10 @@ const costs: Record<string, string> = {
   "Purchases ÷ {base}": "Compras ÷ {base}",
   "Purchases of the year ÷ units × {base} of the item card": "Compras del año ÷ unidades × {base} de la ficha del artículo",
   "Cumulative": "Acumulado",
+  "€ of cost for each € of goods valued at {base}": "€ de coste por cada € de mercancía valorada a {base}",
+  "Σ quantity × HAP (UVP) of the item card of the Goods invoice lines of each container (today's value); goods without HAP (UVP) take the ratio of their year and Business Unit": "Σ cantidad × HAP (UVP) de la ficha de las líneas de las facturas de Goods de cada contenedor (valor de hoy); la mercancía sin HAP (UVP) toma la proporción de su año y Business Unit",
+  "Goods valued at HAP (UVP): share of the goods covered by item lines with HAP (UVP)": "Mercancía valorada a HAP (UVP): parte de los goods cubierta por líneas de artículo con HAP (UVP)",
+  "Goods imported at HAP (UVP)": "Mercancía importada a HAP (UVP)",
+  "Covered": "Cubierto",
 };
 export default costs;
