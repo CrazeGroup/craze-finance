@@ -544,6 +544,8 @@ export type StorageMonth = {
   month: string; cost: number; source: string;
   m3: number;                // m³ en almacén a fin de mes (artículos con volumen)
   units: number; unitsNoVol: number; skus: number; skusNoVol: number;
+  // cobertura del UVP (diagnóstico): valor HAP del stock y lo que queda sin UVP (ninguno en la ficha / descartado por 5–60 %)
+  hap?: number; noUvp?: { units: number; pallets: number; m3: number; skus: number }; badUvp?: { units: number; pallets: number; m3: number; skus: number };
   pallets: number;           // huecos de pallet: por artículo y almacén, stock ÷ uds por pallet redondeado hacia arriba
   palletsEst: number;        // de ellos, de artículos sin unidad PAL (m³ ÷ m³ medio de un pallet)
 };
@@ -561,7 +563,7 @@ export type StorageData = {
 export async function storageData(ctx: BcContext, company: string, force = false): Promise<StorageData> {
   const fixed = await readSetting<StorageFixed>(STORAGE_FIXED_SETTING, {});
   const ver = Object.keys(fixed).sort().join('-') || 'bc';
-  return cached(`costsIncreaseStorage6:${company}:${ver}`, 24 * HOUR, () => computeStorage(ctx), force, { refreshAfterMs: 12 * HOUR });
+  return cached(`costsIncreaseStorage7:${company}:${ver}`, 24 * HOUR, () => computeStorage(ctx), force, { refreshAfterMs: 12 * HOUR });
 }
 
 async function computeStorage(ctx: BcContext): Promise<StorageData> {
@@ -584,8 +586,10 @@ async function computeStorage(ctx: BcContext): Promise<StorageData> {
   // UVP por unidad base; fuera si el Unit Cost es < 5 % o > 60 % del UVP (UVP de otra unidad, p. ej. 51702: UVP del display
   // de 24 con stock en unidades sueltas)
   const uvpOf = new Map<string, number>();
+  const uvpBad = new Set<string>();
   for (const i of cardsU) {
     const u = n(i.uvp), c = n(i.unitCost);
+    if (u > 0 && c && (c / u < 0.05 || c / u > 0.6)) uvpBad.add(s(i.no));
     if (u > 0 && (!c || (c / u >= 0.05 && c / u <= 0.6))) uvpOf.set(s(i.no), u);
   }
 
@@ -658,6 +662,7 @@ async function computeStorage(ctx: BcContext): Promise<StorageData> {
   const perItem = new Map<string, { cost: number; m3: number; costP: number; pal: number }>();   // `${artículo}|${año}`
   months.forEach((ym, i) => {
     let m3 = 0, units = 0, unitsNoVol = 0, skus = 0, skusNoVol = 0, pallets = 0, palletsEst = 0, hap = 0;
+    const noUvp = { units: 0, pallets: 0, m3: 0, skus: 0 }, badUvp = { units: 0, pallets: 0, m3: 0, skus: 0 };
     const pal = new Map<string, number>();
     for (const [k, a] of stock) {
       if (a[i] <= 0.0001) continue;
@@ -668,9 +673,14 @@ async function computeStorage(ctx: BcContext): Promise<StorageData> {
       const [p, est] = palletsOf(no, a[i]);
       pal.set(k, p); pallets += p; if (est) palletsEst += p;
       hap += a[i] * (uvpOf.get(no) || 0);
+      if (!uvpOf.has(no)) {
+        const g = uvpBad.has(no) ? badUvp : noUvp;
+        g.units += a[i]; g.pallets += p; g.m3 += v ? a[i] * v : 0; g.skus++;
+      }
     }
+    for (const g of [noUvp, badUvp]) { g.units = Math.round(g.units); g.m3 = Math.round(g.m3 * 10) / 10; }
     const c = cost.get(ym) || { cost: 0, source: 'BC' };
-    outMonths.push({ month: ym, cost: r2(c.cost), source: c.source, m3: Math.round(m3 * 10) / 10, units: Math.round(units), unitsNoVol: Math.round(unitsNoVol), skus, skusNoVol, pallets, palletsEst });
+    outMonths.push({ month: ym, cost: r2(c.cost), source: c.source, m3: Math.round(m3 * 10) / 10, units: Math.round(units), unitsNoVol: Math.round(unitsNoVol), skus, skusNoVol, pallets, palletsEst, hap: Math.round(hap), noUvp, badUvp });
     for (const [k, a] of stock) {
       if (a[i] <= 0.0001) continue;
       const no = itemOf(k);
