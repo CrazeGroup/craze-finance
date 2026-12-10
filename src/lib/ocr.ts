@@ -74,8 +74,16 @@ export async function docText(file: string, data: Uint8Array) {
 
 export async function pdfText(data: Uint8Array) {
   const { text } = await extractText(await getDocumentProxy(data), { mergePages: true });
-  return String(text).replace(/[ \t]+/g, ' ').trim();
+  return despace(String(text).replace(/[ \t]+/g, ' ').trim());
 }
+// Texto espaciado letra a letra ("S t a d t K a r l s r u h e", "A k t e n z e i c h e n : 5 0 5 . 8 4 …", cartas de la
+// Bußgeldstelle de Karlsruhe): se juntan las letras de cada tramo (≥ 5 caracteres sueltos, ≥ 3 letras) y se separan las
+// palabras donde empieza una mayúscula seguida de minúscula y entre cifras y letras (feedback 10.12.2026)
+export const despace = (t: string) => t.replace(/(?<![^\s])(?:[^\s] ){4,}[^\s](?![^\s])/g, run => {
+  const toks = run.split(' ');
+  if (toks.filter(c => /\p{L}/u.test(c)).length < 3) return run;
+  return toks.join('').replace(/(\p{Ll})(?=\p{Lu}\p{Ll})/gu, '$1 ').replace(/(\d)(?=\p{L})|(\p{L})(?=\d)/gu, '$1$2 ').replace(/([;,])(?=\S)/g, '$1 ');
+});
 
 // ---------- Identificadores del PDF ----------
 const VAT_RE = /\b(ATU ?\d{8}|BE ?0?\d{9}|CHE[- ]?\d{3}\.?\d{3}\.?\d{3}|CZ ?\d{8,10}|DE ?\d{3} ?\d{3} ?\d{3}|DK ?\d{8}|ES ?[A-Z0-9]\d{7}[A-Z0-9]|FR ?[A-Z0-9]{2} ?\d{9}|GB ?\d{3} ?\d{4} ?\d{2}(?:\d{3})?|IE ?\d[A-Z0-9]\d{5}[A-Z]{1,2}|IT ?\d{11}|LU ?\d{8}|NL ?\d{9}B\d{2}|PL ?\d{10}|PT ?\d{9}|SE ?\d{12})\b/g;
@@ -164,6 +172,8 @@ const STOP = new Set(['gmbh', 'co', 'kg', 'ltd', 'limited', 'llc', 'inc', 'sl', 
 const nameWords = (name: string) => norm(name.replace(/\([^)]*\)/g, ' ')).split(/[^a-z0-9]+/).filter(w => w.length >= 2 && !STOP.has(w));
 const vendorCurrency = (v: VendorRow) => v.currency || v.name.match(/\((USD|EUR|GBP|CHF|CNY|AED)\)/i)?.[1]?.toUpperCase() || '';
 
+const BANK_NAME = /\b(sparkasse|bank|banco|banque|volksbank|raiffeisen|commerzbank|santander|sabadell|caixa|bbva|hsbc|barclays|abn amro|postbank)\b/i;
+const PAY_LINE = /\b(IBAN|BIC|SWIFT|BLZ|Bankverbindung|Kontonummer|Konto-?Nr)\b/i;
 type Hints = Record<string, string | null>;
 const hintsKey = (company: string) => `ocr:hints:${company}`;
 
@@ -176,6 +186,10 @@ export async function matchVendors(ctx: BcContext, text: string, ids: string[], 
   const zone = text.length > 5000 ? `${text.slice(0, 3000)}\n${text.slice(-1500)}` : text;
   const words = new Set(norm(zone).split(/[^a-z0-9]+/));
   const flat = norm(zone).replace(/[^a-z0-9]+/g, ' ');
+  // Un banco nombrado en los datos de pago ("Zahlungen an Stadt Karlsruhe, Sparkasse Karlsruhe, IBAN: …") es el banco
+  // del emisor, no el emisor: para los proveedores que son bancos no cuentan las líneas con IBAN/BIC (feedback 10.12.2026)
+  const payZone = norm(zone.split('\n').filter(l => !PAY_LINE.test(l)).join('\n'));
+  const payWords = new Set(payZone.split(/[^a-z0-9]+/)), payFlat = payZone.replace(/[^a-z0-9]+/g, ' ');
   const pdfVats = ids.filter(id => id.startsWith('vat:')).map(id => id.slice(4));
   const lcy = companyCurrency(ctx.companyName);
   const out: VendorCandidate[] = [];
@@ -193,12 +207,13 @@ export async function matchVendors(ctx: BcContext, text: string, ids: string[], 
     const dom = doms.find(d => !GENERIC_DOMAINS.test(d) && ids.includes(`dom:${d}`));
     if (dom) { score += 3; reasons.push(`domain ${dom}`); }
     const nw = nameWords(v.name);
-    const hit = nw.filter(w => words.has(w));
+    const bank = BANK_NAME.test(v.name);
+    const hit = nw.filter(w => (bank ? payWords : words).has(w));
     if (hit.length && hit.some(w => w.length >= 4)) {
       // Más palabras coincidentes = nombre más concreto ("Amazon EU SARL, Niederlassung Deutschland" frente a "Amazon EU SARL")
       score += 3 * hit.length / nw.length + 0.5 * (hit.length - 1);
       const full = norm(v.name.replace(/\([^)]*\)/g, ' ')).replace(/[^a-z0-9]+/g, ' ').trim();
-      if (full.split(' ').length > 1 && flat.includes(full)) score += 1;
+      if (full.split(' ').length > 1 && (bank ? payFlat : flat).includes(full)) score += 1;
       reasons.push(`name (${hit.length}/${nw.length} words)`);
     }
     if (score < 1) continue;
@@ -477,7 +492,9 @@ export function guessHeader(t: string) {
     // Notas de débito de Amazon: "Numéro Note de Débit:", "Número de Nota de Débito:", "Numero Nota di Debito:"
     || t.match(/N[uú]m[eé]ro (?:de (?:la )?)?Not[ae] (?:de |di )D[eéè]bit[oa]?\s*:?\s*((?=[A-Z\-\/.]*\d)[A-Z0-9][A-Z0-9\-\/.]{3,})/i)
     // Italiano: "Numero Fattura: 2222652428" (Amazon EU SARL, Succursale Italiana), "Fattura n. 123"
-    || t.match(/(?:Numero (?:della )?Fattura|N\. ?Fattura|Fattura (?:n\.?|nr\.?|numero))\s*:?\s*((?=[A-Z\-\/.]*\d)[A-Z0-9][A-Z0-9\-\/.]{3,})/i))?.[1]?.replace(/\.$/, '')
+    || t.match(/(?:Numero (?:della )?Fattura|N\. ?Fattura|Fattura (?:n\.?|nr\.?|numero))\s*:?\s*((?=[A-Z\-\/.]*\d)[A-Z0-9][A-Z0-9\-\/.]{3,})/i)
+    // Multas / cartas de la administración: "Aktenzeichen: 505.84.089657.3" (Stadt Karlsruhe, como se registran)
+    || t.match(/(?:Aktenzeichen|Kassenzeichen)\s*:?\s*((?=[A-Z\-\/.]*\d)[A-Z0-9][A-Z0-9\-\/.]{3,})/i))?.[1]?.replace(/[.\-\/]+$/, '')
     // Nº pegado al nombre que sigue en el texto del PDF (M+F Spedition: "Rechnung-Nr: 88327852Craze GmbH")
     .replace(UNGLUE, '$1') || '';
   let invoiceDate = '', dateSpecific = false;
@@ -589,7 +606,10 @@ function totalsOf(t: string, model: HistoryInvoice | undefined, rate?: number) {
   if (taxFree && set.length) {
     const top = set.slice(0, 5);
     const count = (v: number) => list.filter(x => x === v).length;
-    const best = top.reduce((a, b) => (count(b) > count(a) ? b : a), top[0]);
+    // El importe igual al neto del modelo manda (Transus B.V.: cada mes 205,60; las líneas de 2,55 se repiten 6 veces,
+    // precio + importe de 3 fuentes de datos, feedback 10.12.2026)
+    const same = model && model.net > 0 ? top.find(v => Math.abs(v - model.net) <= Math.max(0.02, model.net * 0.005)) : undefined;
+    const best = same ?? top.reduce((a, b) => (count(b) > count(a) ? b : a), top[0]);
     return { net: best, vat: 0, total: best, taxable: 0, free: best };
   }
   return { net: null, vat: null, total: null, taxable: null, free: null };
@@ -711,7 +731,8 @@ export function propose(text: string, history: HistoryInvoice[], examples: Examp
   let invoiceNo = '';
   if (oldText && model.vendorInvoiceNumber) {
     const i = oldText.indexOf(model.vendorInvoiceNumber);
-    if (i >= 0) invoiceNo = sameSpot(t, before(oldText, i), rest => rest.match(shapeOf(model.vendorInvoiceNumber))?.[0] ?? null) || '';
+    // (no si en su PDF iba tras una etiqueta que no es de nº de factura: "Postfach 102932" se registró como nº)
+    if (i >= 0 && !NO_BAD.test(before(oldText, i))) invoiceNo = sameSpot(t, before(oldText, i), rest => rest.match(shapeOf(model.vendorInvoiceNumber))?.[0] ?? null) || '';
   }
   // Estimada o real es la misma fecha de transporte: ETS = ATS, ETD = ATD, ETA = ATA
   const transport = (x: string) => x.replace(/\b[EA]T([SDA])\b/g, 'ET$1');
@@ -1424,9 +1445,9 @@ function readLearned(t: string, labels: string[] | undefined, kind: 'no' | 'date
   }
   return '';
 }
-const NO_GOOD = /(invoice|rechnung|factura|facture|fattura|beleg|document|dokument|nota|note|gutschrift|credit|bill|receipt|recibo|quittung|ticket|abono|avoir|n[º°o]\.?$|nr\.?$|number|nummer|numero|número|#)/i;
+const NO_GOOD = /(aktenzeichen|kassenzeichen|invoice|rechnung|factura|facture|fattura|beleg|document|dokument|nota|note|gutschrift|credit|bill|receipt|recibo|quittung|ticket|abono|avoir|n[º°o]\.?$|nr\.?$|number|nummer|numero|número|#)/i;
 const NO_INVOICE_WORD = /(invoice|rechnung|factura|facture|fattura|beleg|gutschrift|credit note|debit note|nota)/i;
-const NO_BAD = /\b(eori|p\.?\s?iva|fisc|cif|nif|capital|r\.?c\.?s|rea\b|id-nr|steuernr|steuernummer|st\.-nr|handelsreg|order|bestell|auftrag|pedido|ordine|commande|customer|kunde|cliente|client|vat|ust|mwst|tax|steuer|iban|bic|swift|tel|phone|fax|mobil|konto|account|cuenta|lieferschein|delivery|albar|asin|ean|plz|zip|hrb|registr|amtsgericht|blz|contract|vertrag|mandat|sepa|gläubiger|creditor id|page|seite|página)/i;
+const NO_BAD = /\b(eori|p\.?\s?iva|fisc|cif|nif|capital|r\.?c\.?s|rea\b|id-nr|steuernr|steuernummer|st\.-nr|handelsreg|order|bestell|auftrag|pedido|ordine|commande|customer|kunde|cliente|client|vat|ust|mwst|tax|steuer|iban|bic|swift|tel|phone|fax|mobil|konto|account|cuenta|lieferschein|delivery|albar|asin|ean|plz|zip|hrb|registr|amtsgericht|blz|contract|vertrag|mandat|sepa|gläubiger|creditor id|page|seite|página|postfach|p\.?\s?o\.?\s?box|apartado)/i;
 const DATE_GOOD = /(invoice ?date|rechnungsdatum|belegdatum|fecha(?: de)?(?: la)? factura|date de (?:la )?facture|data (?:della )?fattura|debit note date|credit note date|gutschriftsdatum|issue date|date of issue|ausstellungsdatum)/i;
 const DATE_WEAK = /(datum|date|fecha|data|vom|del|du|dated)\s*:?\s*$/i;
 const DATE_BAD = /(f\s?[üu]\s?r$|\bfor$|\bpara$|\bper$|due|fällig|faellig|zahlbar|vencim|payable|period|zeitraum|leistung|liefer|delivery|lieferdatum|order|bestell|pedido|auftrag|from|bis|von|desde|hasta|print|druck|erstellt|valid|gültig|birth|seit|since|to$|al$|until|bezahlt|paid|payment)/i;

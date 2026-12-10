@@ -12,6 +12,7 @@ export const dynamic = 'force-dynamic';
 export const maxDuration = 120;
 
 // Clave del comercio de un cargo de tarjeta: el concepto sin referencias ("FREENOW*ED52KT-2" → "freenow", "PUR" → "pur")
+const CARD_SETTLEMENT = /\bTARJETA\s+(?:DE\s+)?CR[EÉ]DITO\s+([A-Za-zÁÉÍÓÚÑÜáéíóúñü][A-Za-zÁÉÍÓÚÑÜáéíóúñü .'-]+?)\s+\d/i;
 const cardKey = (purpose: string) => normName(purpose.split(/[*#]/)[0]).replace(/\b\w*\d\w*\b/g, '').replace(/\s+/g, ' ').trim();
 
 async function company() {
@@ -144,6 +145,25 @@ export async function POST(req: Request) {
         const sg = suggestions.get(m.idx);
         if (!known || sg?.lines.some(l => l.appliesToDocNo) || (sg?.lines.length === 1 && sg.lines[0].accountNo === known.no)) continue;
         suggestions.set(m.idx, { documentNo: '', source: 'History', note: `${m.purpose} was posted to ${known.no} on ${known.date.split('-').reverse().join('.')}`, lines: [{ accountType: known.type as any, accountNo: known.no, accountName: '', description: m.purpose.substring(0, 100), amount: m.amount }] });
+      }
+    }
+    // Liquidación mensual de una tarjeta de crédito ("TARJETA CREDITO MICHAEL ASCHENBRENNER 281090991881 …"): a la cuenta
+    // contable de la tarjeta de ese titular, la contrapartida de su lote (C.C.ASCHEN → 4600998 TARJ. VISA MICHAEL
+    // ASCHENBRENNER), no al proveedor de tickets (feedback 10.12.2026, Craze Iberia)
+    const settlements = isBank ? movements.filter(m => !matched.has(m.idx) && m.amount < 0 && CARD_SETTLEMENT.test(m.purpose)) : [];
+    if (settlements.length) {
+      const [js, accs] = await Promise.all([
+        bcFetchAll(odataUrl(`${ctx.apiBase}/journals`, { $select: 'code,balancingAccountNumber' }), ctx.token).catch(() => [] as any[]),
+        bcFetchAll(odataUrl(`${ctx.apiBase}/accounts`, { $select: 'number,displayName,accountType,blocked' }), ctx.token).catch(() => [] as any[]),
+      ]);
+      const accName = new Map((accs as any[]).filter(a => a.accountType === 'Posting' && !a.blocked).map(a => [String(a.number), String(a.displayName || '')]));
+      const cardAccs = [...new Set((js as any[]).map(j => String(j.balancingAccountNumber || '')).filter(n => accName.has(n)))];
+      for (const m of settlements) {
+        const holder = normName(m.purpose.match(CARD_SETTLEMENT)![1]).split(' ').filter(w => w.length >= 4);
+        const hits = cardAccs.filter(n => { const an = normName(accName.get(n)!); return holder.filter(w => an.includes(w)).length >= Math.min(2, holder.length); });
+        if (hits.length !== 1) continue;
+        const name = accName.get(hits[0])!;
+        suggestions.set(m.idx, { documentNo: '', source: 'History', note: `Credit card settlement: the card account of ${name}`, lines: [{ accountType: 'G/L Account', accountNo: hits[0], accountName: name, description: name.substring(0, 100), amount: m.amount }] });
       }
     }
     if (!isBank) {

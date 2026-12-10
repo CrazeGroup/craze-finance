@@ -564,7 +564,11 @@ export function matchMovements(movements: Movement[], entries: LedgerEntry[]) {
     const dates = Array.from(new Set(entries.filter(e => !used.has(e.entryNo)).map(e => e.date)))
       .filter(d => dist(m, d) <= WINDOW_DAYS).sort((a, b) => dist(m, a) - dist(m, b));
     for (const d of dates) {
-      const group = entries.filter(e => !used.has(e.entryNo) && e.date === d && firstWord(e.description) === key);
+      // (la línea del cliente puede llevar el concepto del banco en vez del nombre: dm "ADV/7000499276 3.12.2026"
+      // 17.210,84 + "dm drogerie markt GmbH AT" -1.268,66 = 15.942,18, feedback 10.12.2026)
+      const purpose = normName(m.purpose);
+      const ofParty = (e: LedgerEntry) => { const n = normName(e.description); return firstWord(e.description) === key || (purpose.length >= 8 && n.length >= 8 && (purpose.startsWith(n) || n.startsWith(purpose))); };
+      const group = entries.filter(e => !used.has(e.entryNo) && e.date === d && ofParty(e));
       const found = group.length >= 2 ? subsetWithSum(group, cents(m.amount)) : null;
       if (found) {
         result.set(m.idx, found);
@@ -872,9 +876,13 @@ function citedEntries(m: Movement, open: OpenEntry[]) {
   const side = m.amount > 0 ? 'Customer' : 'Vendor';
   const text = ` ${m.purpose.toUpperCase().replace(/[^A-Z0-9-]+/g, ' ')} `;
   const compact = m.purpose.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const runs = new Set(m.purpose.match(/\d{6,}/g) || []);
   return open.filter(o => {
     if (o.side !== side) return false;
     if (o.docNo.length >= 6 && text.includes(` ${o.docNo.toUpperCase()} `)) return true;
+    // Nº de factura escrito como año + número: CRZ-SI26-03170 = "Nr. 2603170" (REWE, feedback 10.12.2026)
+    const yn = o.docNo.match(/(\d{2})-(\d{4,6})$/);
+    if (yn && runs.has(yn[1] + yn[2])) return true;
     const ext = o.extDocNo.toUpperCase().replace(/[^A-Z0-9]/g, '');
     return ext.length >= 6 && compact.includes(ext);
   });
@@ -916,7 +924,12 @@ function applyWithinAccount(m: Movement, side: 'Customer' | 'Vendor', no: string
   }
   const same = own.filter(o => cents(o.remaining) === target);
   if (same.length) return { lines: [lineFor(same[0])], note: `Document ${same[0].docNo} has the same amount outstanding${same.length > 1 ? ` (and ${same.length - 1} more)` : ''}` };
-  const idx = own.length >= 2 ? subsetIndexes(own.map(o => cents(o.remaining)), target) : null;
+  // Varias que suman el importe: solo facturas / abonos (sin pagos sueltos), como mucho 4, y en una cuenta con pocas
+  // partidas abiertas (en el proveedor de tickets VE-00078, con decenas, 7 partidas mezcladas sumaban por casualidad
+  // los 73,08 de un ticket de CONSUM; feedback 10.12.2026)
+  const docs = own.filter(o => /invoice|credit/i.test(o.docType));
+  const found = own.length >= 2 && own.length <= 14 ? subsetIndexes(docs.map(o => cents(o.remaining)), target) : null;
+  const idx = found && found.length <= 4 ? found.map(i => own.indexOf(docs[i])) : null;
   if (idx) return { lines: idx.map(i => lineFor(own[i])), note: `Documents ${idx.map(i => own[i].docNo).join(' + ')} add up to the amount` };
   const refs = m.purpose.toUpperCase().match(/\b(?:[A-Z]{2,5}-)?[A-Z]{2,5}\d{2}-\d{4,6}\b/g);
   return refs ? { lines: null, note: `The description cites ${Array.from(new Set(refs)).join(', ')}, with nothing outstanding on this account` } : null;
