@@ -440,16 +440,26 @@ export default function CostsIncreasePage() {
     return <span className={d > 0.005 ? 'text-[#C0392B]' : d < -0.005 ? 'text-[#2E7D4F]' : 'text-gray-500'}>{d > 0 ? '+' : ''}{num(d, digits)} pp{rel !== null && <span className="text-[11px] text-gray-500"> ({rel > 0 ? '+' : ''}{num(rel, 0)} %)</span>}</span>;
   };
 
-  // Venta y coste logístico por Shipment Method (LM, sin Main Item): coste de la LM (Logistic_Cost) si viene informado,
-  // si no el de Logistic Cost enlazado a cada factura
+  // Venta y coste logístico por Shipment Method (LM, sin Main Item): coste = Total Charges de Logistic Cost enlazado a cada
+  // factura, escalado a la cuenta 6740 00 de cada mes, todos los años. El campo Logistic_Cost de la LM no se usa: es el total del documento repetido en cada línea
+  // (sumado por línea lo multiplica) y solo viene informado desde ~10/2026, así que dejaba 2026 casi sin coste.
   type ShipAgg = { sales: number; table: number; lm: number; inv: number; pal: number; shp: number; invNo: number; salesNo: number };
   const shipAgg = useMemo(() => {
     const out: Record<number, Record<string, ShipAgg>> = {};
     for (const y of years) {
       out[y] = {};
-      for (const [m, b0, method, sv, tb, lm, iv, pl, sh, ino, sno] of (sales[y]?.data?.byShipment || []) as [number, string, string, number, number, number, number?, number?, number?, number?, number?][]) {
+      const d = sales[y]?.data;
+      const rowsY = (d?.byShipment || []) as [number, string, string, number, number, number, number?, number?, number?, number?, number?][];
+      // Escalado a la cuenta 6740 00 del mes, como en la tabla de arriba: factor = cuenta ÷ Total Charges del mes (también
+      // intercompañía, que queda fuera); un mes sin Total Charges reparte la cuenta por la venta
+      const tableM = Array(13).fill(0), salesM = Array(13).fill(0);
+      for (const [m, , , sv, tb] of rowsY) { tableM[m] += tb; salesM[m] += sv; }
+      if (d?.logisticTotal) for (let m = 1; m <= 12; m++) tableM[m] = d.logisticTotal[m - 1] || tableM[m];
+      for (const [m, b0, method, sv, tb0, lm, iv, pl, sh, ino, sno] of rowsY) {
         const bu = BUS.includes(b0 as any) ? b0 : '';
         if (!sel.has(bu) || !inMonths(m, y)) continue;
+        const gl = d?.shippingGl?.[m - 1];
+        const tb = gl == null ? tb0 : tableM[m] ? tb0 * (gl / tableM[m]) : salesM[m] ? gl * (sv / salesM[m]) : 0;
         const a = out[y][method] = out[y][method] || { sales: 0, table: 0, lm: 0, inv: 0, pal: 0, shp: 0, invNo: 0, salesNo: 0 };
         a.sales += sv; a.table += tb; a.lm += lm; a.inv += iv || 0; a.pal += pl || 0; a.shp += sh || 0; a.invNo += ino || 0; a.salesNo += sno || 0;
       }
@@ -461,8 +471,7 @@ export default function CostsIncreasePage() {
   const [shipOff, setShipOff] = useState<Set<string>>(new Set());
   useEffect(() => { try { const a = JSON.parse(store.get('costsIncrease:shipOff') || '[]'); if (Array.isArray(a)) setShipOff(new Set(a)); } catch { /* ignorar */ } }, []);
   const changeShipOff = (n: Set<string>) => { setShipOff(n); store.set('costsIncrease:shipOff', JSON.stringify([...n])); };
-  const shipFromLm = (y: number) => Object.values(shipAgg[y] || {}).some(a => Math.abs(a.lm) > 0.5);
-  const shipCost = (y: number, a?: ShipAgg) => (a ? (shipFromLm(y) ? a.lm : a.table) : 0);
+  const shipCost = (_y: number, a?: ShipAgg) => (a ? a.table : 0);
   const shipAll = (y: number) => Object.values(shipAgg[y] || {}).reduce((t, a) => t + a.sales, 0);
   const shipTotal = (y: number) => Object.entries(shipAgg[y] || {}).filter(([m]) => !shipOff.has(m)).map(([, a]) => a).reduce((t, a) => ({ sales: t.sales + a.sales, cost: t.cost + shipCost(y, a) }), { sales: 0, cost: 0 });
   const shipMethods = useMemo(() => [...new Set(years.flatMap(y => Object.keys(shipAgg[y] || {})))], [shipAgg, years]);
@@ -608,7 +617,7 @@ export default function CostsIncreasePage() {
               {!imp.data?.file && <p className="text-sm bg-amber-50 border border-amber-200 text-amber-800 rounded-lg px-3 py-2">{t('Upload the COGS Excel to see the import costs.')}</p>}
 
               <Section title={t('Sales and logistic cost by shipment method')}
-                source={`${[...sel].map(buLabel).join(' + ')} · ${t('LM without Main Item rows; logistic cost: {list}', { list: years.map(y => `${y} ${shipFromLm(y) ? t('Logistic Cost of the LM') : t('Logistic Cost table linked to each invoice')}`).join(', ') })}`}>
+                source={`${[...sel].map(buLabel).join(' + ')} · ${t('LM without Main Item rows; logistic cost: {list}', { list: t('account 6740 00 split by the Logistic Cost table linked to each invoice') })}`}>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 mr-1">Shipment Method</span>
                   {shipMethods.map(m => (
@@ -663,7 +672,7 @@ export default function CostsIncreasePage() {
                     </tbody>
                   </table>
                 </div>
-                <p className="text-xs text-gray-500">{t('Logistic cost as charged by the carriers (Total Charges), not the total of account 6740 00; shipments without invoice and invoices without LM go to "(shipments without invoice)".')}</p>
+                <p className="text-xs text-gray-500">{t('Logistic cost = account 6740 00 Ausgangsfrachten of each month, split among the shipment methods like the Total Charges of Logistic Cost linked to each invoice (a month without Total Charges by sales); shipments without invoice and invoices without LM go to "(shipments without invoice)".')}</p>
                 <p className="text-xs font-semibold uppercase tracking-wider text-gray-500 pt-2">{t('Average per invoice')}</p>
                 <div className="bg-white rounded-xl border border-gray-200 table-scroll">
                   <table className="w-full text-sm">
