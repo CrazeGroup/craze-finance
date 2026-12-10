@@ -105,6 +105,9 @@ export default function CostsIncreasePage() {
   const [showStM, setShowStM] = useState(false);
   // Reparto del almacenaje: por huecos de pallet (mínimo 1 por artículo y almacén) o por m³
   const [byPallet, setByPallet] = useState(true);
+  // Vista HAP (UVP): almacenaje repartido por valor HAP del stock (por defecto) o por huecos de pallet redondeados (check)
+  const [hapPallets, setHapPallets] = useState(false);
+  useEffect(() => { setHapPallets(store.get('costsIncrease:hapPallets') === '1'); }, []);
   useEffect(() => { setByPallet(store.get('costsIncrease:storageBasis') !== 'm3'); }, []);
   const storCost = (r: (string | number)[]) => Number(byPallet && r[3] != null ? r[3] : r[2]) || 0;
   const [showStI, setShowStI] = useState(false);
@@ -284,31 +287,41 @@ export default function CostsIncreasePage() {
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [imp.data, fromM, toM, sales]);
-  // Almacenaje (6740 01, repartido por m³) por año y BU
+  // Almacenaje (6740 01) por año y BU. Purchase Value: repartido por m³ / huecos de pallet (selector). HAP (UVP): repartido
+  // por el valor HAP del stock a fin de mes, o por huecos de pallet redondeados hacia arriba (check); hap = Σ valor HAP del
+  // stock a fin de mes (la página usa la media de los meses: suma ÷ meses)
   const storAgg = useMemo(() => {
     const out: Record<number, Record<string, number>> = {};
-    for (const r of (stor.data?.rows || []) as [string, string, number, number][]) {
-      const [ym, b0] = r; const v = storCost(r);
+    const hap: Record<number, Record<string, number>> = {};
+    const months: Record<number, Set<string>> = {};
+    for (const r of (stor.data?.rows || []) as (string | number)[][]) {
+      const ym = String(r[0]), b0 = String(r[1]);
+      const v = priceBase === 'uvp' ? Number(hapPallets ? r[3] : r[4] ?? r[3]) || 0 : storCost(r);
       const y = Number(ym.substring(0, 4));
       if (y < FIRST_YEAR || !inMonths(Number(ym.substring(5, 7)), y)) continue;
       const bu = BUS.includes(b0 as any) ? b0 : '';
-      out[y] = out[y] || {};
+      out[y] = out[y] || {}; hap[y] = hap[y] || {};
       out[y][bu] = (out[y][bu] || 0) + v;
+      hap[y][bu] = (hap[y][bu] || 0) + (Number(r[5]) || 0);
+      (months[y] = months[y] || new Set()).add(ym);
     }
-    return out;
+    return { cost: out, hap, months };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stor.data, fromM, toM, sales, byPallet]);
+  }, [stor.data, fromM, toM, sales, byPallet, priceBase, hapPallets]);
   // base = denominador: goods (Purchase Value) o goods a HAP (UVP) = goods × (valor a UVP ÷ goods con UVP) de cada BU;
   // con HAP (UVP), una BU sin ningún goods valorable a UVP queda fuera (también su coste y almacenaje)
-  type T2 = ImpVal & { storage: number; base: number };
+  // HAP (UVP): el almacenaje va sobre su propia base, invHap = valor HAP medio del stock a fin de mes (BU sin él: fuera)
+  type T2 = ImpVal & { storage: number; base: number; invHap: number };
   const t2Sum = (y: number, bus: string[]): T2 => {
-    const a: T2 = { goods: 0, n: 0, uvp: 0, ucov: 0, container: 0, import: 0, zoll: 0, serviceLog: 0, storage: 0, base: 0 };
+    const a: T2 = { goods: 0, n: 0, uvp: 0, ucov: 0, container: 0, import: 0, zoll: 0, serviceLog: 0, storage: 0, base: 0, invHap: 0 };
+    const nm = storAgg.months[y]?.size || 1;
     for (const b of bus) {
       const v = impVal[y]?.[b];
       const base = !v ? 0 : priceBase === 'uvp' ? (v.ucov > 0 ? v.goods * (v.uvp / v.ucov) : 0) : v.goods;
-      if (priceBase === 'uvp' && !base) continue;
-      if (v) { a.goods += v.goods; a.n += v.n; a.uvp += v.uvp; a.ucov += v.ucov; a.base += base; for (const k of COMPS) a[k] += v[k]; }
-      a.storage += storAgg[y]?.[b] || 0;
+      if (v && (priceBase !== 'uvp' || base)) { a.goods += v.goods; a.n += v.n; a.uvp += v.uvp; a.ucov += v.ucov; a.base += base; for (const k of COMPS) a[k] += v[k]; }
+      const inv = (storAgg.hap[y]?.[b] || 0) / nm;
+      if (priceBase === 'uvp' && !inv) continue;
+      a.storage += storAgg.cost[y]?.[b] || 0; a.invHap += inv;
     }
     return a;
   };
@@ -316,16 +329,24 @@ export default function CostsIncreasePage() {
   const t2 = Object.fromEntries(years.map(y => [y, t2Sum(y, selBus)])) as Record<number, T2>;
   type T2Key = Comp | 'importTotal' | 'storage' | 'total';
   const t2Val = (a: T2, k: T2Key) => (k === 'importTotal' ? COMPS.reduce((t, c) => t + a[c], 0) : k === 'total' ? COMPS.reduce((t, c) => t + a[c], 0) + a.storage : a[k]);
-  const t2Rate = (a: T2, k: T2Key) => (a.base ? t2Val(a, k) / a.base : null);
-  const t2Show = (a: T2, k: T2Key) => (asAmount ? eur(t2Val(a, k)) : t2Rate(a, k) === null ? '–' : eur(t2Rate(a, k)!, 3));
+  // € de coste por € de base: importación ÷ goods (o goods a HAP); almacenaje ÷ goods (Purchase Value) o ÷ stock a HAP (HAP)
+  const t2Rate = (a: T2, k: T2Key): number | null => {
+    const imp = a.base ? COMPS.reduce((t, c) => t + a[c], 0) / a.base : null;
+    const sto = priceBase === 'uvp' ? (a.invHap ? a.storage / a.invHap : null) : a.base ? a.storage / a.base : null;
+    if (k === 'storage') return sto;
+    if (k === 'total') return imp === null && sto === null ? null : (imp || 0) + (sto || 0);
+    return a.base ? t2Val(a, k) / a.base : null;
+  };
+  const t2Show = (a: T2, k: T2Key) => (asAmount ? eur(t2Val(a, k)) : t2Rate(a, k) === null ? '–' : eur(t2Rate(a, k)!, 4));
+  // Δ en € por € de base (4 decimales, como las columnas de los años) y en %
   const t2Delta = (a: T2, b: T2, k: T2Key) => {
     const x = t2Rate(a, k), y = t2Rate(b, k);
     if (x === null || y === null) return <span className="text-gray-300">–</span>;
-    const d = (x - y) * 100;
+    const d = x - y;
     const rel = y ? ((x - y) / y) * 100 : null;
     return (
-      <span className={d > 0.05 ? 'text-[#C0392B]' : d < -0.05 ? 'text-[#2E7D4F]' : 'text-gray-500'}>
-        {d > 0 ? '+' : ''}{num(d, 2)} ct{rel !== null && <span className="text-[11px] text-gray-500"> ({rel > 0 ? '+' : ''}{num(rel, 0)} %)</span>}
+      <span className={d > 0.00005 ? 'text-[#C0392B]' : d < -0.00005 ? 'text-[#2E7D4F]' : 'text-gray-500'}>
+        {d > 0 ? '+' : ''}{eur(d, 4)}{rel !== null && <span className="text-[11px] text-gray-500"> ({rel > 0 ? '+' : ''}{num(rel, 0)} %)</span>}
       </span>
     );
   };
@@ -554,6 +575,13 @@ export default function CostsIncreasePage() {
     dE: m => relDelta(shipAvg(lastY, m)?.costPal, shipAvg(prevY, m)?.costPal),
     dR: m => { const a = shipAvg(lastY, m)?.rate, b = shipAvg(prevY, m)?.rate; return a != null && b != null ? a - b : null; },
   } as Record<string, (m: string) => string | number | null>);
+  // Logistic % of sales de un método y su variación en % frente al año anterior (pp en el tooltip)
+  const shipRate = (y: number, a?: ShipAgg) => (a?.sales && shipCost(y, a) ? shipCost(y, a) / a.sales : null);
+  const shipRateDelta = (x: number | null, z: number | null) => {
+    if (x === null || z === null || !z) return <span className="text-gray-300">–</span>;
+    const d = x / z - 1, pp = (x - z) * 100;
+    return <span title={`${pp > 0 ? '+' : ''}${num(pp, 2)} pp`} className={d > 0.0005 ? 'text-[#C0392B]' : d < -0.0005 ? 'text-[#2E7D4F]' : 'text-gray-500'}>{d > 0 ? '+' : ''}{pct(d * 100, 1)}</span>;
+  };
   const shipLabel = (m: string) => (m === '(not linked)' ? t('(shipments without invoice)') : m === '(blank)' ? t('(no shipment method)') : m);
   const shipT = useSortable(shipMethods.filter(m => !shipOff.has(m)), {
     method: m => m,
@@ -562,6 +590,7 @@ export default function CostsIncreasePage() {
       [`p${y}`, (m: string) => { const t = shipAll(y); return t ? (shipAgg[y]?.[m]?.sales || 0) / t : null; }],
       [`c${y}`, (m: string) => shipCost(y, shipAgg[y]?.[m]) || null],
       [`r${y}`, (m: string) => { const a = shipAgg[y]?.[m]; return a?.sales ? shipCost(y, a) / a.sales : null; }],
+      [`d${y}`, (m: string) => { const x = shipRate(y, shipAgg[y]?.[m]), z = shipRate(y - 1, shipAgg[y - 1]?.[m]); return x !== null && z ? x / z - 1 : null; }],
     ])),
   } as Record<string, (m: string) => string | number | null>);
 
@@ -686,7 +715,7 @@ export default function CostsIncreasePage() {
                     <thead className="bg-gray-50 border-b border-gray-200">
                       <tr>
                         <th className={`${th} text-left`} />
-                        {years.map(y => <th key={y} colSpan={4} className={`${th} text-center border-l border-gray-200`}>{yearLabel(y)}</th>)}
+                        {years.map(y => <th key={y} colSpan={y > years[0] ? 5 : 4} className={`${th} text-center border-l border-gray-200`}>{yearLabel(y)}</th>)}
                       </tr>
                       <tr>
                         <shipT.SortTh k="method" className={`${th} text-left`}>Shipment Method</shipT.SortTh>
@@ -695,6 +724,7 @@ export default function CostsIncreasePage() {
                           <shipT.SortTh key={`p${y}`} k={`p${y}`} className={th} right>{t('% of sales')}</shipT.SortTh>,
                           <shipT.SortTh key={`c${y}`} k={`c${y}`} className={th} right>{t('Logistic cost')}</shipT.SortTh>,
                           <shipT.SortTh key={`r${y}`} k={`r${y}`} className={th} right>{t('Logistic % of sales')}</shipT.SortTh>,
+                          ...(y > years[0] ? [<shipT.SortTh key={`d${y}`} k={`d${y}`} className={th} right>{t('Δ vs {year}', { year: String(y - 1) })}</shipT.SortTh>] : []),
                         ])}
                       </tr>
                     </thead>
@@ -709,6 +739,7 @@ export default function CostsIncreasePage() {
                               <td key={`p${y}`} className={td}>{a?.sales && tot ? pct((a.sales / tot) * 100, 1) : '–'}</td>,
                               <td key={`c${y}`} className={td}>{c ? fmt.short(c) : '–'}</td>,
                               <td key={`r${y}`} className={`${td} font-semibold`} title={a?.sales && c ? `${eur(c / a.sales, 3)} / €` : ''}>{a?.sales && c ? pct((c / a.sales) * 100, 1) : '–'}</td>,
+                              ...(y > years[0] ? [<td key={`d${y}`} className={td}>{shipRateDelta(shipRate(y, a), shipRate(y - 1, shipAgg[y - 1]?.[m]))}</td>] : []),
                             ];
                           })}
                         </tr>
@@ -720,6 +751,7 @@ export default function CostsIncreasePage() {
                           <td key={`p${y}`} className={td}>{all ? pct((T.sales / all) * 100, 1) : '–'}</td>,
                           <td key={`c${y}`} className={td}>{fmt.short(T.cost)}</td>,
                           <td key={`r${y}`} className={td} title={T.sales ? `${eur(T.cost / T.sales, 3)} / €` : ''}>{T.sales ? pct((T.cost / T.sales) * 100, 1) : '–'}</td>,
+                          ...(y > years[0] ? [<td key={`d${y}`} className={td}>{(() => { const P = shipTotal(y - 1); return shipRateDelta(T.sales ? T.cost / T.sales : null, P.sales ? P.cost / P.sales : null); })()}</td>] : []),
                         ]; })}
                       </tr>
                     </tbody>
@@ -789,8 +821,17 @@ export default function CostsIncreasePage() {
               </Section>
 
               <Section title={t('Import logistics and storage on the value of the goods imported')}
-                source={`${[...sel].map(buLabel).join(' + ')} · ${asAmount ? t('amounts in €') : t('€ of cost for each € of goods bought (GOODS of the containers that arrived in each year, CONTAINER DATE), independent of the sales; Δ in euro cents')}`}>
+                source={`${[...sel].map(buLabel).join(' + ')} · ${asAmount ? t('amounts in €') : (priceBase === 'uvp' ? t('import logistics: € of cost for each € of the goods imported in the year (CONTAINER DATE) valued at HAP (UVP); storage: € of cost for each € of the stock at month end valued at HAP (UVP) (average of the month ends); Δ in € and %') : t('€ of cost for each € of goods bought (GOODS of the containers that arrived in each year, CONTAINER DATE), independent of the sales; Δ in € and %'))}`}>
                 {priceSelector(t('€ of cost for each € of goods valued at {base}', { base: priceBase === 'uvp' ? 'HAP (UVP)' : 'Purchase Value' }) + (priceBase === 'uvp' ? ` · ${t('Σ quantity × HAP (UVP) of the item card of the Goods invoice lines of each container (today\'s value); goods without HAP (UVP) take the ratio of their year and Business Unit')}` : ''))}
+                {priceBase === 'uvp' ? (
+                  <label className="flex flex-wrap items-center gap-2 text-xs cursor-pointer">
+                    <input type="checkbox" checked={hapPallets} onChange={e => { setHapPallets(e.target.checked); store.set('costsIncrease:hapPallets', e.target.checked ? '1' : '0'); }} />
+                    <span className="font-semibold uppercase tracking-wider text-gray-500">{t('Split storage by pallet places')}</span>
+                    <span className="text-gray-500">{hapPallets
+                      ? t('storage split among items and Business Units by pallet places, each item and warehouse rounded up (24.4 → 25 pallets, as the warehouse invoices them); still divided by the HAP (UVP) value of the stock')
+                      : t('storage split among items and Business Units by the HAP (UVP) value of their stock at month end: storage cost for each € of HAP (UVP)')}</span>
+                  </label>
+                ) : (
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span className="font-semibold uppercase tracking-wider text-gray-500">{t('Storage split among items and Business Units by')}</span>
                   <div className="flex rounded-lg border border-gray-300 overflow-hidden">
@@ -801,6 +842,7 @@ export default function CostsIncreasePage() {
                   </div>
                   <span className="text-gray-500">{byPallet ? t('each item takes at least one pallet place per warehouse (stock ÷ units per pallet, rounded up)') : t('exact volume of the stock')}</span>
                 </div>
+                )}
                 {!imp.data?.file ? <p className="text-sm text-gray-500">{t('Upload the COGS Excel to see the import costs.')}</p> : (
                   <>
                     <div className="bg-white rounded-xl border border-gray-200 table-scroll">
@@ -830,6 +872,13 @@ export default function CostsIncreasePage() {
                               <td className="py-1.5 px-2" title={t('Goods valued at HAP (UVP): share of the goods covered by item lines with HAP (UVP)')}>{t('Goods imported at HAP (UVP)')}</td>
                               {years.map(y => <td key={y} className={td} title={t2[y].goods ? `${t('Covered')} ${pct((t2[y].ucov / t2[y].goods) * 100, 0)}` : ''}>{eur(t2[y].base)}</td>)}
                               {!asAmount && years.slice(1).map(y => <td key={`d${y}`} className={td}>{t2[y - 1].base ? pct(((t2[y].base - t2[y - 1].base) / t2[y - 1].base) * 100, 1) : '–'}</td>)}
+                            </tr>
+                          )}
+                          {priceBase === 'uvp' && (
+                            <tr className="border-t border-gray-100 text-gray-500">
+                              <td className="py-1.5 px-2" title={t('Stock in M+F and HUETTEMANN at each month end × HAP (UVP) of the item card, average of the month ends of the year (base of the storage cost)')}>{t('Inventory at HAP (UVP) (average month end)')}</td>
+                              {years.map(y => <td key={y} className={td}>{t2[y].invHap ? eur(t2[y].invHap) : '–'}</td>)}
+                              {!asAmount && years.slice(1).map(y => <td key={`d${y}`} className={td}>{t2[y - 1].invHap ? pct(((t2[y].invHap - t2[y - 1].invHap) / t2[y - 1].invHap) * 100, 1) : '–'}</td>)}
                             </tr>
                           )}
                           <tr className="border-t border-gray-200 text-gray-500">

@@ -550,7 +550,8 @@ export type StorageMonth = {
 export type StorageData = {
   computedAt: string;
   months: StorageMonth[];
-  rows: (string | number)[][];                     // [YYYY-MM, BU, coste por m³, coste por pallets]
+  // [YYYY-MM, BU, coste por m³, coste por pallets, coste por valor HAP (UVP), valor HAP (UVP) del stock a fin de mes]
+  rows: (string | number)[][];
   items: (string | number)[][];                    // [artículo, año, coste por m³, m³ medio, coste por pallets, pallets medios]
   palletM3: number;                                // m³ medio de un pallet (para los artículos sin unidad PAL)
   info: Record<string, [string, string]>;          // artículo → [descripción, BU]
@@ -560,7 +561,7 @@ export type StorageData = {
 export async function storageData(ctx: BcContext, company: string, force = false): Promise<StorageData> {
   const fixed = await readSetting<StorageFixed>(STORAGE_FIXED_SETTING, {});
   const ver = Object.keys(fixed).sort().join('-') || 'bc';
-  return cached(`costsIncreaseStorage5:${company}:${ver}`, 24 * HOUR, () => computeStorage(ctx), force, { refreshAfterMs: 12 * HOUR });
+  return cached(`costsIncreaseStorage6:${company}:${ver}`, 24 * HOUR, () => computeStorage(ctx), force, { refreshAfterMs: 12 * HOUR });
 }
 
 async function computeStorage(ctx: BcContext): Promise<StorageData> {
@@ -568,7 +569,7 @@ async function computeStorage(ctx: BcContext): Promise<StorageData> {
   const thisYear = Number(today.substring(0, 4));
   const fixed = await readSetting<StorageFixed>(STORAGE_FIXED_SETTING, {});
   const bcFrom = `${Math.max(FIRST_YEAR - 1, ...Object.keys(fixed).map(Number)) + 1}-01-01`;
-  const [gl, uoms, bus, names] = await Promise.all([
+  const [gl, uoms, bus, names, cardsU] = await Promise.all([
     bcFetchAll(odataUrl(`${ctx.apiBase}/generalLedgerEntries`, {
       $filter: `accountNumber eq '${STORAGE_ACCOUNT}' and postingDate ge ${bcFrom}`, $select: 'postingDate,debitAmount,creditAmount',
     }), ctx.token, 120_000),
@@ -577,7 +578,16 @@ async function computeStorage(ctx: BcContext): Promise<StorageData> {
     }), ctx.token, 120_000).catch(() => [] as any[]))),
     itemBus(ctx),
     bcFetchAll(odataUrl(`${ctx.apiBase}/items`, { $select: 'number,displayName' }), ctx.token, 120_000),
+    // UVP (HAP) de la ficha, para valorar el stock; Unit Cost para descartar UVP en otra unidad
+    bcFetchAll(odataUrl(`${ctx.customApiBase}/items`, { $select: 'no,uvp,unitCost' }), ctx.token, 120_000).catch(() => [] as any[]),
   ]);
+  // UVP por unidad base; fuera si el Unit Cost es < 5 % o > 60 % del UVP (UVP de otra unidad, p. ej. 51702: UVP del display
+  // de 24 con stock en unidades sueltas)
+  const uvpOf = new Map<string, number>();
+  for (const i of cardsU) {
+    const u = n(i.uvp), c = n(i.unitCost);
+    if (u > 0 && (!c || (c / u >= 0.05 && c / u <= 0.6))) uvpOf.set(s(i.no), u);
+  }
 
   // Coste por mes
   const cost = new Map<string, { cost: number; source: string }>();
@@ -644,10 +654,10 @@ async function computeStorage(ctx: BcContext): Promise<StorageData> {
 
   // Reparto del coste de cada mes: por m³ y por huecos de pallet
   const outMonths: StorageMonth[] = [];
-  const cells = new Map<string, [number, number]>();                      // `${mes}|${BU}` → [por m³, por pallets]
+  const cells = new Map<string, [number, number, number, number]>();      // `${mes}|${BU}` → [por m³, por pallets, por HAP, valor HAP]
   const perItem = new Map<string, { cost: number; m3: number; costP: number; pal: number }>();   // `${artículo}|${año}`
   months.forEach((ym, i) => {
-    let m3 = 0, units = 0, unitsNoVol = 0, skus = 0, skusNoVol = 0, pallets = 0, palletsEst = 0;
+    let m3 = 0, units = 0, unitsNoVol = 0, skus = 0, skusNoVol = 0, pallets = 0, palletsEst = 0, hap = 0;
     const pal = new Map<string, number>();
     for (const [k, a] of stock) {
       if (a[i] <= 0.0001) continue;
@@ -657,6 +667,7 @@ async function computeStorage(ctx: BcContext): Promise<StorageData> {
       if (v) m3 += a[i] * v; else { unitsNoVol += a[i]; skusNoVol++; }
       const [p, est] = palletsOf(no, a[i]);
       pal.set(k, p); pallets += p; if (est) palletsEst += p;
+      hap += a[i] * (uvpOf.get(no) || 0);
     }
     const c = cost.get(ym) || { cost: 0, source: 'BC' };
     outMonths.push({ month: ym, cost: r2(c.cost), source: c.source, m3: Math.round(m3 * 10) / 10, units: Math.round(units), unitsNoVol: Math.round(unitsNoVol), skus, skusNoVol, pallets, palletsEst });
@@ -668,9 +679,11 @@ async function computeStorage(ctx: BcContext): Promise<StorageData> {
       const x = m3 ? c.cost * (itemM3 / m3) : 0;
       const p = pal.get(k) || 0;
       const xp = pallets ? c.cost * (p / pallets) : 0;
+      const itemHap = a[i] * (uvpOf.get(no) || 0);
+      const xh = hap ? c.cost * (itemHap / hap) : 0;
       const ck = `${ym}|${bus.get(no) || ''}`;
-      const cell = cells.get(ck) || [0, 0];
-      cell[0] += x; cell[1] += xp;
+      const cell = cells.get(ck) || [0, 0, 0, 0];
+      cell[0] += x; cell[1] += xp; cell[2] += xh; cell[3] += itemHap;
       cells.set(ck, cell);
       const ik = `${no}|${ym.substring(0, 4)}`;
       const it = perItem.get(ik) || { cost: 0, m3: 0, costP: 0, pal: 0 };
@@ -697,7 +710,7 @@ async function computeStorage(ctx: BcContext): Promise<StorageData> {
   for (const [no] of noVolume) info[no] = info[no] || [nameOf.get(no) || '', bus.get(no) || ''];
   return {
     computedAt: new Date().toISOString(), months: outMonths,
-    rows: [...cells.entries()].map(([k, v]) => { const [m, bu] = k.split('|'); return [m, bu, r2(v[0]), r2(v[1])]; }),
+    rows: [...cells.entries()].map(([k, v]) => { const [m, bu] = k.split('|'); return [m, bu, r2(v[0]), r2(v[1]), r2(v[2]), r2(v[3])]; }),
     items, info, noVolume, palletM3: Math.round(palletM3 * 1000) / 1000,
   };
 }
