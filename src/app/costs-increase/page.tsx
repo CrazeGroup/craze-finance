@@ -413,8 +413,6 @@ export default function CostsIncreasePage() {
     const a = pLevel(pSum(y, bus)), b = pLevel(pSum(y - 1, bus));
     return a === null || !b ? null : a / b - 1;
   };
-  // Cifra de cada vista: Purchase Value = subida del precio; HAP (UVP) = Δ compras ÷ HAP (UVP)
-  const pMain = (y: number, bus: string[]) => (priceBase === 'uvp' ? pLevelChg(y, bus) : (() => { const x = pSum(y, bus); return x.cost ? pChange(x) : null; })());
   const pPp = (y: number, bus: string[]) => { const a = pLevel(pSum(y, bus)), b = pLevel(pSum(y - 1, bus)); return a === null || b === null ? null : (a - b) * 100; };
   // Subida en %
   const fmtChange = (c: number | null) => (c === null ? '–' : `${c > 0 ? '+' : ''}${pct(c * 100, 1)}`);
@@ -445,9 +443,6 @@ export default function CostsIncreasePage() {
     y: r => r.y, cost: r => r.a.cost, units: r => r.a.units, items: r => r.a.items,
     change: r => pChange(r.a), index: r => pIndex(r.y), level: r => pLevel(r.a), lchg: r => pLevelChg(r.y), coverage: r => (r.a.cost ? pCommon(r.a) / r.a.cost : null),
   });
-  const ptBu = useSortable(BUS.filter(b => sel.has(b)), {
-    bu: b => buLabel(b), ...Object.fromEntries(years.map(y => [`y${y}`, (b: string) => (purchAgg[y]?.[b] ? pMain(y, [b]) : null)])),
-  } as Record<string, (b: string) => string | number | null>);
 
   // Almacenaje sobre el valor del inventario a fin de mes (M+F + HUETTEMANN): % = Lagerkosten del mes ÷ valor del stock
   const invByMonth = useMemo(() => {
@@ -903,28 +898,6 @@ export default function CostsIncreasePage() {
                               </tr>
                             );
                           })}
-                        </tbody>
-                      </table>
-                    </div>
-                    <div className="bg-white rounded-xl border border-gray-200 table-scroll">
-                      <table className="w-full text-sm">
-                        <thead className="bg-gray-50 border-b border-gray-200">
-                          <tr>
-                            <ptBu.SortTh k="bu" className={`${th} text-left`}>{priceBase === 'prev' ? t('Price vs previous year') : t('Δ purchases ÷ {base} (all items)', { base: baseName })} · Business Unit</ptBu.SortTh>
-                            {years.map(y => <ptBu.SortTh key={y} k={`y${y}`} className={th} right>{yearLabel(y)}</ptBu.SortTh>)}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {ptBu.sorted.map(b => (
-                            <tr key={b || 'none'} className="border-t border-gray-100">
-                              <td className="py-1.5 px-2 font-semibold text-gray-900 whitespace-nowrap">{buLabel(b)}</td>
-                              {years.map(y => {
-                                const x = purchAgg[y]?.[b]; const c = x ? pMain(y, [b]) : null; const pp = priceBase === 'uvp' && x ? pPp(y, [b]) : null;
-                                return <td key={y} className={`${td} ${c !== null && c > 0.0005 ? 'text-[#C0392B]' : c !== null && c < -0.0005 ? 'text-[#2E7D4F]' : ''}`}
-                                  title={x ? `${t('Purchases')} ${eur(x.cost)} · ${priceBase === 'prev' ? t('Compared purchases') : t('Purchases with {base}', { base: baseName })} ${x.cost ? pct((pCommon(x) / x.cost) * 100, 0) : '–'}${pp !== null ? ` · ${pp > 0 ? '+' : ''}${num(pp, 2)} pp` : ''}${priceBase === 'uvp' && pLevel(x) !== null ? ` · ${t('Purchases ÷ {base}', { base: baseName })} ${pct(pLevel(x)! * 100, 1)}` : ''}` : ''}>{fmtChange(c)}</td>;
-                              })}
-                            </tr>
-                          ))}
                         </tbody>
                       </table>
                     </div>
