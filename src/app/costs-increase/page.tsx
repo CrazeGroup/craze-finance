@@ -865,14 +865,16 @@ export default function CostsIncreasePage() {
                         <thead className="bg-gray-50 border-b border-gray-200">
                           <tr>
                             <pt.SortTh k="y" className={`${th} text-left`}>{t('Year')}</pt.SortTh>
-                            <pt.SortTh k="cost" className={th} right>{t('Purchases')}</pt.SortTh>
-                            <pt.SortTh k="units" className={th} right>{t('Units')}</pt.SortTh>
-                            <pt.SortTh k="items" className={th} right>{t('Items')}</pt.SortTh>
+                            {priceBase === 'prev' && <>
+                              <pt.SortTh k="cost" className={th} right>{t('Purchases')}</pt.SortTh>
+                              <pt.SortTh k="units" className={th} right>{t('Units')}</pt.SortTh>
+                              <pt.SortTh k="items" className={th} right>{t('Items')}</pt.SortTh>
+                            </>}
                             {priceBase === 'prev' && <pt.SortTh k="change" className={th} right>{t('Price vs previous year')}</pt.SortTh>}
                             {priceBase !== 'prev' && <pt.SortTh k="level" className={th} right>{t('Purchases ÷ {base}', { base: baseName })}</pt.SortTh>}
                             {priceBase !== 'prev' && <pt.SortTh k="lchg" className={th} right>{t('Δ purchases ÷ {base} (all items)', { base: baseName })}</pt.SortTh>}
                             {priceBase === 'prev' && <th className={th}>{t('Index')} ({years[0]} = 100)</th>}
-                            <pt.SortTh k="coverage" className={th} right>{priceBase === 'prev' ? t('Compared purchases') : t('Purchases with {base}', { base: baseName })}</pt.SortTh>
+                            {priceBase === 'prev' && <pt.SortTh k="coverage" className={th} right>{t('Compared purchases')}</pt.SortTh>}
                           </tr>
                         </thead>
                         <tbody>
@@ -881,14 +883,16 @@ export default function CostsIncreasePage() {
                             return (
                               <tr key={r.y} className="border-t border-gray-100">
                                 <td className="py-1.5 px-2 font-semibold text-gray-900 whitespace-nowrap">{yearLabel(r.y)}</td>
-                                <td className={td}>{eur(r.a.cost)}</td>
-                                <td className={td}>{num(r.a.units, 0)}</td>
-                                <td className={td}>{num(r.a.items, 0)}</td>
+                                {priceBase === 'prev' && <>
+                                  <td className={td}>{eur(r.a.cost)}</td>
+                                  <td className={td}>{num(r.a.units, 0)}</td>
+                                  <td className={td}>{num(r.a.items, 0)}</td>
+                                </>}
                                 {priceBase === 'prev' && <td className={`${td} font-semibold ${c !== null && c > 0.0005 ? 'text-[#C0392B]' : c !== null && c < -0.0005 ? 'text-[#2E7D4F]' : ''}`}>{fmtChange(c)}</td>}
                                 {priceBase !== 'prev' && <td className={td} title={t('Purchases of the year ÷ units × {base} of the item card', { base: baseName }) + (r.a.oddV ? ` · ${t('{amount} of purchases left out: HAP (UVP) of the card in another unit', { amount: eur(r.a.oddV) })}` : '')}>{(() => { const l = pLevel(r.a); return l === null ? '–' : pct(l * 100, 1); })()}</td>}
                                 {priceBase !== 'prev' && <td className={`${td} font-semibold`}>{(() => { const l = pLevelChg(r.y), a = pLevel(r.a), b = pLevel(pSum(r.y - 1, BUS.filter(x => sel.has(x)))); if (l === null) return '–'; const pp = (a! - b!) * 100; return <span title={`${pp > 0 ? '+' : ''}${num(pp, 2)} pp`} className={l > 0.0005 ? 'text-[#C0392B]' : l < -0.0005 ? 'text-[#2E7D4F]' : ''}>{l > 0 ? '+' : ''}{pct(l * 100, 1)}</span>; })()}</td>}
                                 {priceBase === 'prev' && <td className={td}>{num(pIndex(r.y), 1)}</td>}
-                                <td className={td} title={priceBase === 'prev' ? t('Share of the purchases of the year in items also bought the previous year') : t('Share of the purchases of the year in items with a valid HAP (UVP) on the card')}>{r.a.cost ? pct((pCommon(r.a) / r.a.cost) * 100, 0) : '–'}</td>
+                                {priceBase === 'prev' && <td className={td} title={t('Share of the purchases of the year in items also bought the previous year')}>{r.a.cost ? pct((pCommon(r.a) / r.a.cost) * 100, 0) : '–'}</td>}
                               </tr>
                             );
                           })}
