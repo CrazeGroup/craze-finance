@@ -605,7 +605,11 @@ function totalsOf(t: string, model: HistoryInvoice | undefined, rate?: number, p
     }
   }
   if (taxFree && set.length) {
-    const top = set.slice(0, 5);
+    // Con importes rotulados con € / EUR, solo esos ("in Höhe von 20,00 €"; en la carta de Stadt Karlsruhe el
+    // Aktenzeichen "505.51 .374445.0" daba 505,51; feedback 10.12.2026)
+    const AMT = '\\d{1,3}(?:[.,\']\\d{3})*[.,]\\d{2}';
+    const cur = new Set(amounts([...t.matchAll(new RegExp(`(?:€|EUR)\\s?(${AMT})(?![\\d.,]?\\d)|(?<![\\d.,])(${AMT})\\s?(?:€|EUR)`, 'g'))].map(m => m[1] || m[2]).join(' ')));
+    const top = (set.some(v => cur.has(v)) ? set.filter(v => cur.has(v)) : set).slice(0, 5);
     const count = (v: number) => list.filter(x => x === v).length;
     // El importe igual al neto del modelo manda (Transus B.V.: cada mes 205,60; las líneas de 2,55 se repiten 6 veces,
     // precio + importe de 3 fuentes de datos, feedback 10.12.2026)
