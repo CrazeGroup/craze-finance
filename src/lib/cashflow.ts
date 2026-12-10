@@ -65,7 +65,7 @@ export async function getCashflow(companyId: string, currency: string, showArchi
   });
 
   const transferGroups = validTransferInvoices.reduce((acc: any, inv) => {
-    const activeDate = inv.cashflowDate || inv.dueDate;
+    const activeDate = inv.cashflowDate || inv.confirmedPaymentDate || inv.dueDate;
     const dateStr = activeDate.toISOString().split('T')[0];
     const customerName = inv.customer.name;
     const key = `${customerName}|${dateStr}`;

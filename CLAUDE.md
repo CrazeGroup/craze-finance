@@ -19,7 +19,7 @@ npx tsx src/scripts/<name>.ts  # run a one-off script (sync, debug, data fixes)
 
 There is no test suite. The files in `src/scripts/` named `test*.ts` / `check*.ts` / `debug*.ts` are ad-hoc scripts that call BC or the DB directly. They are not tests.
 
-Env vars: `DATABASE_URL`, `DIRECT_URL` (Postgres), `JWT_SECRET`, `OPENROUTER_API_KEY` (+ optional `OPENROUTER_MODEL`; AI features), `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` (fallbacks), and the Vercel Blob token for uploads. Amazon Vendor SP-API: `SP_API_CLIENT_ID`, `SP_API_CLIENT_SECRET`, `SP_API_VENDOR_REFRESH_TOKEN_<DE|FR|…>`, `SP_API_MARKETPLACE` (default DE). BC credentials and SMTP settings are **not** env vars. They live in the DB (`BusinessCentralConfig` / `EmailConfig`, single row with `id = 1`) and are edited on `/settings`.
+Env vars: `DATABASE_URL`, `DIRECT_URL` (Postgres), `JWT_SECRET`, `OPENROUTER_API_KEY` (+ optional `OPENROUTER_MODEL`; AI features), `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` (fallbacks), and the Vercel Blob token for uploads. Amazon Vendor SP-API: `SP_API_CLIENT_ID`, `SP_API_CLIENT_SECRET`, `SP_API_VENDOR_REFRESH_TOKEN_<DE|FR|…>`, `SP_API_MARKETPLACE` (default DE). plentyONE REST API (B2C shops BODYNESS, Craze Toys, INKEE, PASMO, GALUPY): `PLENTY_URL`, `PLENTY_USER`, `PLENTY_PASSWORD` (`POST /rest/login` → Bearer token, 24 h). BC credentials and SMTP settings are **not** env vars. They live in the DB (`BusinessCentralConfig` / `EmailConfig`, single row with `id = 1`) and are edited on `/settings`.
 
 ## Architecture
 
