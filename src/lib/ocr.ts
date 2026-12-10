@@ -563,13 +563,14 @@ export function finalTotals(t: string) {
 // Importes con coma decimal pegados unos a otros ("589,05[94,0519,00495,000,00495,00 EUR", pie de M+F Spedition):
 // se separa tras cada ",dd" seguido de otra cifra. Solo como segundo intento (en "1,234.56" partiría el número)
 const unglue = (t: string) => t.replace(/(\d,\d{2})(?=\d)/g, '$1 ');
-export function totals(t: string, model: HistoryInvoice | undefined, rate?: number): ReturnType<typeof totalsOf> {
-  const res = totalsOf(t, model, rate);
+// prefer: neto ya hallado (con el modelo) que se mantiene si es un candidato sin IVA (applyVatRates no tiene el modelo)
+export function totals(t: string, model: HistoryInvoice | undefined, rate?: number, prefer?: number | null): ReturnType<typeof totalsOf> {
+  const res = totalsOf(t, model, rate, prefer);
   if (res.net != null) return res;
   const u = unglue(t);
-  return u === t ? res : totalsOf(u, model, rate);
+  return u === t ? res : totalsOf(u, model, rate, prefer);
 }
-function totalsOf(t: string, model: HistoryInvoice | undefined, rate?: number) {
+function totalsOf(t: string, model: HistoryInvoice | undefined, rate?: number, prefer?: number | null) {
   // Total final rotulado con neto + IVA = total: manda (si el tipo pedido cuadra con él, con el redondeo por líneas)
   const fin = finalTotals(t);
   if (fin && (rate == null ? true : rate > 0 && Math.abs(fin.vat - fin.net * rate) <= Math.max(0.05, fin.vat * 0.01))) {
@@ -608,7 +609,8 @@ function totalsOf(t: string, model: HistoryInvoice | undefined, rate?: number) {
     const count = (v: number) => list.filter(x => x === v).length;
     // El importe igual al neto del modelo manda (Transus B.V.: cada mes 205,60; las líneas de 2,55 se repiten 6 veces,
     // precio + importe de 3 fuentes de datos, feedback 10.12.2026)
-    const same = model && model.net > 0 ? top.find(v => Math.abs(v - model.net) <= Math.max(0.02, model.net * 0.005)) : undefined;
+    const want = model && model.net > 0 ? model.net : prefer && prefer > 0 ? prefer : 0;
+    const same = want ? top.find(v => Math.abs(v - want) <= Math.max(0.02, want * 0.005)) : undefined;
     const best = same ?? top.reduce((a, b) => (count(b) > count(a) ? b : a), top[0]);
     return { net: best, vat: 0, total: best, taxable: 0, free: best };
   }
@@ -980,7 +982,7 @@ function applyVatRates(s: OcrSuggestion, text: string, rates: Record<string, num
   // Inversión del sujeto pasivo (19% SERVICES con UE = 0 % en BC) y el PDF cobra IVA (Mailchimp: 55,51 + 19 % OSS =
   // 66,06; "Cambio de 71,40" en USD): se queda la base del PDF, no el importe más alto
   if (pcts[0] === 0 && s.vat && ls.every(l => /^[1-9]\d*(?:[.,]\d+)?\s?%/.test(l.taxCode))) return;
-  const r = totals(flat(text), undefined, pcts[0] / 100);
+  const r = totals(flat(text), undefined, pcts[0] / 100, s.net);
   if (r.net == null || (r.net === s.net && r.vat === s.vat)) return;
   const sum = ls.reduce((a, l) => a + l.quantity * l.unitCost, 0);
   let rest = r.net;
