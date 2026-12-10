@@ -833,6 +833,19 @@ export function ticketMerchant(text: string) {
   }
   return '';
 }
+// Código postal: 4–5 cifras al principio de una línea (tras "CH -", "D-"…) seguidas del nombre de la ciudad
+const isPostcode = (no: string, text: string) => /^\d{4,5}$/.test(no)
+  && new RegExp(`(?:^|\\n)[^\\n\\d]{0,6}${no}\\s+\\p{Lu}`, 'u').test(text);
+// Abonos de DB Fernverkehr ("Rechnung … Version 2" con la Stornierung): Vendor Credit Memo No. = la Auftragsnummer, no
+// el Rechnungsnummer de la factura que anula (regla del usuario 10.12.2026, como CRZ-PC26-00784)
+function dbCreditRules(s: OcrSuggestion, text: string, vendorName: string, h: { help: FieldHelp; values: { invoiceNo: string; invoiceDate: string } }) {
+  if (!/\bDB\b.*fernverkehr|deutsche bahn/i.test(vendorName) || s.documentType !== 'credit_note') return;
+  const m = text.match(/Auftragsnummer\s*:?\s*(\d{6,})/i);
+  if (!m) return;
+  s.invoiceNo = h.values.invoiceNo = m[1];
+  s.source = { ...(s.source || { invoiceDate: 'guess' }), invoiceNo: 'rule' };
+  delete h.help.invoiceNo;
+}
 // Tickets en el proveedor común: Posting Description "<COMERCIO>_dd/mm/aa", como se registran; nº = el del ticket, o
 // ese mismo texto si no tiene (el del modelo hecho con su fecha, "LA CABRERA_30/11/26", o uno dudoso que no es un nº:
 // "2.5d1"). Una Trx. Seq-Cnt o un nº de ticket solo de cifras se deja (dos recibos del mismo comercio y día)
@@ -844,7 +857,9 @@ function ticketRules(s: OcrSuggestion, text: string, vendorName: string, h: { he
   const label = `${merchant}_${d}/${m}/${y.slice(2)}`;
   s.postingDescription = label;
   const fromModel = /_\d{2}\/\d{2}\/\d{2}\.?$/.test(s.invoiceNo);
-  const doubtful = !!h.help.invoiceNo && !/^[A-Z]{0,4}[-\/ ]?\d[\d\-\/]*$/i.test(s.invoiceNo);
+  // Dudoso = la app no está segura, no tiene forma de nº ("2.5d1", ruido de Tesseract) o es un código postal ("08208
+  // SABADELL", "CH - 8500 Frauenfeld"): entonces <COMERCIO>_dd/mm/aa (feedback 10.12.2026, regla del usuario)
+  const doubtful = !!h.help.invoiceNo || !/^[A-Z]{0,4}[-\/ ]?\d[\d\-\/]*$/i.test(s.invoiceNo) || isPostcode(s.invoiceNo, text);
   if (!s.invoiceNo || fromModel || doubtful) {
     s.invoiceNo = h.values.invoiceNo = label;
     s.source = { ...(s.source || { invoiceDate: 'guess' }), invoiceNo: 'rule' };
@@ -1322,7 +1337,7 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
     if (suggestion) {
       if (suggestion.postingDate === suggestion.invoiceDate || !suggestion.postingDate) suggestion.postingDate = h.values.invoiceDate;
       suggestion.invoiceNo = h.values.invoiceNo; suggestion.invoiceDate = h.values.invoiceDate;
-      if (vendor) ticketRules(suggestion, text, vendor.name, h);
+      if (vendor) { ticketRules(suggestion, text, vendor.name, h); dbCreditRules(suggestion, text, vendor.name, h); }
       // Proveedores de tarjeta ("… (Credit Card)"): se paga al momento, vence el día de la factura
       if (!suggestion.dueDate && vendor && /credit card|kreditkarte|tarjeta/i.test(vendor.name)) suggestion.dueDate = suggestion.invoiceDate;
       // Abono sin vencimiento en el modelo: vence el día del documento (feedback 03.12.2026, Stegemann G-GU05159)
