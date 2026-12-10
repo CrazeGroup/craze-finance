@@ -15,7 +15,8 @@ import { ErrorBox, Loading, Section } from '../reporting/ui';
 
 const FIRST_YEAR = 2024;
 const BUS = ['CRAZE TOYS', 'COSMETICS', 'PUBLISHING', 'PASMO TOYS', ''] as const;
-const COMPS = ['container', 'import', 'zoll', 'serviceLog'] as const;
+// Sin Zoll: depende de los códigos arancelarios, no del aumento de costes (src/lib/costsIncrease.ts)
+const COMPS = ['container', 'import', 'serviceLog'] as const;
 type Comp = typeof COMPS[number];
 type SalesYear = { year: number; from: string; to: string; computedAt: string; rows: (string | number)[][]; logisticUnassigned: number; items?: Record<string, number>; lastMonth?: number; coverage?: number[]; shippingGl?: number[]; shippingSource?: string; productEstimated?: { amount: number; sales: number; lines: number; noCost: number; byRatio?: number; byRatioSales?: number };
   logisticTotal?: number[]; intercompany?: { sales: number; product: number; logistic: number }; byShipment?: (string | number)[][] };
@@ -26,10 +27,10 @@ type StorageData = {
 };
 type Container = {
   id: string; month: string; goods: number; costs: Record<Comp, number>; est: Partial<Record<Comp, string>>;
-  bu: Record<string, number>; alloc: 'items' | 'mix'; invoices: number; matched: number; dutyCalc?: number | null;
+  bu: Record<string, number>; alloc: 'items' | 'mix'; invoices: number; matched: number;
   uvp?: Record<string, [number, number]>;   // BU → [valor a HAP (UVP), goods que cubre]
 };
-type ImportData = { computedAt: string; file: { name: string; uploadedAt: string; by: string } | null; containers: Container[]; unmatchedInvoices: string[]; zollFactor?: number | null };
+type ImportData = { computedAt: string; file: { name: string; uploadedAt: string; by: string } | null; containers: Container[]; unmatchedInvoices: string[] };
 type Load<T> = { data: T | null; loading: boolean; error: string | null };
 type PurchaseData = { computedAt: string; rows: (string | number)[][]; info: Record<string, [string, string, number?, number?]> };
 // Base de la subida del precio de compra: HAP (UVP) de la ficha (valor de hoy) o Purchase Value (precio del año anterior)
@@ -41,7 +42,7 @@ type InventoryMonths = { computedAt: string; rows: (string | number)[][] };
 type Agg = { sales: number; shipping: number; product: number };
 const KINDS = [['shipping', 'Shipping logistics'], ['product', 'Product cost']] as const;
 type Kind = typeof KINDS[number][0];
-const compLabel: Record<Comp, string> = { container: 'Container', import: 'Import', zoll: 'Zoll', serviceLog: 'Service Log' };
+const compLabel: Record<Comp, string> = { container: 'Container', import: 'Import', serviceLog: 'Service Log' };
 const zero = (): Agg => ({ sales: 0, shipping: 0, product: 0 });
 const total = (a: Agg) => a.shipping + a.product;
 
@@ -72,7 +73,7 @@ function parseCogs(buf: ArrayBuffer) {
       bt: col('BTSMLINVOICE'), cont: col('CONTAINERN'), contDate: col('CONTAINERDATE'), goods: col('GOODS'),
       sl: col('SERVICELOG'), slR: col('SERVICELOGREASSIGNED'), ct: col('CONTAINER'), ctR: col('CONTAINERREASSIGNED'),
       im: col('IMPORT'), z: col('CUSTOMSZOLL') };
-    const missing = Object.entries(need).filter(([k, i]) => i < 0 && !['bt', 'slR', 'ctR', 'supplier'].includes(k)).map(([k]) => k);
+    const missing = Object.entries(need).filter(([k, i]) => i < 0 && !['bt', 'slR', 'ctR', 'supplier', 'z'].includes(k)).map(([k]) => k);
     if (missing.length) throw new Error(`Columns not found in sheet ${name}: ${missing.join(', ')}`);
     const num = (r: unknown[], i: number) => (i < 0 ? 0 : Number(r[i]) || 0);
     const txt = (r: unknown[], i: number) => (i < 0 ? '' : String(r[i] ?? '').trim());
@@ -258,7 +259,7 @@ export default function CostsIncreasePage() {
   const ctot = (c: Container) => COMPS.reduce((t, k) => t + c.costs[k], 0);
   const cont = useSortable(contRows, {
     id: c => c.id, month: c => c.month, goods: c => c.goods, container: c => c.costs.container, import: c => c.costs.import,
-    zoll: c => c.costs.zoll, serviceLog: c => c.costs.serviceLog, total: c => ctot(c), pct: c => (c.goods ? ctot(c) / c.goods : null),
+    serviceLog: c => c.costs.serviceLog, total: c => ctot(c), pct: c => (c.goods ? ctot(c) / c.goods : null),
     bu: c => Object.entries(c.bu).sort((a, b) => b[1] - a[1])[0]?.[0] || '', matched: c => (c.invoices ? c.matched / c.invoices : null),
   });
   // Base de las subidas / del coste de importación: HAP (UVP) de la ficha o Purchase Value (lo que se pagó)
@@ -276,7 +277,7 @@ export default function CostsIncreasePage() {
       for (const [b0, x] of Object.entries(c.bu)) {
         const bu = BUS.includes(b0 as any) ? b0 : '';
         out[y] = out[y] || {};
-        const a = out[y][bu] = out[y][bu] || { goods: 0, n: 0, uvp: 0, ucov: 0, container: 0, import: 0, zoll: 0, serviceLog: 0 };
+        const a = out[y][bu] = out[y][bu] || { goods: 0, n: 0, uvp: 0, ucov: 0, container: 0, import: 0, serviceLog: 0 };
         a.goods += Math.max(0, c.goods) * x; a.n += x;
         // Valor a UVP del contenedor en esta BU (ya en valor absoluto, no por la parte x)
         const u = c.uvp?.[b0];
@@ -331,7 +332,7 @@ export default function CostsIncreasePage() {
   type T2 = ImpVal & { storage: number; base: number; invHap: number; invCost: number; nm: number };
   const t2Sum = (y: number, bus: string[]): T2 => {
     const nm = storAgg.months[y]?.size || 1;
-    const a: T2 = { goods: 0, n: 0, uvp: 0, ucov: 0, container: 0, import: 0, zoll: 0, serviceLog: 0, storage: 0, base: 0, invHap: 0, invCost: 0, nm };
+    const a: T2 = { goods: 0, n: 0, uvp: 0, ucov: 0, container: 0, import: 0, serviceLog: 0, storage: 0, base: 0, invHap: 0, invCost: 0, nm };
     const nc = invCostAgg.months[y]?.size || 1;
     for (const b of bus) {
       const v = impVal[y]?.[b];
@@ -615,12 +616,12 @@ export default function CostsIncreasePage() {
   } as Record<string, (m: string) => string | number | null>);
 
   const estCount = useMemo(() => {
-    let n = 0, prev = 0, mix = 0, tariff = 0;
+    let n = 0, prev = 0, mix = 0;
     for (const c of imp.data?.containers || []) {
-      for (const k of COMPS) if (c.est[k]) { if (c.est[k] === 'tariff') { tariff++; continue; } n++; if (c.est[k] !== 'month') prev++; }
+      for (const k of COMPS) if (c.est[k]) { n++; if (c.est[k] !== 'month') prev++; }
       if (c.alloc === 'mix') mix++;
     }
-    return { n, prev, mix, tariff };
+    return { n, prev, mix };
   }, [imp.data]);
 
   // Almacenaje por mes y por producto
