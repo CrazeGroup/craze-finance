@@ -1432,6 +1432,9 @@ function labelRe(label: string) {
 }
 function readLearned(t: string, labels: string[] | undefined, kind: 'no' | 'date') {
   for (const label of labels || []) {
+    // Una etiqueta aprendida que no es de nº / fecha de factura no vale (Stadt Karlsruhe: se aprendió "Postfach" porque
+    // se envió el 102932 del apartado de correos como nº; feedback 10.12.2026)
+    if ((kind === 'no' ? NO_BAD : DATE_BAD).test(label.replace(/^col:/, ''))) continue;
     if (label.startsWith('col:')) {
       const c = columnPairs(t).find(p => p.label.toLowerCase() === label.slice(4).toLowerCase());
       const v = c && (kind === 'date' ? dates(c.value)[0]?.iso : /\d/.test(c.value) ? c.value.replace(/[._\-\/]+$/, '') : '');
