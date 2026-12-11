@@ -29,6 +29,11 @@ async function setVatBus(ctx: BcContext, kind: 'invoice' | 'credit', no: string,
 //     su almacén, unidad e IVA) con Unit Price = coste unitario de la línea (Unit Cost (LCY) de la factura) × (1 + markup)
 //     y sin descuento de línea.
 // Lo creado se guarda en el setting rebill:<empresa>:<factura> para no duplicarlo si se vuelve a lanzar.
+// Modo cambio de IVA (opts.taxCode, p. ej. facturas a CRAZE Group AG emitidas sin IVA, 11/12/2026): mismo precio y
+// descuento, líneas con ese VAT Prod. Posting Group y cabecera con opts.vatBus; setting rebillVat:<empresa>:<factura>.
+// Si la factura ya está anulada (abono corrector registrado) solo se crea la factura nueva.
+export type RebillOptions = { taxCode?: string; vatBus?: string; key?: string };
+const keyOf = (company: string, no: string, o: RebillOptions) => `${o.key || 'rebill'}:${company}:${no}`;
 
 const s = (v: any) => (v == null ? '' : String(v).trim());
 const n = (v: any) => Number(v) || 0;
@@ -61,7 +66,7 @@ async function invoiceOf(ctx: BcContext, no: string) {
   return h;
 }
 
-export async function planRebill(ctx: BcContext, company: string, no: string, markup: number): Promise<RebillPlan> {
+export async function planRebill(ctx: BcContext, company: string, no: string, markup: number, opts: RebillOptions = {}): Promise<RebillPlan> {
   const h = await invoiceOf(ctx, no);
   const [v2Lines, custom, ledger] = await Promise.all([
     bcFetchAll(`${ctx.apiBase}/salesInvoices(${h.id})/salesInvoiceLines`, ctx.token),
@@ -78,8 +83,8 @@ export async function planRebill(ctx: BcContext, company: string, no: string, ma
     const type = s(l.lineType), qty = n(l.quantity), seq = n(l.sequence);
     const isItem = type === 'Item';
     const unitCost = isItem ? (costBySeq.get(seq) ?? 0) / (fx || 1) : 0;
-    if (isItem && qty && !unitCost) warnings.push(`Line ${seq} (${s(l.lineObjectNumber)}): no unit cost on the invoice; its price is kept.`);
-    const newPrice = isItem && qty && unitCost ? r5(unitCost * (1 + markup)) : null;
+    if (!opts.taxCode && isItem && qty && !unitCost) warnings.push(`Line ${seq} (${s(l.lineObjectNumber)}): no unit cost on the invoice; its price is kept.`);
+    const newPrice = !opts.taxCode && isItem && qty && unitCost ? r5(unitCost * (1 + markup)) : null;
     const oldNet = n(l.netAmount ?? l.amountExcludingTax);
     return {
       sequence: seq, type, no: s(l.lineObjectNumber), description: s(l.description), uom: s(l.unitOfMeasureCode), qty,
@@ -88,7 +93,7 @@ export async function planRebill(ctx: BcContext, company: string, no: string, ma
     };
   });
   // Lo creado antes solo cuenta si sigue en BC sin registrar (si se ha borrado, se vuelve a crear)
-  const saved = await readSetting<{ creditMemo?: string; invoice?: string }>(`rebill:${company}:${no}`, {});
+  const saved = await readSetting<{ creditMemo?: string; invoice?: string }>(keyOf(company, no, opts), {});
   const done: { creditMemo?: string; invoice?: string } = {};
   if (saved.creditMemo) {
     const x = await bcFetchAll(odataUrl(`${ctx.apiBase}/salesCreditMemos`, { $filter: `number eq '${q(saved.creditMemo)}' and status eq 'Draft'`, $select: 'number' }), ctx.token).catch(() => []);
@@ -98,7 +103,7 @@ export async function planRebill(ctx: BcContext, company: string, no: string, ma
     const x = await bcFetchAll(odataUrl(`${ctx.apiBase}/salesInvoices`, { $filter: `number eq '${q(saved.invoice)}' and status eq 'Draft'`, $select: 'number' }), ctx.token).catch(() => []);
     if (x.length) done.invoice = saved.invoice;
   }
-  if ((saved.creditMemo || saved.invoice) && (saved.creditMemo !== done.creditMemo || saved.invoice !== done.invoice)) await writeSetting(`rebill:${company}:${no}`, done);
+  if ((saved.creditMemo || saved.invoice) && (saved.creditMemo !== done.creditMemo || saved.invoice !== done.invoice)) await writeSetting(keyOf(company, no, opts), done);
   // Comprobaciones previas: cliente, artículos y grupos de IVA de las líneas
   const blockers: string[] = [];
   const itemNos = [...new Set(lines.filter(l => l.type === 'Item' && l.no).map(l => l.no))];
@@ -114,7 +119,8 @@ export async function planRebill(ctx: BcContext, company: string, no: string, ma
     else if (it.blocked === true) blockers.push(`item ${no2} blocked`);
   }
   const codes = new Set(taxGroups.map((x: any) => s(x.code)));
-  for (const t of new Set(v2Lines.map((l: any) => s(l.taxCode)).filter(Boolean))) {
+  if (opts.taxCode && codes.size && !codes.has(opts.taxCode)) blockers.push(`VAT group ${opts.taxCode} does not exist in BC`);
+  for (const t of opts.taxCode ? [] : new Set(v2Lines.map((l: any) => s(l.taxCode)).filter(Boolean))) {
     if (codes.size && !codes.has(t as string)) {
       if (!codes.has(FALLBACK_VAT_PROD)) blockers.push(`VAT group ${t} does not exist in BC and neither does ${FALLBACK_VAT_PROD}`);
       else warnings.push(`VAT ${t} blocked or non-existent: credit memo and new invoice with ${FALLBACK_VAT_BUS} / ${FALLBACK_VAT_PROD}.`);
@@ -144,7 +150,7 @@ async function postPruned(ctx: BcContext, url: string, body: Record<string, unkn
 }
 
 // Copia las líneas de la factura original en un documento nuevo (price: precio nuevo por línea, o el original)
-async function copyLines(ctx: BcContext, srcId: string, base: string, linesEntity: string, price: (l: any) => { unitPrice: number; discountPercent: number }, vatFallback = false) {
+async function copyLines(ctx: BcContext, srcId: string, base: string, linesEntity: string, price: (l: any) => { unitPrice: number; discountPercent: number }, vatFallback = false, taxOverride?: string) {
   const auto = await bcRequest('GET', `${base}/${linesEntity}?$select=id`, ctx.token);
   for (const l of auto?.value || []) await bcRequest('DELETE', `${base}/${linesEntity}(${l.id})`, ctx.token);
   const src = await bcFetchAll(`${ctx.apiBase}/salesInvoices(${srcId})/salesInvoiceLines`, ctx.token);
@@ -155,7 +161,8 @@ async function copyLines(ctx: BcContext, srcId: string, base: string, linesEntit
     if (type && type !== 'Comment') {
       Object.assign(body, { lineObjectNumber: s(l.lineObjectNumber), quantity: n(l.quantity), ...price(l) });
       if (s(l.unitOfMeasureCode)) body.unitOfMeasureCode = s(l.unitOfMeasureCode);
-      if (vatFallback) body.taxCode = FALLBACK_VAT_PROD;
+      if (taxOverride) body.taxCode = taxOverride;
+      else if (vatFallback) body.taxCode = FALLBACK_VAT_PROD;
       else if (s(l.taxCode)) body.taxCode = s(l.taxCode);
       if (s(l.locationId) && s(l.locationId) !== '00000000-0000-0000-0000-000000000000') body.locationId = s(l.locationId);
     }
@@ -163,7 +170,7 @@ async function copyLines(ctx: BcContext, srcId: string, base: string, linesEntit
       await bcRequest('POST', `${base}/${linesEntity}`, ctx.token, body);
     } catch (e: any) {
       // Grupo de IVA de la factura que ya no existe (NO VAT): el que BC ponga por defecto al artículo
-      if (!body.taxCode || !/VAT Prod\. Posting Group/i.test(String(e?.message))) throw e;
+      if (taxOverride || !body.taxCode || !/VAT Prod\. Posting Group/i.test(String(e?.message))) throw e;
       delete body.taxCode;
       await bcRequest('POST', `${base}/${linesEntity}`, ctx.token, body);
       notes.add(`VAT group ${s(l.taxCode)} of the original invoice no longer exists: the lines carry the item's default VAT, please check`);
@@ -272,16 +279,23 @@ export async function setOriginalCosts(ctx: BcContext, no: string, done: { credi
   return out;
 }
 
-export async function runRebill(ctx: BcContext, company: string, no: string, markup: number) {
-  const plan = await planRebill(ctx, company, no, markup);
+export async function runRebill(ctx: BcContext, company: string, no: string, markup: number, opts: RebillOptions = {}) {
+  const plan = await planRebill(ctx, company, no, markup, opts);
   if (plan.blockers.length) throw new Error(`Nothing is created for ${no}: ${plan.blockers.join(' · ')}`);
-  const key = `rebill:${company}:${no}`;
+  const key = keyOf(company, no, opts);
   const done: { creditMemo?: string; invoice?: string } = { ...(plan.done || {}) };
   const warnings = [...plan.warnings];
   const h = await invoiceOf(ctx, no);
+  // Ya anulada en BC (abono corrector registrado): no hace falta otro abono
+  let cancelledBy = '';
+  if (!done.creditMemo && /cancel/i.test(s(h.status))) {
+    const posted = await bcFetchAll(odataUrl(`${ctx.apiBase}/salesCreditMemos`, { $filter: `invoiceNumber eq '${q(no)}'`, $select: 'number,status' }), ctx.token).catch(() => [] as any[]);
+    cancelledBy = s(posted.find((x: any) => !/draft/i.test(s(x.status)))?.number) || '?';
+    warnings.push(`${no} was already cancelled in BC by credit memo ${cancelledBy} (posted): only the new invoice is created.`);
+  }
 
   // 1) Abono corrector (copia de la factura, liquidado contra ella)
-  if (!done.creditMemo) {
+  if (!done.creditMemo && !cancelledBy) {
     const drafts = () => bcFetchAll(odataUrl(`${ctx.apiBase}/salesCreditMemos`, { $filter: `invoiceNumber eq '${q(no)}' and status eq 'Draft'`, $select: 'id,number' }), ctx.token).catch(() => [] as any[]);
     let cm = (await drafts())[0];
     if (cm) warnings.push(`There was already an unposted credit memo for ${no}: ${s(cm.number)} (it is reviewed).`);
@@ -332,11 +346,12 @@ export async function runRebill(ctx: BcContext, company: string, no: string, mar
     const bySeq = new Map(plan.lines.map(l => [l.sequence, l]));
     try {
       await ignoreCustomQty(ctx, 'invoice', s(inv.number));
-      if (plan.vatFallback) await setVatBus(ctx, 'invoice', s(inv.number), FALLBACK_VAT_BUS);
+      if (opts.vatBus) await setVatBus(ctx, 'invoice', s(inv.number), opts.vatBus);
+      else if (plan.vatFallback) await setVatBus(ctx, 'invoice', s(inv.number), FALLBACK_VAT_BUS);
       await copyLines(ctx, h.id, base, 'salesInvoiceLines', l => {
         const p = bySeq.get(n(l.sequence));
         return p?.newPrice != null ? { unitPrice: p.newPrice, discountPercent: 0 } : { unitPrice: n(l.unitPrice), discountPercent: n(l.discountPercent) };
-      }, plan.vatFallback);
+      }, plan.vatFallback, opts.taxCode);
     } catch (e) {
       await bcRequest('DELETE', base, ctx.token).catch(() => {});
       throw e;
@@ -349,5 +364,5 @@ export async function runRebill(ctx: BcContext, company: string, no: string, mar
   try { await setOriginalDates(ctx, no, done); } catch (e: any) { warnings.push(`${no}: could not set the date of the original invoice (${String(e?.message).substring(0, 160)}).`); }
   warnings.push(...[...notes].map(x => `${no}: ${x}.`));
   notes.clear();
-  return { ...plan, done, warnings };
+  return { ...plan, done, warnings, cancelledBy: cancelledBy || undefined };
 }

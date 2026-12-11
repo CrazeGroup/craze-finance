@@ -523,6 +523,9 @@ const es: Record<string, string> = {
   'Internal Server Error': 'Error interno del servidor',
   // audit log (logAction)
   'Price re-invoicing': 'Refacturación por precio',
+  'VAT re-invoicing': 'Refacturación por IVA',
+  '{no} was already cancelled in BC by credit memo {cm} (posted): only the new invoice is created.': '{no} ya estaba anulada en BC con el abono {cm} (registrado): solo se crea la factura nueva.',
+  'VAT group {code} does not exist in BC': 'El grupo de IVA {code} no existe en BC',
   '{invoice} → credit memo {cm} · invoice {newInvoice} (price = cost +{markup} %)': '{invoice} → abono {cm} · factura {newInvoice} (precio = coste +{markup} %)',
   'Intercompany re-invoicing: PDF attached': 'Refacturación intercompany: PDF adjunto',
   'Intercompany re-invoicing (purchases)': 'Refacturación intercompany (compras)',

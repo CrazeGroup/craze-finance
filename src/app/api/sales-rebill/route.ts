@@ -10,6 +10,7 @@ export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
 
 // Refacturación por precio de una factura de venta: POST { invoice, markup (0.10 = +10 %), dryRun }
+// vatCode = cambio de IVA (mismo precio, líneas con ese VAT Prod. Posting Group, cabecera vatBus, por defecto NAC).
 // dryRun = solo el plan (líneas con coste y precio nuevo); si no, crea el abono corrector y la factura nueva sin registrar.
 export async function POST(req: Request) {
   try {
@@ -17,7 +18,9 @@ export async function POST(req: Request) {
     if (company === 'ALL') return NextResponse.json({ error: 'Select a specific company.' }, { status: 400 });
     const body = await req.json();
     const invoice = String(body?.invoice || '').trim();
-    const markup = Number(body?.markup);
+    const vatCode = body?.vatCode ? String(body.vatCode).trim() : '';
+    const opts = vatCode ? { taxCode: vatCode, vatBus: String(body?.vatBus || 'NAC').trim(), key: 'rebillVat' } : {};
+    const markup = vatCode ? 0 : Number(body?.markup);
     if (!invoice || !Number.isFinite(markup) || markup < 0 || markup > 5) return NextResponse.json({ error: 'Invalid parameters' }, { status: 400 });
     const ctx = await getBcContext(company);
     // Repara un abono ya creado: precio y descuento de la factura original
@@ -43,9 +46,10 @@ export async function POST(req: Request) {
       const done = await readSetting<{ creditMemo?: string; invoice?: string }>(`rebill:${company}:${invoice}`, {});
       return NextResponse.json({ dates: await setOriginalDates(ctx, invoice, done) });
     }
-    if (body.dryRun) return NextResponse.json(await planRebill(ctx, company, invoice, markup));
-    const result = await runRebill(ctx, company, invoice, markup);
-    await logAction('Price re-invoicing', `${invoice} → credit memo ${result.done.creditMemo || '—'} · invoice ${result.done.invoice || '—'} (price = cost +${Math.round(markup * 100)} %)`, company);
+    if (body.dryRun) return NextResponse.json(await planRebill(ctx, company, invoice, markup, opts));
+    const result = await runRebill(ctx, company, invoice, markup, opts);
+    if (vatCode) await logAction('VAT re-invoicing', `${invoice} → credit memo ${result.done.creditMemo || result.cancelledBy || '—'} · invoice ${result.done.invoice || '—'} (VAT ${vatCode})`, company);
+    else await logAction('Price re-invoicing', `${invoice} → credit memo ${result.done.creditMemo || '—'} · invoice ${result.done.invoice || '—'} (price = cost +${Math.round(markup * 100)} %)`, company);
     return NextResponse.json(result);
   } catch (error: any) {
     console.error('Refacturación:', error);
