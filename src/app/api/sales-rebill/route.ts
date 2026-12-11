@@ -24,7 +24,7 @@ export async function POST(req: Request) {
     const opts = vatCode ? { taxCode: vatCode, vatBus: String(body?.vatBus || 'NAC').trim(), key: 'rebillVat' }
       : currency ? { currency, key: 'rebillCur' } : {};
     const markup = vatCode || currency ? 0 : Number(body?.markup);
-    if (!Array.isArray(body?.deleteDrafts) && (!invoice || !Number.isFinite(markup) || markup < 0 || markup > 5) return NextResponse.json({ error: 'Invalid parameters' }, { status: 400 });
+    if (!Array.isArray(body?.deleteDrafts) && (!invoice || !Number.isFinite(markup) || markup < 0 || markup > 5)) return NextResponse.json({ error: 'Invalid parameters' }, { status: 400 });
     const ctx = await getBcContext(company);
     // { deleteDrafts: ['SI-…'] }: borra esos borradores de factura de venta de la empresa (nunca una registrada)
     if (Array.isArray(body?.deleteDrafts)) {
