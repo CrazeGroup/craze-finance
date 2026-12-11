@@ -524,6 +524,12 @@ const es: Record<string, string> = {
   // audit log (logAction)
   'Price re-invoicing': 'Refacturación por precio',
   'VAT re-invoicing': 'Refacturación por IVA',
+  'Intercompany purchase in CRAZE Group AG': 'Compra intercompany en CRAZE Group AG',
+  '{doc} → {no} (replaces drafts {drafts})': '{doc} → {no} (sustituye los borradores {drafts})',
+  'PDF of {doc} not attached: {error}': 'PDF de {doc} no adjuntado: {error}',
+  'Totals differ from {doc}: net {a} vs {b}, VAT {c} vs {d}': 'Los totales no coinciden con {doc}: neto {a} vs {b}, IVA {c} vs {d}',
+  '{doc} is already posted in {company}: {nos}': '{doc} ya está registrada en {company}: {nos}',
+  '{doc} already has drafts in {company}: {nos}': '{doc} ya tiene borradores en {company}: {nos}',
   '{no} was already cancelled in BC by credit memo {cm} (posted): only the new invoice is created.': '{no} ya estaba anulada en BC con el abono {cm} (registrado): solo se crea la factura nueva.',
   'VAT group {code} does not exist in BC': 'El grupo de IVA {code} no existe en BC',
   '{invoice} → credit memo {cm} · invoice {newInvoice} (price = cost +{markup} %)': '{invoice} → abono {cm} · factura {newInvoice} (precio = coste +{markup} %)',
