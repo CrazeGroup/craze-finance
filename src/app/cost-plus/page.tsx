@@ -2,12 +2,14 @@
 
 import React, { Fragment, useEffect, useMemo, useState } from 'react';
 import Image from 'next/image';
-import { ChevronDown, ChevronRight, RefreshCw, RotateCcw } from 'lucide-react';
+import { ChevronDown, ChevronRight, Download, FilePlus2, RefreshCw, RotateCcw } from 'lucide-react';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useLanguage, useT } from '@/contexts/LanguageContext';
 import { useSortable } from '@/components/useSortable';
 import { makeT } from '../reporting/i18n';
 import { ErrorBox, Loading, Section } from '../reporting/ui';
+import CostPlusInvoiceDialog from './CostPlusInvoiceDialog';
+import { downloadCostPlusXlsx, type XlsRow } from './exportExcel';
 
 // Cálculo cost plus (Craze Iberia SL): 1) gastos del grupo 6 por mes, nóminas (640 + 642) y resto; 2) nómina de cada
 // mes repartida en Core / Servicio recurrente / Ventas con un % por mes (editable; por defecto el del año); 3) reparto de
@@ -66,6 +68,7 @@ export default function CostPlusPage() {
   const [state, setState] = useState<{ data: Data | null; loading: boolean; error: string | null }>({ data: null, loading: true, error: null });
   const [inputs, setInputs] = useState<Inputs | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [showInvoice, setShowInvoice] = useState(false);
   const [open, setOpen] = useState<Set<string>>(new Set());
 
   const isIberia = selectedCompany === COMPANY;
@@ -159,6 +162,32 @@ export default function CostPlusPage() {
     const yearTotal = template?.map((r, j) => ({ amount: r2(sum(byMonth.map(b => b?.[j].amount || 0))), gmbh: r2(sum(byMonth.map(b => b?.[j].gmbh || 0))), ag: r2(sum(byMonth.map(b => b?.[j].ag || 0))) })) || [];
     return { byMonth, missing, template, yearTotal, gmbhPct, agPct, billTotal };
   }, [view, inputs, t, fmt]);
+
+  // Líneas de las facturas de un mes: en inglés (es un documento para el cliente, no se traduce), sin las filas de
+  // base y total; el markup en su propia línea
+  const INV_LABEL: Record<string, string> = { core: 'Core', recurring: 'Recurring service', sales: 'Sales', other: 'Other expenses' };
+  const linesOf = (m: number) => {
+    const i = view?.months.indexOf(m) ?? -1;
+    const b = i >= 0 ? invoice?.byMonth[i] : null;
+    if (!b || !inputs) return null;
+    const desc = (key: string) => `Service Cost Plus ${monthLabel(m)} - ${key === 'markup' ? `Markup ${inputs.markupPct}%` : INV_LABEL[key]}`;
+    const pick = (f: 'gmbh' | 'ag') => b.filter(r => r.kind === 'concept' || r.kind === 'markup').map(r => ({ description: desc(r.key), amount: r[f] }));
+    return { gmbh: pick('gmbh'), ag: pick('ag') };
+  };
+  const exportExcel = () => {
+    if (!invoice?.template || !view) return;
+    const rows: XlsRow[] = [];
+    invoice.template.forEach((r, j) => {
+      for (const [f, entity] of [['amount', t('Total')], ['gmbh', `CRAZE GmbH · ${pct(invoice.gmbhPct, 2)}`], ['ag', `CRAZE Group AG · ${pct(invoice.agPct, 2)}`]] as const)
+        rows.push({ label: r.sub ? `${r.label} (${r.sub})` : r.label, entity, kind: r.kind, main: f === 'amount', values: invoice.byMonth.map(b => (b ? b[j][f] : null)), total: invoice.yearTotal[j][f] });
+    });
+    void downloadCostPlusXlsx({
+      title: `${t('Cost plus invoice split')} ${year} · Craze Iberia SL`,
+      subtitle: `${t('Markup')} ${fmt.pct(inputs!.markupPct, 2)} · CRAZE GmbH ${pct(invoice.gmbhPct)} / CRAZE Group AG ${pct(invoice.agPct)}`,
+      months: view.months.map(monthLabel), rows, headers: { concept: t('Concept'), entity: t('Entity'), total: t('Total') },
+      file: `Cost_plus_Craze_Iberia_${year}.xlsx`,
+    });
+  };
 
   const setConceptPct = (m: number, i: number, v: number) => {
     const cur = [...(view!.pctOf(m) || [0, 0, 0])] as Pct3;
@@ -322,6 +351,12 @@ export default function CostPlusPage() {
                     <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500">{t('Markup %')}</span>
                     <NumInput value={inputs.markupPct} onSave={v => save('markup', undefined, v)} width="w-16" /> %
                   </label>
+                  {invoice?.template && (
+                    <>
+                      <button onClick={exportExcel} className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-gray-300 bg-white text-sm text-gray-700 hover:text-gray-900"><Download size={14} /> Excel</button>
+                      <button onClick={() => setShowInvoice(true)} className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#C8186C] text-white text-sm font-semibold hover:opacity-90"><FilePlus2 size={14} /> {t('Create invoice')}</button>
+                    </>
+                  )}
                   {inputs.updatedAt && <span className="text-xs text-gray-400">{t('last change {date} by {user}', { date: new Date(inputs.updatedAt).toLocaleString(locale, { dateStyle: 'short', timeStyle: 'short' }), user: inputs.updatedBy || '–' })}</span>}
                 </div>
 
@@ -410,6 +445,11 @@ export default function CostPlusPage() {
             </>
           )}
       </main>
+      {showInvoice && view && invoice && (
+        <CostPlusInvoiceDialog year={year} eur={eur} onClose={() => setShowInvoice(false)} linesOf={linesOf}
+          months={view.months.map((m, i) => ({ m, label: monthLabel(m), ok: !!invoice.byMonth[i] }))}
+          defaultMonth={[...view.months].reverse().find((m, k) => !!invoice.byMonth[view.months.length - 1 - k]) ?? view.months[view.months.length - 1]} />
+      )}
     </div>
   );
 }
