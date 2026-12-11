@@ -524,6 +524,7 @@ const es: Record<string, string> = {
   'Invalid period': 'Periodo no válido',
   'Invalid invoice': 'Factura no válida',
   'Internal Server Error': 'Error interno del servidor',
+  'Sales invoice drafts deleted': 'Borradores de factura de venta borrados',
   // audit log (logAction)
   'Price re-invoicing': 'Refacturación por precio',
   'VAT re-invoicing': 'Refacturación por IVA',
