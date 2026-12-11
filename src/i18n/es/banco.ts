@@ -69,6 +69,7 @@ const es: Record<string, string> = {
   'difference {d}': 'diferencia {d}',
   'Apply': 'Liquidar',
   'Remove the application': 'Quitar la liquidación',
+  'The only line always takes the movement amount. Click to add a second line and split it: then both amounts can be edited.': 'Con una sola línea el importe es siempre el del movimiento. Haz clic para añadir una segunda línea y repartirlo: entonces se pueden editar los dos importes.',
   'appl. {doc}': 'liq. {doc}',
   'Document no. (auto)': 'Nº documento (auto)',
   'Line': 'Línea',

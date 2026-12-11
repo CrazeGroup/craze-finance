@@ -431,7 +431,12 @@ function LinesEditor({ row, bankNo, file, input, names, lists, setLine, setDoc, 
           <input value={l.description} onChange={e => setLine(i, { description: e.target.value })} maxLength={100} className={`${input} flex-1 min-w-0`} />
           {row.lines.length > 1 ? (
             <input type="number" step="0.01" value={l.amount} onChange={e => setLine(i, { amount: parseFloat(e.target.value) || 0 })} className={`${input} w-28 text-right`} />
-          ) : <span className="w-28 text-right text-gray-500">{fmt(l.amount)}</span>}
+          ) : (
+            // Una sola línea lleva siempre el importe del movimiento; para repartirlo se añade otra línea y entonces los
+            // importes se pueden editar (feedback 10.12.2026: "¿por qué no me deja editar el amount?")
+            <button type="button" onClick={addLine} title={t('The only line always takes the movement amount. Click to add a second line and split it: then both amounts can be edited.')}
+              className="w-28 text-right text-gray-500 border border-dashed border-gray-300 rounded px-1.5 py-1 hover:border-gray-500 hover:text-gray-800">{fmt(l.amount)}</button>
+          )}
           {(l.accountType === 'Customer' || l.accountType === 'Vendor') && !!l.accountNo.trim() && (
             <ApplyPicker side={l.accountType} no={l.accountNo.trim()} amount={l.amount} applied={l.appliesToDocNo}
               onApply={docs => replaceLine(i, docs.map(d => ({

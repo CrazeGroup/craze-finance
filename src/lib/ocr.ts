@@ -173,6 +173,12 @@ const nameWords = (name: string) => norm(name.replace(/\([^)]*\)/g, ' ')).split(
 const vendorCurrency = (v: VendorRow) => v.currency || v.name.match(/\((USD|EUR|GBP|CHF|CNY|AED)\)/i)?.[1]?.toUpperCase() || '';
 
 const BANK_NAME = /\b(sparkasse|bank|banco|banque|volksbank|raiffeisen|commerzbank|santander|sabadell|caixa|bbva|hsbc|barclays|abn amro|postbank)\b/i;
+const PASSENGER = /\b(travel data for|reisedaten f[üu]r|passenger name|name of passenger|passagier|pasajero)\b/i;
+function withoutPassenger(t: string) {
+  const lines = t.split('\n');
+  // La línea con la etiqueta y, si la etiqueta va al principio sin valor detrás (el valor va delante), la anterior
+  return lines.filter((l, i) => !PASSENGER.test(l) && !(i + 1 < lines.length && /^\s*(travel data for|reisedaten)/i.test(lines[i + 1]) && !/[:]\s*\S/.test(lines[i + 1]))).join('\n');
+}
 const PAY_LINE = /\b(IBAN|BIC|SWIFT|BLZ|Bankverbindung|Kontonummer|Konto-?Nr)\b/i;
 type Hints = Record<string, string | null>;
 const hintsKey = (company: string) => `ocr:hints:${company}`;
@@ -183,7 +189,9 @@ export async function matchVendors(ctx: BcContext, text: string, ids: string[], 
   ids = ids.filter(id => id !== `vat:${ownVat}`);
   // El nombre del emisor está en la cabecera / el pie de la primera página, no en las líneas: en un PDF de 209 páginas
   // de Kaufland Marketplace "Magic", "Rainbow" y "Stadt" salían en títulos de producto (Magic Rainbow, Stadt Karlsruhe)
-  const zone = text.length > 5000 ? `${text.slice(0, 3000)}\n${text.slice(-1500)}` : text;
+  // El pasajero de un billete ("HILGER, STEFANIE / Travel data for / Reisedaten für") no es el emisor: daba como
+  // dudoso al empleado-proveedor 7300025 Hilger Stefanie frente a Lufthansa (feedback 10.12.2026)
+  const zone = withoutPassenger(text.length > 5000 ? `${text.slice(0, 3000)}\n${text.slice(-1500)}` : text);
   const words = new Set(norm(zone).split(/[^a-z0-9]+/));
   const flat = norm(zone).replace(/[^a-z0-9]+/g, ' ');
   // Un banco nombrado en los datos de pago ("Zahlungen an Stadt Karlsruhe, Sparkasse Karlsruhe, IBAN: …") es el banco
@@ -402,7 +410,8 @@ const MONTHS: Record<string, string> = {
 };
 // Fechas: 2026-10-24, 24.10.2026, 24/10/26, 24-OCT-26, 24 Aug 2026, Aug 24, 2026, 24 de nov. 2026 / 03 de des, 2026
 // (tickets en castellano y catalán, SUSHI21 Sabadell, feedback 10.12.2026)
-const DATE_RE = /\d{4}-\d{2}-\d{2}|\d{1,2}[./]\d{1,2}[./]\d{2,4}|\d{1,2}-\d{1,2}-\d{4}|\d{1,2} de [A-Za-zç]{3,10}\.?,? (?:de )?\d{4}|\d{1,2}[ -][A-Za-zä]{3,9}\.?[ -]\d{2,4}|[A-Za-z]{3,9}\.? \d{1,2},? \d{4}/g;
+// Billetes de avión: "15OCT26" / "19NOV26" (Date of issue de Lufthansa, feedback 10.12.2026)
+const DATE_RE = /(?<![A-Za-z\d])\d{2}(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\d{2}(?![A-Za-z\d])|\d{4}-\d{2}-\d{2}|\d{1,2}[./]\d{1,2}[./]\d{2,4}|\d{1,2}-\d{1,2}-\d{4}|\d{1,2} de [A-Za-zç]{3,10}\.?,? (?:de )?\d{4}|\d{1,2}[ -][A-Za-zä]{3,9}\.?[ -]\d{2,4}|[A-Za-z]{3,9}\.? \d{1,2},? \d{4}/g;
 // Fechas americanas M/D/A (3CG Dimetyd LLC: "Invoice Date: 11/30/2026", feedback 09.12.2026): el documento entero se
 // lee como M/D/A cuando alguna fecha con barras solo cabe así (segundo número > 12) y ninguna es D/M/A sin duda. Se
 // decide una vez por documento (setDocDates en processPdf / learnFields) porque dates() lee trozos del texto
@@ -432,6 +441,8 @@ function parseDate(s: string) {
   }
   m = s.match(/^(\d{1,2}) de ([A-Za-zç]{3})[A-Za-zç]*\.?,? (?:de )?(\d{4})$/) || s.match(/^(\d{1,2})[ -]([A-Za-zä]{3})[A-Za-zä]*\.?[ -](\d{2,4})$/);
   if (m && MONTHS[m[2].toLowerCase()]) return `${m[3].length === 2 ? '20' + m[3] : m[3]}-${MONTHS[m[2].toLowerCase()]}-${m[1].padStart(2, '0')}`;
+  m = s.match(/^(\d{2})([A-Z]{3})(\d{2})$/);
+  if (m && MONTHS[m[2].toLowerCase()]) return `20${m[3]}-${MONTHS[m[2].toLowerCase()]}-${m[1]}`;
   m = s.match(/^([A-Za-z]{3})[A-Za-z]*\.? (\d{1,2}),? (\d{4})$/);
   if (m && MONTHS[m[1].toLowerCase()]) return `${m[3]}-${MONTHS[m[1].toLowerCase()]}-${m[2].padStart(2, '0')}`;
   return '';
@@ -1455,8 +1466,9 @@ function readLearned(t: string, labels: string[] | undefined, kind: 'no' | 'date
   return '';
 }
 const NO_GOOD = /(aktenzeichen|kassenzeichen|invoice|rechnung|factura|facture|fattura|beleg|document|dokument|nota|note|gutschrift|credit|bill|receipt|recibo|quittung|ticket|abono|avoir|n[º°o]\.?$|nr\.?$|number|nummer|numero|número|#)/i;
+const NO_AFTER = /^\W{0,3}(ticket ?number|ticketnummer|document number|dokumentennummer|invoice number|rechnungsnummer)\b/i;
 const NO_INVOICE_WORD = /(invoice|rechnung|factura|facture|fattura|beleg|gutschrift|credit note|debit note|nota)/i;
-const NO_BAD = /\b(eori|p\.?\s?iva|fisc|cif|nif|capital|r\.?c\.?s|rea\b|id-nr|steuernr|steuernummer|st\.-nr|handelsreg|order|bestell|auftrag|pedido|ordine|commande|customer|kunde|cliente|client|vat|ust|mwst|tax|steuer|iban|bic|swift|tel|phone|fax|mobil|konto|account|cuenta|lieferschein|delivery|albar|asin|ean|plz|zip|hrb|registr|amtsgericht|blz|contract|vertrag|mandat|sepa|gläubiger|creditor id|page|seite|página|postfach|p\.?\s?o\.?\s?box|apartado)/i;
+const NO_BAD = /\b(eori|p\.?\s?iva|fisc|cif|nif|capital|r\.?c\.?s|rea\b|id-nr|steuernr|steuernummer|st\.-nr|handelsreg|order|bestell|auftrag|pedido|ordine|commande|customer|kunde|cliente|client|vat|ust|mwst|tax|steuer|iban|bic|swift|tel|phone|fax|mobil|konto|account|cuenta|lieferschein|delivery|albar|asin|ean|plz|zip|hrb|registr|amtsgericht|blz|contract|vertrag|mandat|sepa|gläubiger|creditor id|page|seite|página|booking ref|buchungscode|postfach|p\.?\s?o\.?\s?box|apartado)/i;
 const DATE_GOOD = /(invoice ?date|rechnungsdatum|belegdatum|fecha(?: de)?(?: la)? factura|date de (?:la )?facture|data (?:della )?fattura|debit note date|credit note date|gutschriftsdatum|issue date|date of issue|ausstellungsdatum)/i;
 const DATE_WEAK = /(datum|date|fecha|data|vom|del|du|dated)\s*:?\s*$/i;
 const DATE_BAD = /(f\s?[üu]\s?r$|\bfor$|\bpara$|\bper$|due|fällig|faellig|zahlbar|vencim|payable|period|zeitraum|leistung|liefer|delivery|lieferdatum|order|bestell|pedido|auftrag|from|bis|von|desde|hasta|print|druck|erstellt|valid|gültig|birth|seit|since|to$|al$|until|bezahlt|paid|payment)/i;
@@ -1493,6 +1505,8 @@ function noOptions(t: string, history: HistoryInvoice[], ids: string[]) {
     if (NO_GOOD.test(label)) score += 3;
     if (NO_INVOICE_WORD.test(label)) score += 2;
     if (NO_BAD.test(label)) score -= 5;
+    // Etiqueta detrás del valor (itinerario de Lufthansa: "2202257372092 Ticket number / Ticketnummer")
+    if (!/:\s*$/.test(t.slice(Math.max(0, m.index! - 3), m.index!)) && NO_AFTER.test(t.slice(m.index! + m[0].length, m.index! + m[0].length + 30))) score += 5;
     if (shapes.some(x => sameShape(x, v, true))) score += 4;
     else if (shapes.some(x => sameShape(x, v))) score += 2;
     if (/(?:^|\s)(doc|ref|referen|referencia|riferimento|beleg)/i.test(label)) score += 1;
@@ -1519,7 +1533,11 @@ function dateOptions(t: string) {
     // La etiqueta pegada a la fecha manda; las palabras de antes solo suman un poco
     const adj = labelAt(t, d.index), win = t.slice(Math.max(0, d.index - 40), d.index);
     let score = 1 + (k < 3 ? 1 : 0);
+    // La etiqueta detrás del valor (itinerario de Lufthansa: "19NOV26 Date of issue / Ausstellungsdatum"; el pie
+    // repite la fecha de impresión "Köln 10.12.2026" en cada página, feedback 10.12.2026)
+    const next = t.slice(d.index + d.raw.length, d.index + d.raw.length + 30);
     if (DATE_GOOD.test(adj)) score += 6;
+    else if (!DATE_WEAK.test(adj) && new RegExp(`^\\s*${DATE_GOOD.source}`, 'i').test(next)) score += 6;
     else if (DATE_WEAK.test(adj)) score += 2;
     else if (DATE_GOOD.test(win)) score += 2;
     if (DATE_BAD.test(adj)) score -= 4;
