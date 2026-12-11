@@ -332,6 +332,16 @@ async function sameAmounts(ctx: BcContext, h: any, newId: string, currency: stri
   if (diffs.length) throw new Error(`The new invoice in ${currency} does not match ${s(h.number)}: ${diffs.join(' · ')}`);
 }
 
+// Vencimiento = el de la factura original (BC lo recalcula con las condiciones de pago al crear el documento)
+export async function setOriginalDueDate(ctx: BcContext, no: string, done: { creditMemo?: string; invoice?: string }) {
+  const h = await invoiceOf(ctx, no);
+  for (const [entity, num] of [['salesCreditMemos', done.creditMemo], ['salesInvoices', done.invoice]] as const) {
+    if (!num) continue;
+    const [d] = await bcFetchAll(odataUrl(`${ctx.apiBase}/${entity}`, { $filter: `number eq '${q(num)}' and status eq 'Draft'`, $select: 'id,dueDate' }), ctx.token);
+    if (d && s(d.dueDate) !== s(h.dueDate)) await bcRequest('PATCH', `${ctx.apiBase}/${entity}(${d.id})`, ctx.token, { dueDate: s(h.dueDate) });
+  }
+}
+
 export async function runRebill(ctx: BcContext, company: string, no: string, markup: number, opts: RebillOptions = {}) {
   const plan = await planRebill(ctx, company, no, markup, opts);
   if (plan.blockers.length) throw new Error(`Nothing is created for ${no}: ${plan.blockers.join(' · ')}`);
@@ -422,6 +432,7 @@ export async function runRebill(ctx: BcContext, company: string, no: string, mar
   try { warnings.push(...(await setApplFrom(ctx, no, done.creditMemo)).filter(x => x.includes('not found') || x.includes('could not') || x.includes('no credit memo lines page'))); } catch (e: any) { warnings.push(`${no}: could not link the credit memo to the original sale (${String(e?.message).substring(0, 160)}).`); }
   try { warnings.push(...(await setOriginalCosts(ctx, no, done)).filter(x => x.includes('could not') || x.includes('no lines page'))); } catch (e: any) { warnings.push(`${no}: could not set the unit cost of the original invoice (${String(e?.message).substring(0, 160)}).`); }
   try { await setOriginalDates(ctx, no, done); } catch (e: any) { warnings.push(`${no}: could not set the date of the original invoice (${String(e?.message).substring(0, 160)}).`); }
+  try { await setOriginalDueDate(ctx, no, done); } catch (e: any) { warnings.push(`${no}: could not set the due date of the original invoice (${String(e?.message).substring(0, 160)}).`); }
   warnings.push(...[...notes].map(x => `${no}: ${x}.`));
   notes.clear();
   return { ...plan, done, warnings, cancelledBy: cancelledBy || undefined };

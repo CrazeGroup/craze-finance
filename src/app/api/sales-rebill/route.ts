@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { bcFetchAll, getBcContext, odataUrl } from '@/lib/bcClient';
-import { planRebill, restorePrices, runRebill, setApplFrom, setOriginalCosts, setOriginalDates } from '@/lib/salesRebill';
+import { planRebill, restorePrices, runRebill, setApplFrom, setOriginalCosts, setOriginalDates, setOriginalDueDate } from '@/lib/salesRebill';
 import { readSetting } from '@/lib/reporting/cache';
 import { logAction } from '@/lib/logger';
 
@@ -43,6 +43,11 @@ export async function POST(req: Request) {
     if (body.fixCosts) {
       const done = await readSetting<{ creditMemo?: string; invoice?: string }>(`rebill:${company}:${invoice}`, {});
       return NextResponse.json({ costs: await setOriginalCosts(ctx, invoice, done) });
+    }
+    if (body.fixDueDate) {
+      const done = await readSetting<{ creditMemo?: string; invoice?: string }>(`${currency ? 'rebillCur' : vatCode ? 'rebillVat' : 'rebill'}:${company}:${invoice}`, {});
+      await setOriginalDueDate(ctx, invoice, done);
+      return NextResponse.json({ dueDate: done });
     }
     if (body.fixDates) {
       const done = await readSetting<{ creditMemo?: string; invoice?: string }>(`rebill:${company}:${invoice}`, {});
