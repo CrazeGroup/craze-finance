@@ -20,7 +20,7 @@ export const GMBH_VENDOR = 'VE-00009';
 export const GROUP_AG_LOCATION = 'M+F';
 const VAT = { inv: { bus: 'NAC-DE', prod: '19% GOODS' }, cm: { bus: 'NO UE', prod: 'M81' } };
 
-export type GroupAgInput = { gmbhDoc: string; applyTo?: string; replace?: boolean; dryRun?: boolean };
+export type GroupAgInput = { gmbhDoc: string; applyTo?: string; replace?: boolean; dryRun?: boolean; fixDueDate?: boolean };
 
 export async function mirrorToGroupAg(input: GroupAgInput) {
   const kind: 'inv' | 'cm' = /-SC\d/i.test(input.gmbhDoc) ? 'cm' : 'inv';
@@ -32,6 +32,7 @@ export async function mirrorToGroupAg(input: GroupAgInput) {
     .sort((a: any, b: any) => n(a.sequence) - n(b.sequence));
   const postingDate = s(src.postingDate).substring(0, 10);
   const docDate = s(kind === 'cm' ? src.creditMemoDate : src.invoiceDate).substring(0, 10) || postingDate;
+  const dueDate = s(src.dueDate).substring(0, 10);
 
   const entity = kind === 'cm' ? 'purchaseCreditMemos' : 'purchaseInvoices';
   const linesEntity = kind === 'cm' ? 'purchaseCreditMemoLines' : 'purchaseInvoiceLines';
@@ -43,6 +44,16 @@ export async function mirrorToGroupAg(input: GroupAgInput) {
   const posted = existing.filter((x: any) => !/draft/i.test(s(x.status)));
   if (posted.length) throw new Error(`${input.gmbhDoc} is already posted in ${GROUP_AG}: ${posted.map((x: any) => x.number).join(', ')}`);
   const drafts = existing.map((x: any) => s(x.number));
+  // Vencimiento de GmbH en el borrador ya creado (los términos de pago de VE-00009 en Group AG lo dejan = fecha)
+  if (input.fixDueDate) {
+    const out: string[] = [];
+    for (const d of existing) {
+      const h = await bcRequest('GET', `${ag.apiBase}/${entity}(${d.id})`, ag.token);
+      if (dueDate && s(h.dueDate).substring(0, 10) !== dueDate) await bcRequest('PATCH', `${ag.apiBase}/${entity}(${d.id})`, ag.token, { dueDate });
+      out.push(`${d.number}: ${s(h.dueDate).substring(0, 10)} → ${dueDate}`);
+    }
+    return { fixedDueDate: out };
+  }
   if (drafts.length && !input.replace) throw new Error(`${input.gmbhDoc} already has drafts in ${GROUP_AG}: ${drafts.join(', ')}`);
 
   let applyId = '';
@@ -95,6 +106,7 @@ export async function mirrorToGroupAg(input: GroupAgInput) {
     if (s(h.postingDate).substring(0, 10) !== postingDate) await bcRequest('PATCH', base, ag.token, { postingDate });
     const h2 = await bcRequest('GET', base, ag.token);
     if (s(h2[dateField]).substring(0, 10) !== docDate) await bcRequest('PATCH', base, ag.token, { [dateField]: docDate });
+    if (dueDate) await bcRequest('PATCH', base, ag.token, { dueDate });
   } catch (e) {
     await bcRequest('DELETE', base, ag.token).catch(() => {});
     throw e;
