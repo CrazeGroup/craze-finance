@@ -470,6 +470,8 @@ const es: Record<string, string> = {
   'Nothing is created for {no}: {blockers}': 'No se crea nada para {no}: {blockers}',
   'There was already an unposted credit memo for {no}: {cm} (it is reviewed).': 'Ya había un abono sin registrar para {no}: {cm} (se revisa).',
   '{no} is already closed in BC: credit memo {cm} is a copy not applied against the invoice (apply it manually if needed).': '{no} ya está cerrada en BC: el abono {cm} es una copia sin liquidar contra la factura (aplícalo a mano si hace falta).',
+  '{no} has drop shipment lines, BC does not allow a corrective credit memo: {cm} is a copy of the invoice applied to it; its items return to stock, so post it before the new invoice.': '{no} tiene líneas con drop shipment y BC no permite el abono corrector: {cm} es una copia de la factura liquidada contra ella; sus artículos vuelven al stock, así que regístralo antes que la factura nueva.',
+  '{cm}: could not set Applies-to Doc. {no} ({error}); apply it manually.': '{cm}: no se pudo poner Applies-to Doc. {no} ({error}); liquídalo a mano.',
   '{no}: could not link the credit memo to the original sale ({error}).': '{no}: no se ha podido enlazar el abono con la venta original ({error}).',
   '{no}: could not set the unit cost of the original invoice ({error}).': '{no}: no se ha podido poner el coste unitario de la factura original ({error}).',
   '{no}: could not set the date of the original invoice ({error}).': '{no}: no se ha podido poner la fecha de la factura original ({error}).',

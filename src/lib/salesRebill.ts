@@ -22,6 +22,30 @@ async function setVatBus(ctx: BcContext, kind: 'invoice' | 'credit', no: string,
   throw new Error(`Could not set VAT Bus. Posting Group ${group} on ${no} (${tried.join(' · ') || 'no sales header page published'})`);
 }
 
+// Campos de la cabecera que v2 no tiene (Applies-to Doc. Type/No.…), por la página 43/44 publicada en OData
+async function setHeaderFields(ctx: BcContext, kind: 'invoice' | 'credit', no: string, want: Record<string, string>) {
+  const tried: string[] = [];
+  for (const name of await salesHeaderServices(ctx, kind)) {
+    try {
+      const row = (await odataGet(ctx, odataUrl(`${ctx.odataCompanyBase}/${name}`, { $filter: `No eq '${q(no)}'` }))).value?.[0];
+      if (!row) { tried.push(`${name}: ${no} not found`); continue; }
+      const body: Record<string, string> = {};
+      for (const [k, v] of Object.entries(want)) {
+        const f = Object.keys(row).find(x => x.replace(/_/g, '').toLowerCase() === k.toLowerCase());
+        if (!f) throw new Error(`field ${k} missing`);
+        body[f] = v;
+      }
+      // Tipo antes que número (BC valida el número contra el tipo)
+      for (const [f, v] of Object.entries(body)) {
+        const cur = (await odataGet(ctx, odataUrl(`${ctx.odataCompanyBase}/${name}`, { $filter: `No eq '${q(no)}'` }))).value?.[0];
+        if (cur[f] !== v) await bcRequest('PATCH', editUrl(ctx, cur['@odata.editLink']), ctx.token, { [f]: v });
+      }
+      return;
+    } catch (e: any) { tried.push(`${name}: ${String(e?.message).substring(0, 160)}`); }
+  }
+  throw new Error(tried.join(' · ') || 'no sales header page published');
+}
+
 // Refacturación por precio: por cada factura de venta registrada, sin registrar nada:
 //  1) Sales Credit Memo corrector (acción estándar de BC "Create Corrective Credit Memo", v2
 //     salesInvoices(id)/Microsoft.NAV.makeCorrectiveCreditMemo: copia todos los campos y queda liquidado contra la factura);
@@ -184,7 +208,8 @@ async function copyLines(ctx: BcContext, srcId: string, base: string, linesEntit
 const notes = new Set<string>();
 const headerOf = (h: any) => {
   const head: Record<string, unknown> = {};
-  for (const f of HEADER_FIELDS) if (h[f] !== undefined && h[f] !== null && h[f] !== '' && h[f] !== '00000000-0000-0000-0000-000000000000') head[f] = h[f];
+  const lcy = !s(h.currencyId) || /^0{8}-/.test(s(h.currencyId));
+  for (const f of HEADER_FIELDS) if (f === 'currencyCode' && lcy) continue; else if (h[f] !== undefined && h[f] !== null && h[f] !== '' && h[f] !== '00000000-0000-0000-0000-000000000000') head[f] = h[f];
   return head;
 };
 
@@ -334,7 +359,9 @@ export async function runRebill(ctx: BcContext, company: string, no: string, mar
         cm = created[created.length - 1];
       } catch (e: any) {
         // Factura ya cerrada (cobrada / liquidada): BC no hace el abono corrector; se crea una copia del abono sin liquidar
-        if (!/invoice is closed/i.test(String(e?.message))) throw e;
+        // Drop shipment (11/12/2026, Carrefour en CRAZE Group AG): BC tampoco deja corregir; misma copia, liquidada contra la factura
+        const dropShip = /drop shipment/i.test(String(e?.message));
+        if (!dropShip && !/invoice is closed/i.test(String(e?.message))) throw e;
         const head = await postPruned(ctx, `${ctx.apiBase}/salesCreditMemos`, headerOf(h));
         const base = `${ctx.apiBase}/salesCreditMemos(${head.id})`;
         try {
@@ -344,7 +371,11 @@ export async function runRebill(ctx: BcContext, company: string, no: string, mar
           await copyLines(ctx, h.id, base, 'salesCreditMemoLines', l => ({ unitPrice: n(l.unitPrice), discountPercent: n(l.discountPercent) }), plan.vatFallback);
         } catch (err) { await bcRequest('DELETE', base, ctx.token).catch(() => {}); throw err; }
         done.creditMemo = s(head.number);
-        warnings.push(`${no} is already closed in BC: credit memo ${done.creditMemo} is a copy not applied against the invoice (apply it manually if needed).`);
+        if (dropShip) {
+          try { await setHeaderFields(ctx, 'credit', done.creditMemo, { appliesToDocType: 'Invoice', appliesToDocNo: no }); }
+          catch (err: any) { warnings.push(`${done.creditMemo}: could not set Applies-to Doc. ${no} (${String(err?.message).substring(0, 160)}); apply it manually.`); }
+          warnings.push(`${no} has drop shipment lines, BC does not allow a corrective credit memo: ${done.creditMemo} is a copy of the invoice applied to it; its items return to stock, so post it before the new invoice.`);
+        } else warnings.push(`${no} is already closed in BC: credit memo ${done.creditMemo} is a copy not applied against the invoice (apply it manually if needed).`);
       }
     }
     // Abono corrector (nuevo o el que ya había): IVA NAC / OHNE MWST si hace falta y precios de la factura original

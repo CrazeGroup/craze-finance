@@ -160,7 +160,12 @@ export default function BancoPage() {
       if (d.resolvedFrom && d.bankNo) { setBankNo(d.bankNo); if (d.journalCode) setJournalCode(d.journalCode); }
       setInfo({ warning: d.resolvedFrom ? t('Card statement: analysed against the card account {acc} (batch {batch}) instead of {bank}.', { acc: d.bankNo, batch: d.journalCode, bank: d.resolvedFrom }) : d.warning, entries: d.entries, from: d.from, cutoff: d.cutoff || null, held: d.held || [] });
       setAmazonInfo(d.amazon || null);
-      setRows(d.movements.map((m: MovementResult) => {
+      // Oldest first, as in BC, so the batch's Document Nos. follow the dates (feedback 11.12.2026).
+      // Statements listed newest first (Sparkasse CSV) are reversed first, so the order within a day stays chronological too.
+      const list: MovementResult[] = [...d.movements];
+      if (list.length > 1 && list[0].date > list[list.length - 1].date) list.reverse();
+      list.sort((a, b) => a.date.localeCompare(b.date));
+      setRows(list.map((m: MovementResult) => {
         const row: Row = { ...m, selected: false, documentNo: m.suggestion?.documentNo || '', lines: m.suggestion?.lines.map(l => ({ ...l })) || [] };
         row.selected = m.status === 'new' && !m.pending && !m.doubtful && linesOk(row);
         return row;
