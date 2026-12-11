@@ -26,17 +26,18 @@ export type CostPlusData = {
 export type CostPlusInputs = {
   // % de cada concepto (core, recurring, sales) por mes 'MM'; el que falte usa defaultPct
   payrollPct: Record<string, [number, number, number]>;
-  defaultPct: [number, number, number];
+  // % por defecto: solo se guarda desde la página (en la base de datos), nunca en el código; null = aún sin introducir
+  defaultPct: [number, number, number] | null;
   billing: { gmbh: number; ag: number };
   markupPct: number;
   updatedBy?: string; updatedAt?: string;
 };
 
-// Valores de noviembre 2026 que dio el usuario (nómina 134.730,61 = 51.200,40 / 68.180,21 / 15.350,00; % con 6 decimales para cuadrar al céntimo) y la facturación
-// de grupo de la factura cost plus (GmbH 28.465.461 €, Group AG 3.365.210 €).
+// Los importes de nóminas salen siempre de BC y el reparto en conceptos se introduce en la página: aquí no hay datos de
+// nóminas. Por defecto solo la facturación de grupo de la factura cost plus (GmbH 28.465.461 €, Group AG 3.365.210 €).
 export const DEFAULT_INPUTS: CostPlusInputs = {
   payrollPct: {},
-  defaultPct: [38.002055, 50.60484, 11.393105],
+  defaultPct: null,
   billing: { gmbh: 28465461, ag: 3365210 },
   markupPct: 5,
 };

@@ -23,7 +23,7 @@ const CONCEPTS = [
 ] as const;
 type Pct3 = [number, number, number];
 type Data = { year: number; from: string; to: string; computedAt: string; accounts: [string, string, number[]][]; excludedClosing: string[] };
-type Inputs = { payrollPct: Record<string, Pct3>; defaultPct: Pct3; billing: { gmbh: number; ag: number }; markupPct: number; updatedBy?: string; updatedAt?: string };
+type Inputs = { payrollPct: Record<string, Pct3>; defaultPct: Pct3 | null; billing: { gmbh: number; ag: number }; markupPct: number; updatedBy?: string; updatedAt?: string };
 type Acc = { no: string; name: string; months: number[]; total: number; payroll: boolean };
 
 const isPayroll = (no: string) => no.startsWith('640') || no.startsWith('642');
@@ -40,8 +40,9 @@ const split = (total: number, pcts: number[]) => {
   return parts;
 };
 
-function NumInput({ value, onSave, width = 'w-20', title, digits }: { value: number; onSave: (v: number) => void; width?: string; title?: string; digits?: number }) {
-  const show = (v: number) => (digits === undefined ? String(v) : v.toFixed(digits));
+// value null = campo vacío (aún sin introducir)
+function NumInput({ value, onSave, width = 'w-20', title, digits }: { value: number | null; onSave: (v: number) => void; width?: string; title?: string; digits?: number }) {
+  const show = (v: number | null) => (v === null ? '' : digits === undefined ? String(v) : v.toFixed(digits));
   const [text, setText] = useState(show(value));
   useEffect(() => { setText(show(value)); }, [value]); // eslint-disable-line react-hooks/exhaustive-deps
   const commit = () => { const v = num(text); if (v === null) setText(show(value)); else if (v !== value) onSave(v); };
@@ -111,8 +112,9 @@ export default function CostPlusPage() {
     if (!data || !inputs) return null;
     const payroll = MONTHS.map(m => r2(sum(accounts.filter(a => a.payroll).map(a => a.months[m]))));
     const other = MONTHS.map(m => r2(sum(accounts.filter(a => !a.payroll).map(a => a.months[m]))));
-    const pctOf = (m: number): Pct3 => inputs.payrollPct[mk(m)] || inputs.defaultPct;
-    const concepts = MONTHS.map(m => split(payroll[m], pctOf(m)));
+    // Sin % propio ni % por defecto, el mes no se puede repartir (null)
+    const pctOf = (m: number): Pct3 | null => inputs.payrollPct[mk(m)] || inputs.defaultPct;
+    const concepts = MONTHS.map(m => { const p = pctOf(m); return p ? split(payroll[m], p) : null; });
     // Meses con gasto: hasta el último con algo contabilizado
     const last = MONTHS.reduce((l, m) => (payroll[m] || other[m] ? m : l), -1);
     return { payroll, other, pctOf, concepts, last, months: MONTHS.filter(m => m <= Math.max(last, 0)) };
@@ -132,7 +134,10 @@ export default function CostPlusPage() {
   const invoice = useMemo(() => {
     if (!view || !inputs || invMonth === null) return null;
     const ms = invMonth === 'ytd' ? view.months : [invMonth];
-    const conceptAmounts = CONCEPTS.map((_, i) => r2(sum(ms.map(m => view.concepts[m][i]))));
+    // Meses con nómina y sin % para repartirla: el bloque pide el % en lugar de calcular
+    const missing = ms.filter(m => !view.concepts[m] && view.payroll[m]);
+    if (missing.length) return { missing };
+    const conceptAmounts = CONCEPTS.map((_, i) => r2(sum(ms.map(m => view.concepts[m]?.[i] || 0))));
     const other = r2(sum(ms.map(m => view.other[m])));
     const base = r2(sum(conceptAmounts) + other);
     const markup = r2((base * inputs.markupPct) / 100);
@@ -146,16 +151,16 @@ export default function CostPlusPage() {
     const sumRows = (k: 'amount' | 'gmbh' | 'ag') => r2(sum(rows.map(r => r[k])));
     const [mg, ma] = split(markup, [gmbhPct, agPct]);
     const baseRow = { amount: base, gmbh: sumRows('gmbh'), ag: sumRows('ag') };
-    return { rows, baseRow, markupRow: { amount: markup, gmbh: mg, ag: ma }, totalRow: { amount: r2(base + markup), gmbh: r2(baseRow.gmbh + mg), ag: r2(baseRow.ag + ma) }, gmbhPct, agPct, billTotal };
+    return { missing, rows, baseRow, markupRow: { amount: markup, gmbh: mg, ag: ma }, totalRow: { amount: r2(base + markup), gmbh: r2(baseRow.gmbh + mg), ag: r2(baseRow.ag + ma) }, gmbhPct, agPct, billTotal };
   }, [view, inputs, invMonth, t]);
 
   const setConceptPct = (m: number, i: number, v: number) => {
-    const cur = [...view!.pctOf(m)] as Pct3;
+    const cur = [...(view!.pctOf(m) || [0, 0, 0])] as Pct3;
     cur[i] = v;
     save('month', mk(m), cur);
   };
   const setDefaultPct = (i: number, v: number) => {
-    const cur = [...inputs!.defaultPct] as Pct3;
+    const cur = [...(inputs!.defaultPct || [0, 0, 0])] as Pct3;
     cur[i] = v;
     save('default', undefined, cur);
   };
@@ -239,9 +244,10 @@ export default function CostPlusPage() {
                 <div className="flex flex-wrap items-center gap-3 text-xs text-gray-600">
                   <span className="font-semibold uppercase tracking-wide text-gray-500">{t('Default %')}</span>
                   {CONCEPTS.map((c, i) => (
-                    <label key={c.key} className="inline-flex items-center gap-1">{t(c.label)} <NumInput value={inputs.defaultPct[i]} onSave={v => setDefaultPct(i, v)} digits={6} width="w-24" /> %</label>
+                    <label key={c.key} className="inline-flex items-center gap-1">{t(c.label)} <NumInput value={inputs.defaultPct?.[i] ?? null} onSave={v => setDefaultPct(i, v)} digits={6} width="w-24" /> %</label>
                   ))}
-                  {Math.abs(sum(inputs.defaultPct) - 100) > 0.00005 && <span className="text-[#C0392B] font-semibold">{t('The % add up to {p}, not 100', { p: pct(sum(inputs.defaultPct)) })}</span>}
+                  {!inputs.defaultPct ? <span className="text-[#C0392B] font-semibold">{t('Enter the default % of the year to split the payroll (it is saved in the app, not in the code)')}</span>
+                    : Math.abs(sum(inputs.defaultPct) - 100) > 0.00005 && <span className="text-[#C0392B] font-semibold">{t('The % add up to {p}, not 100', { p: pct(sum(inputs.defaultPct)) })}</span>}
                 </div>
                 <div className="bg-white rounded-xl border border-gray-200 table-scroll">
                   <table className="w-full text-sm">
@@ -255,7 +261,7 @@ export default function CostPlusPage() {
                     </thead>
                     <tbody>
                       {CONCEPTS.map((c, i) => {
-                        const tot = sum(view.months.map(m => view.concepts[m][i]));
+                        const tot = sum(view.months.map(m => view.concepts[m]?.[i] || 0));
                         const payTot = sum(view.payroll);
                         return (
                           <tr key={c.key} className="border-t border-gray-200 align-top">
@@ -265,9 +271,9 @@ export default function CostPlusPage() {
                               const own = !!inputs.payrollPct[mk(m)];
                               return (
                                 <td key={m} className={td}>
-                                  <div className="text-[#1F5FA8] font-semibold">{money(view.concepts[m][i])}</div>
+                                  <div className="text-[#1F5FA8] font-semibold">{view.concepts[m] ? money(view.concepts[m]![i]) : <span className="text-gray-300">–</span>}</div>
                                   <div className="mt-0.5 inline-flex items-center gap-0.5">
-                                    <NumInput value={view.pctOf(m)[i]} onSave={v => setConceptPct(m, i, v)} width="w-[5.5rem]" digits={6}
+                                    <NumInput value={view.pctOf(m)?.[i] ?? null} onSave={v => setConceptPct(m, i, v)} width="w-[5.5rem]" digits={6}
                                       title={own ? t('Own % of this month') : t('Default % (type to give this month its own %)')} />
                                     <span className={`text-[10px] ${own ? 'text-gray-700' : 'text-gray-400'}`}>%</span>
                                   </div>
@@ -284,7 +290,7 @@ export default function CostPlusPage() {
                       <tr className="border-t-2 border-gray-900 font-bold bg-gray-50 align-top">
                         <td className="py-2 px-2" colSpan={2}>{t('Total payroll')} <span className="text-xs font-normal text-gray-500">· {t('ties to 640 + 642')}</span></td>
                         {view.months.map(m => {
-                          const p = sum(view.pctOf(m));
+                          const p = sum(view.pctOf(m) || [0]);
                           const own = !!inputs.payrollPct[mk(m)];
                           return (
                             <td key={m} className={td}>
@@ -320,7 +326,8 @@ export default function CostPlusPage() {
                   {inputs.updatedAt && <span className="text-xs text-gray-400">{t('last change {date} by {user}', { date: new Date(inputs.updatedAt).toLocaleString(locale, { dateStyle: 'short', timeStyle: 'short' }), user: inputs.updatedBy || '–' })}</span>}
                 </div>
 
-                {invoice && (
+                {invoice?.missing.length ? <ErrorBox message={t('Enter the payroll split % (default or own) for: {months}', { months: invoice.missing.map(monthLabel).join(', ') })} />
+                  : invoice && invoice.rows && (
                   <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 items-start">
                     <div className="bg-white rounded-xl border border-gray-200 overflow-x-auto">
                       <table className="w-full text-sm">

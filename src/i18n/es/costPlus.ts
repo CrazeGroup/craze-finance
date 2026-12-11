@@ -16,6 +16,8 @@ const costPlus: Record<string, string> = {
   'BC posts the payroll as one entry, so each month is split with the % entered here (yellow, saved for everyone); months without their own % use the default % · the amounts add up to 640 + 642 to the cent':
     'BC contabiliza la nómina en un solo asiento, así que cada mes se reparte con el % que se introduce aquí (amarillo, se guarda para todos); los meses sin % propio usan el % por defecto · los importes cuadran al céntimo con 640 + 642',
   'Default %': '% por defecto',
+  'Enter the default % of the year to split the payroll (it is saved in the app, not in the code)': 'Introduce el % por defecto del año para repartir la nómina (se guarda en la app, no en el código)',
+  'Enter the payroll split % (default or own) for: {months}': 'Introduce el % de reparto de la nómina (por defecto o propio) para: {months}',
   'The % add up to {p}, not 100': 'Los % suman {p}, no 100',
   'Payroll category': 'Categoría nómina',
   'Core': 'Core',
