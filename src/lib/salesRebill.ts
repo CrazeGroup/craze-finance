@@ -32,7 +32,10 @@ async function setVatBus(ctx: BcContext, kind: 'invoice' | 'credit', no: string,
 // Modo cambio de IVA (opts.taxCode, p. ej. facturas a CRAZE Group AG emitidas sin IVA, 11/12/2026): mismo precio y
 // descuento, líneas con ese VAT Prod. Posting Group y cabecera con opts.vatBus; setting rebillVat:<empresa>:<factura>.
 // Si la factura ya está anulada (abono corrector registrado) solo se crea la factura nueva.
-export type RebillOptions = { taxCode?: string; vatBus?: string; key?: string };
+// Modo cambio de divisa (opts.currency, p. ej. facturas de CRAZE Group AG a Carrefour emitidas en CHF que debían ir en EUR,
+// 11/12/2026): factura nueva con esa Currency Code y el mismo precio unitario, descuento e IVA en cada línea; se comprueba
+// que líneas, neto, IVA y total sean idénticos a la original; setting rebillCur:<empresa>:<factura>.
+export type RebillOptions = { taxCode?: string; vatBus?: string; key?: string; currency?: string };
 const keyOf = (company: string, no: string, o: RebillOptions) => `${o.key || 'rebill'}:${company}:${no}`;
 
 const s = (v: any) => (v == null ? '' : String(v).trim());
@@ -79,12 +82,13 @@ export async function planRebill(ctx: BcContext, company: string, no: string, ma
   const e = ledger.find((x: any) => n(x.amount));
   const fx = s(h.currencyCode) && e ? n(e.amountLCY) / n(e.amount) : 1;
   if (s(h.currencyCode) && !e) warnings.push(`Invoice in ${h.currencyCode} without exchange rate: the cost is used as is (LCY).`);
+  const keep = !!(opts.taxCode || opts.currency);
   const lines: RebillLine[] = v2Lines.sort((a: any, b: any) => n(a.sequence) - n(b.sequence)).map((l: any) => {
     const type = s(l.lineType), qty = n(l.quantity), seq = n(l.sequence);
     const isItem = type === 'Item';
     const unitCost = isItem ? (costBySeq.get(seq) ?? 0) / (fx || 1) : 0;
-    if (!opts.taxCode && isItem && qty && !unitCost) warnings.push(`Line ${seq} (${s(l.lineObjectNumber)}): no unit cost on the invoice; its price is kept.`);
-    const newPrice = !opts.taxCode && isItem && qty && unitCost ? r5(unitCost * (1 + markup)) : null;
+    if (!keep && isItem && qty && !unitCost) warnings.push(`Line ${seq} (${s(l.lineObjectNumber)}): no unit cost on the invoice; its price is kept.`);
+    const newPrice = !keep && isItem && qty && unitCost ? r5(unitCost * (1 + markup)) : null;
     const oldNet = n(l.netAmount ?? l.amountExcludingTax);
     return {
       sequence: seq, type, no: s(l.lineObjectNumber), description: s(l.description), uom: s(l.unitOfMeasureCode), qty,
@@ -279,6 +283,30 @@ export async function setOriginalCosts(ctx: BcContext, no: string, done: { credi
   return out;
 }
 
+// Cambio de divisa: la factura nueva tiene que dar exactamente los mismos importes (si no, se borra y se avisa)
+async function sameAmounts(ctx: BcContext, h: any, newId: string, currency: string) {
+  const [src, dst, head] = await Promise.all([
+    bcFetchAll(`${ctx.apiBase}/salesInvoices(${h.id})/salesInvoiceLines`, ctx.token),
+    bcFetchAll(`${ctx.apiBase}/salesInvoices(${newId})/salesInvoiceLines`, ctx.token),
+    bcRequest('GET', `${ctx.apiBase}/salesInvoices(${newId})`, ctx.token),
+  ]);
+  const diffs: string[] = [];
+  if (s(head.currencyCode) !== currency) diffs.push(`currency ${s(head.currencyCode) || 'LCY'} instead of ${currency}`);
+  const sort = (a: any, b: any) => n(a.sequence) - n(b.sequence);
+  const a = src.filter((l: any) => s(l.lineType) && s(l.lineType) !== 'Comment').sort(sort);
+  const b = dst.filter((l: any) => s(l.lineType) && s(l.lineType) !== 'Comment').sort(sort);
+  if (a.length !== b.length) diffs.push(`${b.length} lines instead of ${a.length}`);
+  a.forEach((l: any, i: number) => {
+    const m = b[i];
+    if (!m) return;
+    for (const f of ['lineObjectNumber', 'quantity', 'unitPrice', 'discountPercent', 'amountExcludingTax', 'taxCode', 'totalTaxAmount', 'amountIncludingTax'])
+      if (typeof l[f] === 'number' ? Math.abs(n(l[f]) - n(m[f])) > 0.000001 : s(l[f]) !== s(m[f])) diffs.push(`line ${i + 1} ${f}: ${m[f]} instead of ${l[f]}`);
+  });
+  for (const f of ['totalAmountExcludingTax', 'totalTaxAmount', 'totalAmountIncludingTax', 'discountAmount'])
+    if (Math.abs(n(h[f]) - n(head[f])) > 0.000001) diffs.push(`${f}: ${head[f]} instead of ${h[f]}`);
+  if (diffs.length) throw new Error(`The new invoice in ${currency} does not match ${s(h.number)}: ${diffs.join(' · ')}`);
+}
+
 export async function runRebill(ctx: BcContext, company: string, no: string, markup: number, opts: RebillOptions = {}) {
   const plan = await planRebill(ctx, company, no, markup, opts);
   if (plan.blockers.length) throw new Error(`Nothing is created for ${no}: ${plan.blockers.join(' · ')}`);
@@ -341,7 +369,7 @@ export async function runRebill(ctx: BcContext, company: string, no: string, mar
 
   // 2) Factura nueva con el precio = coste + markup
   if (!done.invoice) {
-    const inv = await postPruned(ctx, `${ctx.apiBase}/salesInvoices`, headerOf(h));
+    const inv = await postPruned(ctx, `${ctx.apiBase}/salesInvoices`, { ...headerOf(h), ...(opts.currency ? { currencyCode: opts.currency } : {}) });
     const base = `${ctx.apiBase}/salesInvoices(${inv.id})`;
     const bySeq = new Map(plan.lines.map(l => [l.sequence, l]));
     try {
@@ -352,6 +380,7 @@ export async function runRebill(ctx: BcContext, company: string, no: string, mar
         const p = bySeq.get(n(l.sequence));
         return p?.newPrice != null ? { unitPrice: p.newPrice, discountPercent: 0 } : { unitPrice: n(l.unitPrice), discountPercent: n(l.discountPercent) };
       }, plan.vatFallback, opts.taxCode);
+      if (opts.currency) await sameAmounts(ctx, h, inv.id, opts.currency);
     } catch (e) {
       await bcRequest('DELETE', base, ctx.token).catch(() => {});
       throw e;

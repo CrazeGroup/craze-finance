@@ -524,6 +524,8 @@ const es: Record<string, string> = {
   // audit log (logAction)
   'Price re-invoicing': 'Refacturación por precio',
   'VAT re-invoicing': 'Refacturación por IVA',
+  'Currency re-invoicing': 'Refacturación por divisa',
+  'The new invoice in {currency} does not match {no}: {diffs}': 'La factura nueva en {currency} no coincide con {no}: {diffs}',
   'Intercompany purchase in CRAZE Group AG': 'Compra intercompany en CRAZE Group AG',
   'Intercompany purchase draft deleted in CRAZE Group AG': 'Borrador de compra intercompany borrado en CRAZE Group AG',
   '{doc} → {no} (replaces drafts {drafts})': '{doc} → {no} (sustituye los borradores {drafts})',
