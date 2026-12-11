@@ -31,10 +31,8 @@ const costPlus: Record<string, string> = {
   'Total payroll': 'Total nómina',
   'ties to 640 + 642': 'cuadra con 640 + 642',
   'Cost plus invoice split': 'Reparto de la factura cost plus',
-  'Payroll by category + other expenses, plus the markup, split between CRAZE GmbH and CRAZE Group AG by their group billing (yellow, saved per year)':
-    'Nóminas por categoría + resto de gastos, más el markup, repartido entre CRAZE GmbH y CRAZE Group AG según su facturación de grupo (amarillo, se guarda por año)',
-  'Period': 'Periodo',
-  'Cumulative year': 'Acumulado del año',
+  'Each month: payroll by category + other expenses, plus the markup, split between CRAZE GmbH and CRAZE Group AG by their group billing (yellow, saved per year) · the year total is the sum of the months':
+    'Cada mes: nóminas por categoría + resto de gastos, más el markup, repartido entre CRAZE GmbH y CRAZE Group AG según su facturación de grupo (amarillo, se guarda por año) · el total del año es la suma de los meses',
   'Markup %': '% markup',
   'Markup {p}': 'Markup {p}',
   'last change {date} by {user}': 'último cambio {date} por {user}',
@@ -48,7 +46,6 @@ const costPlus: Record<string, string> = {
   'OECD benefit split base': 'Base de reparto beneficio OCDE',
   'Payroll': 'Nóminas',
   'Group 6 without 640/642': 'Grupo 6 sin 640/642',
-  'Cost (€)': 'Coste (€)',
   'Cost base': 'Base de coste',
   'Total to invoice': 'Total a facturar',
   'Invalid month': 'Mes no válido',

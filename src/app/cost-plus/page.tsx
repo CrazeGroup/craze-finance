@@ -67,7 +67,6 @@ export default function CostPlusPage() {
   const [inputs, setInputs] = useState<Inputs | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [open, setOpen] = useState<Set<string>>(new Set());
-  const [invMonth, setInvMonth] = useState<number | 'ytd' | null>(null);
 
   const isIberia = selectedCompany === COMPANY;
   useEffect(() => {
@@ -120,8 +119,6 @@ export default function CostPlusPage() {
     return { payroll, other, pctOf, concepts, last, months: MONTHS.filter(m => m <= Math.max(last, 0)) };
   }, [data, inputs, accounts]);
 
-  useEffect(() => { if (view && invMonth === null) setInvMonth(view.last >= 0 ? view.last : 'ytd'); }, [view, invMonth]);
-  useEffect(() => { setInvMonth(null); }, [year]);
 
   const years = Array.from({ length: thisYear - FIRST_YEAR + 1 }, (_, i) => thisYear - i);
   const monthLabel = (m: number) => fmt.monthCode(`${year}-${mk(m)}`);
@@ -131,28 +128,37 @@ export default function CostPlusPage() {
   const money = (v: number) => (Math.abs(v) < 0.005 ? <span className="text-gray-300">–</span> : eur(v));
 
   // ---------- Bloque 3: factura cost plus ----------
+  // Cada mes es una factura: conceptos + resto = base, + markup; cada fila repartida a GmbH / Group AG (al céntimo)
+  type InvRow = { key: string; label: string; sub?: string; kind: 'concept' | 'base' | 'markup' | 'total'; amount: number; gmbh: number; ag: number };
   const invoice = useMemo(() => {
-    if (!view || !inputs || invMonth === null) return null;
-    const ms = invMonth === 'ytd' ? view.months : [invMonth];
-    // Meses con nómina y sin % para repartirla: el bloque pide el % en lugar de calcular
-    const missing = ms.filter(m => !view.concepts[m] && view.payroll[m]);
-    if (missing.length) return { missing };
-    const conceptAmounts = CONCEPTS.map((_, i) => r2(sum(ms.map(m => view.concepts[m]?.[i] || 0))));
-    const other = r2(sum(ms.map(m => view.other[m])));
-    const base = r2(sum(conceptAmounts) + other);
-    const markup = r2((base * inputs.markupPct) / 100);
+    if (!view || !inputs) return null;
     const billTotal = inputs.billing.gmbh + inputs.billing.ag;
     const gmbhPct = billTotal ? (inputs.billing.gmbh / billTotal) * 100 : 0;
     const agPct = billTotal ? 100 - gmbhPct : 0;
-    const rows = [
-      ...CONCEPTS.map((c, i) => ({ key: c.key, label: t(c.label), sub: t('Payroll'), amount: conceptAmounts[i] })),
-      { key: 'other', label: t('Other expenses'), sub: t('Group 6 without 640/642'), amount: other },
-    ].map(r => { const [g, a] = split(r.amount, [gmbhPct, agPct]); return { ...r, gmbh: g, ag: a }; });
-    const sumRows = (k: 'amount' | 'gmbh' | 'ag') => r2(sum(rows.map(r => r[k])));
-    const [mg, ma] = split(markup, [gmbhPct, agPct]);
-    const baseRow = { amount: base, gmbh: sumRows('gmbh'), ag: sumRows('ag') };
-    return { missing, rows, baseRow, markupRow: { amount: markup, gmbh: mg, ag: ma }, totalRow: { amount: r2(base + markup), gmbh: r2(baseRow.gmbh + mg), ag: r2(baseRow.ag + ma) }, gmbhPct, agPct, billTotal };
-  }, [view, inputs, invMonth, t]);
+    const row = (key: string, label: string, kind: InvRow['kind'], amount: number, sub?: string): InvRow => {
+      const [g, a] = split(amount, [gmbhPct, agPct]);
+      return { key, label, sub, kind, amount, gmbh: g, ag: a };
+    };
+    // Mes con nómina y sin % para repartirla: null (se avisa y no se suma)
+    const byMonth = view.months.map(m => {
+      const c = view.concepts[m];
+      if (!c && view.payroll[m]) return null;
+      const rows = [
+        ...CONCEPTS.map((k, i) => row(k.key, t(k.label), 'concept', c?.[i] || 0, t('Payroll'))),
+        row('other', t('Other expenses'), 'concept', view.other[m], t('Group 6 without 640/642')),
+      ];
+      const sumOf = (k: 'amount' | 'gmbh' | 'ag') => r2(sum(rows.map(r => r[k])));
+      const base: InvRow = { key: 'base', label: t('Cost base'), kind: 'base', amount: sumOf('amount'), gmbh: sumOf('gmbh'), ag: sumOf('ag') };
+      const markup = row('markup', t('Markup {p}', { p: fmt.pct(inputs.markupPct, 2) }), 'markup', r2((base.amount * inputs.markupPct) / 100));
+      const total: InvRow = { key: 'total', label: t('Total to invoice'), kind: 'total', amount: r2(base.amount + markup.amount), gmbh: r2(base.gmbh + markup.gmbh), ag: r2(base.ag + markup.ag) };
+      return [...rows, base, markup, total];
+    });
+    const missing = view.months.filter((_, i) => !byMonth[i]);
+    const template = byMonth.find(Boolean) || null;
+    // Total del año = suma de las facturas de cada mes
+    const yearTotal = template?.map((r, j) => ({ amount: r2(sum(byMonth.map(b => b?.[j].amount || 0))), gmbh: r2(sum(byMonth.map(b => b?.[j].gmbh || 0))), ag: r2(sum(byMonth.map(b => b?.[j].ag || 0))) })) || [];
+    return { byMonth, missing, template, yearTotal, gmbhPct, agPct, billTotal };
+  }, [view, inputs, t, fmt]);
 
   const setConceptPct = (m: number, i: number, v: number) => {
     const cur = [...(view!.pctOf(m) || [0, 0, 0])] as Pct3;
@@ -310,15 +316,8 @@ export default function CostPlusPage() {
               </Section>
 
               {/* 3. Reparto factura cost plus */}
-              <Section title={`3. ${t('Cost plus invoice split')}`} source={t('Payroll by category + other expenses, plus the markup, split between CRAZE GmbH and CRAZE Group AG by their group billing (yellow, saved per year)')}>
+              <Section title={`3. ${t('Cost plus invoice split')}`} source={t('Each month: payroll by category + other expenses, plus the markup, split between CRAZE GmbH and CRAZE Group AG by their group billing (yellow, saved per year) · the year total is the sum of the months')}>
                 <div className="flex flex-wrap items-center gap-4 text-sm">
-                  <label className="inline-flex items-center gap-2">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500">{t('Period')}</span>
-                    <select value={invMonth ?? ''} onChange={e => setInvMonth(e.target.value === 'ytd' ? 'ytd' : Number(e.target.value))} className="border border-gray-300 rounded-lg px-3 py-1.5 text-sm font-semibold bg-white">
-                      {view.months.map(m => <option key={m} value={m}>{monthLabel(m)}</option>)}
-                      <option value="ytd">{t('Cumulative year')}</option>
-                    </select>
-                  </label>
                   <label className="inline-flex items-center gap-2">
                     <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500">{t('Markup %')}</span>
                     <NumInput value={inputs.markupPct} onSave={v => save('markup', undefined, v)} width="w-16" /> %
@@ -326,10 +325,9 @@ export default function CostPlusPage() {
                   {inputs.updatedAt && <span className="text-xs text-gray-400">{t('last change {date} by {user}', { date: new Date(inputs.updatedAt).toLocaleString(locale, { dateStyle: 'short', timeStyle: 'short' }), user: inputs.updatedBy || '–' })}</span>}
                 </div>
 
-                {invoice?.missing.length ? <ErrorBox message={t('Enter the payroll split % (default or own) for: {months}', { months: invoice.missing.map(monthLabel).join(', ') })} />
-                  : invoice && invoice.rows && (
-                  <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 items-start">
-                    <div className="bg-white rounded-xl border border-gray-200 overflow-x-auto">
+                {invoice && (
+                  <>
+                    <div className="bg-white rounded-xl border border-gray-200 overflow-x-auto xl:w-1/2">
                       <table className="w-full text-sm">
                         <thead className="bg-gray-50 border-b border-gray-200">
                           <tr>
@@ -358,47 +356,55 @@ export default function CostPlusPage() {
                       </table>
                     </div>
 
-                    <div className="bg-white rounded-xl border border-gray-200 overflow-x-auto">
-                      <table className="w-full text-sm">
-                        <thead className="bg-gray-50 border-b border-gray-200">
-                          <tr>
-                            <th className={`${th} text-left`}>{t('Concept')} · {invMonth === 'ytd' ? t('Cumulative year') : monthLabel(invMonth as number)}</th>
-                            <th className={th}>{t('Cost (€)')}</th>
-                            <th className={th}>CRAZE GmbH · {pct(invoice.gmbhPct, 2)}</th>
-                            <th className={th}>CRAZE Group AG · {pct(invoice.agPct, 2)}</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {invoice.rows.map(r => (
-                            <tr key={r.key} className="border-t border-gray-200">
-                              <td className="py-1.5 px-2 whitespace-nowrap"><span className="font-semibold">{r.label}</span> <span className="text-xs text-gray-500">· {r.sub}</span></td>
-                              <td className={td}>{money(r.amount)}</td>
-                              <td className={td}>{money(r.gmbh)}</td>
-                              <td className={td}>{money(r.ag)}</td>
+                    {invoice.missing.length > 0 && <ErrorBox message={t('Enter the payroll split % (default or own) for: {months}', { months: invoice.missing.map(monthLabel).join(', ') })} />}
+                    {invoice.template && (
+                      <div className="bg-white rounded-xl border border-gray-200 table-scroll">
+                        <table className="w-full text-sm">
+                          <thead className="bg-gray-50 border-b border-gray-200">
+                            <tr>
+                              <th className={`${th} text-left`}>{t('Concept')}</th>
+                              {view.months.map(m => <th key={m} className={th}>{monthLabel(m)}</th>)}
+                              <th className={th}>{t('Total')}</th>
                             </tr>
-                          ))}
-                          <tr className="border-t-2 border-gray-300 font-semibold bg-gray-50">
-                            <td className="py-1.5 px-2">{t('Cost base')}</td>
-                            <td className={td}>{money(invoice.baseRow.amount)}</td>
-                            <td className={td}>{money(invoice.baseRow.gmbh)}</td>
-                            <td className={td}>{money(invoice.baseRow.ag)}</td>
-                          </tr>
-                          <tr className="border-t border-gray-200">
-                            <td className="py-1.5 px-2">{t('Markup {p}', { p: fmt.pct(inputs.markupPct, 2) })}</td>
-                            <td className={td}>{money(invoice.markupRow.amount)}</td>
-                            <td className={td}>{money(invoice.markupRow.gmbh)}</td>
-                            <td className={td}>{money(invoice.markupRow.ag)}</td>
-                          </tr>
-                          <tr className="border-t-2 border-gray-900 font-bold bg-[#FCE8F1]">
-                            <td className="py-2 px-2">{t('Total to invoice')}</td>
-                            <td className={td}>{eur(invoice.totalRow.amount)}</td>
-                            <td className={`${td} text-[#C8186C]`}>{eur(invoice.totalRow.gmbh)}</td>
-                            <td className={`${td} text-[#C8186C]`}>{eur(invoice.totalRow.ag)}</td>
-                          </tr>
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
+                          </thead>
+                          <tbody>
+                            {invoice.template.map((r, j) => {
+                              const strong = r.kind === 'base' || r.kind === 'total';
+                              const cell = (v: number, extra = '') => <td className={`${td} ${extra}`}>{r.kind === 'total' ? eur(v) : money(v)}</td>;
+                              const lines: [string, string, 'amount' | 'gmbh' | 'ag'][] = [
+                                ['amount', '', 'amount'],
+                                ['gmbh', `CRAZE GmbH · ${pct(invoice.gmbhPct, 2)}`, 'gmbh'],
+                                ['ag', `CRAZE Group AG · ${pct(invoice.agPct, 2)}`, 'ag'],
+                              ];
+                              return (
+                                <Fragment key={r.key}>
+                                  {lines.map(([k, entity, f]) => {
+                                    const main = k === 'amount';
+                                    const bg = r.kind === 'total' ? 'bg-[#FCE8F1]' : r.kind === 'base' ? 'bg-gray-50' : '';
+                                    const top = !main ? 'border-t border-gray-100' : r.kind === 'total' ? 'border-t-2 border-gray-900' : r.kind === 'base' ? 'border-t-2 border-gray-300' : 'border-t border-gray-200';
+                                    const tone = main ? (strong ? 'font-bold' : 'font-semibold') : `text-xs ${r.kind === 'total' ? 'text-[#C8186C] font-semibold' : 'text-gray-600'}`;
+                                    return (
+                                      <tr key={k} className={`${top} ${bg}`}>
+                                        <td className={`py-1 whitespace-nowrap ${main ? 'px-2' : 'pl-8 pr-2'} ${tone}`}>
+                                          {main ? <>{r.label}{r.sub && <span className="text-xs font-normal text-gray-500"> · {r.sub}</span>}</> : entity}
+                                        </td>
+                                        {view.months.map((m, i) => {
+                                          const b = invoice.byMonth[i];
+                                          return b ? <Fragment key={m}>{cell(b[j][f], tone)}</Fragment>
+                                            : <td key={m} className={`${td} text-gray-300`} title={t('Enter the payroll split % (default or own) for: {months}', { months: monthLabel(m) })}>–</td>;
+                                        })}
+                                        {cell(invoice.yearTotal[j][f], `${tone} bg-gray-50/60`)}
+                                      </tr>
+                                    );
+                                  })}
+                                </Fragment>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </>
                 )}
               </Section>
             </>
