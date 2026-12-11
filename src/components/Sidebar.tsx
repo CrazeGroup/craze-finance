@@ -116,6 +116,8 @@ export default function Sidebar({ permissions = [], username = '', authEnabled =
     { href: '/edeka-invoices', label: 'EDEKA EDI', module: 'edeka_edi' },
     // Solo para CRAZE GmbH
     ...(selectedCompany === 'CRAZE' ? [{ href: '/logistic-cost', label: 'Logistic Cost', module: 'logistic_cost' }, { href: '/customer-margin', label: 'Customer Margin', module: 'customer_margin' }, { href: '/costs-increase', label: 'Costs Increase Revision', module: 'costs_increase' }, { href: '/kam-commissions', label: 'KAM Commissions', module: 'kam_commissions' }, { href: '/intrastat', label: 'Intrastat', module: 'intrastat' }] : []),
+    // Solo para Craze Iberia SL
+    ...(selectedCompany === 'Craze Iberia SL' ? [{ href: '/cost-plus', label: 'Cost Plus Calculation', module: 'cost_plus' }] : []),
     { href: '/intercompany', label: 'Intercompany', module: 'intercompany' },
     { href: '/payment-proposal', label: 'Payment Proposal', module: 'payment_proposal' },
     { href: '/china-payments', label: 'China Payments', module: 'china_payments' },
