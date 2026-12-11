@@ -132,3 +132,20 @@ export async function mirrorToGroupAg(input: GroupAgInput) {
     header: { postingDate: s(after.postingDate), [dateField]: s(after[dateField]), dueDate: s(after.dueDate), invoiceNumber: s(after.invoiceNumber) }, totals: got,
   };
 }
+
+// Borra borradores de compra de VE-00009 en Group AG por número (PI-… / PC-…); nunca un documento registrado
+export async function deleteGroupAgDrafts(numbers: string[]) {
+  const ag = await getBcContext(GROUP_AG);
+  const out: { no: string; deleted?: boolean; error?: string; vendorDoc?: string; total?: number }[] = [];
+  for (const no of numbers) {
+    const entity = /^PC-/i.test(no) ? 'purchaseCreditMemos' : 'purchaseInvoices';
+    const [d] = await bcFetchAll(odataUrl(`${ag.apiBase}/${entity}`, { $filter: `number eq '${q(no)}'` }), ag.token);
+    if (!d) { out.push({ no, error: 'not found' }); continue; }
+    const vendorDoc = s(d.vendorInvoiceNumber || d.vendorCreditMemoNumber), total = n(d.totalAmountIncludingTax);
+    if (!/draft/i.test(s(d.status))) { out.push({ no, vendorDoc, error: `status ${d.status}, not a draft` }); continue; }
+    if (s(d.vendorNumber) !== GMBH_VENDOR) { out.push({ no, vendorDoc, error: `vendor ${d.vendorNumber}, not ${GMBH_VENDOR}` }); continue; }
+    await bcRequest('DELETE', `${ag.apiBase}/${entity}(${d.id})`, ag.token);
+    out.push({ no, vendorDoc, total, deleted: true });
+  }
+  return out;
+}

@@ -525,6 +525,7 @@ const es: Record<string, string> = {
   'Price re-invoicing': 'Refacturación por precio',
   'VAT re-invoicing': 'Refacturación por IVA',
   'Intercompany purchase in CRAZE Group AG': 'Compra intercompany en CRAZE Group AG',
+  'Intercompany purchase draft deleted in CRAZE Group AG': 'Borrador de compra intercompany borrado en CRAZE Group AG',
   '{doc} → {no} (replaces drafts {drafts})': '{doc} → {no} (sustituye los borradores {drafts})',
   'PDF of {doc} not attached: {error}': 'PDF de {doc} no adjuntado: {error}',
   'Totals differ from {doc}: net {a} vs {b}, VAT {c} vs {d}': 'Los totales no coinciden con {doc}: neto {a} vs {b}, IVA {c} vs {d}',
