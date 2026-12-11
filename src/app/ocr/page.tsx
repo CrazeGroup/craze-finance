@@ -456,6 +456,8 @@ function DocCard({ d, f, attachments, onAttachNow, st, selected, onToggle, onRem
   const fmt = fmtNum(locale);
   const [showHistory, setShowHistory] = useState(false);
   const lookups = useLookups();
+  // Líneas cuya descripción ha escrito el usuario a mano: solo esas se conservan al elegir otro Nº (feedback 11.12.2026)
+  const typedDesc = useRef(new Set<number>());
   // Vista previa del PDF subido (se crea al mostrarla y se libera al ocultarla)
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   useEffect(() => () => { if (pdfUrl) URL.revokeObjectURL(pdfUrl); }, [pdfUrl]);
@@ -593,14 +595,14 @@ function DocCard({ d, f, attachments, onAttachNow, st, selected, onToggle, onRem
                       const v = e.target.value;
                       const hit = (l.lineType === 'Item' ? lookups.items : l.lineType === 'Account' ? lookups.accounts : []).find(x => x.no === v);
                       setLine(i, 'number', v);
-                      // Al elegir uno de la lista: su nombre como descripción si estaba vacía o era la del anterior
-                      const prev = (l.lineType === 'Item' ? lookups.items : lookups.accounts).find(x => x.no === l.number)?.name;
-                      if (hit && (!l.description.trim() || l.description === prev)) setLine(i, 'description', hit.name.slice(0, 100));
+                      // Al elegir uno de la lista: su nombre como descripción, salvo que el usuario la haya escrito a mano
+                      // (la propuesta o la del modelo es la del Nº anterior; feedback 11.12.2026: se quedaba la del artículo propuesto)
+                      if (hit && (!l.description.trim() || !typedDesc.current.has(i))) setLine(i, 'description', hit.name.slice(0, 100));
                     }}
                     placeholder={l.lineType === 'Item' ? t('Service item…') : l.lineType === 'Account' ? t('G/L account…') : ''}
                     disabled={l.lineType === 'Comment'} className={`${input} w-36 font-mono ${!l.number && l.lineType !== 'Comment' ? 'border-red-400' : ''}`} />
                 </td>
-                <td className="p-1"><input value={l.description} maxLength={100} onChange={e => setLine(i, 'description', e.target.value)} className={`${input} w-full min-w-[260px]`} /></td>
+                <td className="p-1"><input value={l.description} maxLength={100} onChange={e => { typedDesc.current.add(i); setLine(i, 'description', e.target.value); }} className={`${input} w-full min-w-[260px]`} /></td>
                 <td className="p-1"><input value={l.description2} maxLength={50} onChange={e => setLine(i, 'description2', e.target.value)} disabled={l.lineType === 'Comment'} className={`${input} w-full min-w-[140px]`} /></td>
                 <td className="p-1"><input value={l.quantity} onChange={e => setLine(i, 'quantity', e.target.value)} disabled={l.lineType === 'Comment'} className={`${input} w-20 text-right tabular-nums`} /></td>
                 <td className="p-1"><input value={l.unitCost} onChange={e => setLine(i, 'unitCost', e.target.value)} disabled={l.lineType === 'Comment'} className={`${input} w-28 text-right tabular-nums`} /></td>

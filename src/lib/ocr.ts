@@ -366,6 +366,10 @@ export async function existingFor(ctx: BcContext, vendor: string, invoiceNo: str
 // aparecen en facturas normales (Gutschrift de un pago, "abono" de una cuenta) solo cuentan si el documento no se
 // presenta antes como factura.
 // ("Storno zu" es una columna de los albaranes de M+F Spedition, vacía en las facturas: no es un abono)
+// "Factura rectificativa sustitutiva" / "por sustitución" (Vueling) sustituye a la original con el importe completo y en
+// positivo: es una factura (la original se anula aparte), no un abono, aunque el pie diga solo "factura rectificativa"
+// (feedback 11.12.2026)
+const SUBSTITUTE = /rectificativa[\s-]*(sustitutiva|por sustituci|de sustituci)|sustituye a la (factura )?original/i;
 const STRONG_CREDIT = /\b(storno[\s-]*rechnung|stornorechnung|rechnungskorrektur|korrekturrechnung|credit[\s-]*memo|factura rectificativa|nota de cr[eé]dito)\b/i;
 // "Storno" suelto solo cuenta si sale antes de que el documento se presente como factura (Kaufland Marketplace: líneas
 // "Storno Provision zu Bestell-Nr." dentro de una Rechnung, feedback 03.12.2026)
@@ -389,7 +393,9 @@ const ZERO_TOTAL = /\b(summe|total|gesamtbetrag)[^\n\d]{0,30}\b0[,.]00\b/i;
 const cancelledDoc = (text: string) => CANCEL_LINE.test(text) && REFUND.test(text) && ZERO_TOTAL.test(text);
 export function isCreditNote(text: string) {
   const head = text.slice(0, 3000);
-  if (STRONG_CREDIT.test(head) || stornoTitle(head) || negativeTotal(text) || cancelledDoc(text)) return true;
+  const strong = STRONG_CREDIT.exec(head);
+  if (strong && !(/rectificativa/i.test(strong[0]) && SUBSTITUTE.test(text))) return true;
+  if (stornoTitle(head) || negativeTotal(text) || cancelledDoc(text)) return true;
   return WEAK_CREDIT.test(text.slice(0, 1500)) && !/\b(invoice|rechnung|factura|facture)\b/i.test(text.slice(0, 300));
 }
 
@@ -591,7 +597,7 @@ function totalsOf(t: string, model: HistoryInvoice | undefined, rate?: number, p
   const set = [...new Set(list)].filter(v => v > 0).sort((a, b) => b - a);
   const near = (v: number) => set.find(x => Math.abs(x - v) <= Math.max(0.02, v * 0.0002));
   const split = model ? modelSplit(model) : null;
-  const zeroInPdf = /tax ?free|steuerfrei|exento|reverse charge|nicht steuerbar|0[.,]00 ?%|\b(?:VAT|MwSt|USt|IVA|TVA)\s*:?\s*0 ?%/i.test(t);
+  const zeroInPdf = /tax ?free|steuerfrei|exent[oa]|reverse charge|nicht steuerbar|0[.,]00 ?%|\b(?:VAT|MwSt|USt|IVA|TVA)\s*:?\s*0 ?%/i.test(t);
   const taxFree = rate != null ? rate === 0 : split?.rate === 0 || zeroInPdf;
   // Modelo sin IVA y el PDF dice IVA 0 % ("Tax Rate - VAT 0%", Amazon Ads UK): no se prueban otros tipos (con 19 %
   // salían 0,41 + 0,08 = 0,48 de los importes de las campañas)

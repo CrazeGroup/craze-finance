@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { bcFetchAll, getBcContext, odataUrl } from '@/lib/bcClient';
+import { bcRequest } from '@/lib/bcWrite';
 import { planRebill, restorePrices, runRebill, setApplFrom, setOriginalCosts, setOriginalDates, setOriginalDueDate } from '@/lib/salesRebill';
 import { readSetting } from '@/lib/reporting/cache';
 import { logAction } from '@/lib/logger';
@@ -23,8 +24,26 @@ export async function POST(req: Request) {
     const opts = vatCode ? { taxCode: vatCode, vatBus: String(body?.vatBus || 'NAC').trim(), key: 'rebillVat' }
       : currency ? { currency, key: 'rebillCur' } : {};
     const markup = vatCode || currency ? 0 : Number(body?.markup);
-    if (!invoice || !Number.isFinite(markup) || markup < 0 || markup > 5) return NextResponse.json({ error: 'Invalid parameters' }, { status: 400 });
+    if (!invoice && !Array.isArray(body?.deleteDrafts) ? true : false) return NextResponse.json({ error: 'Invalid parameters' }, { status: 400 });
+    if (!Array.isArray(body?.deleteDrafts) && (!invoice || !Number.isFinite(markup) || markup < 0 || markup > 5) return NextResponse.json({ error: 'Invalid parameters' }, { status: 400 });
     const ctx = await getBcContext(company);
+    // { deleteDrafts: ['SI-…'] }: borra esos borradores de factura de venta de la empresa (nunca una registrada)
+    if (Array.isArray(body?.deleteDrafts)) {
+      const out: { no: string; deleted?: boolean; error?: string; customer?: string; ext?: string; total?: number }[] = [];
+      for (const no of body.deleteDrafts.map((x: any) => String(x).trim()).filter(Boolean).slice(0, 150)) {
+        try {
+          const [d] = await bcFetchAll(odataUrl(`${ctx.apiBase}/salesInvoices`, { $filter: `number eq '${no.replace(/'/g, "''")}'`, $select: 'id,number,status,customerNumber,externalDocumentNumber,totalAmountIncludingTax' }), ctx.token);
+          if (!d) { out.push({ no, error: 'not found' }); continue; }
+          const info = { customer: String(d.customerNumber || ''), ext: String(d.externalDocumentNumber || ''), total: Number(d.totalAmountIncludingTax) || 0 };
+          if (!/draft/i.test(String(d.status))) { out.push({ no, ...info, error: `status ${d.status}, not a draft` }); continue; }
+          await bcRequest('DELETE', `${ctx.apiBase}/salesInvoices(${d.id})`, ctx.token);
+          out.push({ no, ...info, deleted: true });
+        } catch (e: any) { out.push({ no, error: String(e?.message).substring(0, 200) }); }
+      }
+      const del = out.filter(x => x.deleted);
+      if (del.length) await logAction('Sales invoice drafts deleted', `${del.length}: ${del.map(x => `${x.no} (${x.customer} ${x.ext} ${x.total})`).join(', ')}`.substring(0, 4000), company);
+      return NextResponse.json({ deleted: del.length, results: out });
+    }
     // Repara un abono ya creado: precio y descuento de la factura original
     if (body.fixCreditMemo) {
       const [inv] = await bcFetchAll(odataUrl(`${ctx.apiBase}/salesInvoices`, { $filter: `number eq '${invoice.replace(/'/g, "''")}'`, $select: 'id' }), ctx.token);
