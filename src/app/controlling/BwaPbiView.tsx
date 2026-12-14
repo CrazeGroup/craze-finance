@@ -17,7 +17,7 @@ type Account = { account: string; bwa: string; level: string; description: strin
 type Data = {
   year: number; rates: { GBP: number | null; CHF: number | null };
   currencies: { code: string; description: string; rate: number; date: string }[];
-  lines: Line[]; accounts: Account[]; companies: string[]; cells: [string, number, string, string, number][];
+  lines: Line[]; accounts: Account[]; no2?: Record<string, string>; companies: string[]; cells: [string, number, string, string, number][];
 };
 
 const INTERCO = 'CRAZE Intercompany';
@@ -32,16 +32,6 @@ const PAGES = [
 type Page = typeof PAGES[number]['id'];
 // Annual vs DATEV: apartados de la Jahresübersicht que son ingresos (se mantiene el signo; el resto son gastos y se
 // invierten, como el BWA) y línea BWA de cada apartado para las cuentas que no están en el mapeo de BC
-// Cuentas DATEV que se suman a una cuenta concreta de BC (agrupación indicada por Controlling)
-const DATEV_ACCOUNT_OVERRIDES: Record<string, string> = {
-  // Personnel: sueldos y salarios → 6000 00
-  '6010 00': '6000 00', '6020 00': '6000 00', '6020 10': '6000 00', '6021 00': '6000 00', '6023 00': '6000 00', '6027 00': '6000 00', '6030 00': '6000 00',
-  '6040 00': '6036 00', '6069 00': '6072 00', '6113 00': '6110 00', '6140 00': '6110 00',
-  // Marketing / Other: representación, bewirtung, gastos no deducibles, viajes
-  '6630 00': '6600 00', '6640 00': '6650 00', '6645 00': '6600 00', '6660 00': '6600 00',
-  // Ventas: comisiones Amazon Sellercentral y envíos B2C
-  '6770 10': '6770 00', '6800 12': '6800 00',
-};
 const DATEV_INCOME = new Set(['1020', '1040', '1045', '1090', '1322', '1323', '1324']);
 const DATEV_SECTION_LINE: [RegExp, RegExp][] = [
   [/^(1020|1045|1090)$/, /^sales revenues$/i], [/^1040$/, /sales provision/i], [/^1060$/, /cost of goods/i], [/^1100$/, /personnel/i],
@@ -114,8 +104,10 @@ export default function BwaPbiView({ fmt }: { fmt: Fmt }) {
       setDatev(x => ({ ...x, error: e.message }));
     }
   };
-  // Cada cuenta DATEV (602000) a la cuenta de BC (6020 00): si está en el mapeo, a su línea; si no, a la línea de una
-  // cuenta mapeada con las mismas 4 primeras cifras o, si tampoco, a la del apartado DATEV (cuenta añadida "DATEV")
+  // Cada cuenta DATEV (630104) a la cuenta de BC con ese número (6301 04) y de ahí a su No. 2 del plan de cuentas de
+  // CRAZE GmbH (6301 00), que es la cuenta de mapeo; si no tiene No. 2 mapeado, la propia cuenta si está en el mapeo;
+  // si no, a la línea de una cuenta mapeada con las mismas 4 primeras cifras o, si tampoco, a la del apartado DATEV
+  // (cuenta añadida "DATEV")
   const datevMap = useMemo(() => {
     const values = new Map<string, number[]>();
     const extra: Account[] = [];
@@ -128,8 +120,8 @@ export default function BwaPbiView({ fmt }: { fmt: Fmt }) {
     };
     for (const a of datev.file.accounts) {
       const own = `${a.account.substring(0, 4)} ${a.account.substring(4)}`;
-      // Agrupación manual a una cuenta de BC (si esa cuenta está en el mapeo)
-      const target = DATEV_ACCOUNT_OVERRIDES[own];
+      // No. 2 de la cuenta en el plan de cuentas de GmbH (si esa cuenta está en el mapeo)
+      const target = d.no2?.[own];
       const bc = target && byNo.has(target) ? target : own;
       if (bc !== own) stats.manual++;
       const sign = DATEV_INCOME.has(a.section) ? 1 : -1;
@@ -444,7 +436,7 @@ export default function BwaPbiView({ fmt }: { fmt: Fmt }) {
                       <p className="text-gray-600">
                         {datev.file.name} · {monthIn(1)}–{monthIn(datev.file.months)} {datev.file.year}
                         {datev.updatedAt && ` · ${t('uploaded {date}', { date: new Date(datev.updatedAt).toLocaleDateString(locale) })}`}
-                        {' · '}{t('{exact} accounts with the BC mapping, {manual} grouped into another BC account, {prefix} approximated by a similar account and {section} by DATEV section', datevMap.stats)}
+                        {' · '}{t('{exact} accounts with the BC mapping, {manual} grouped by No. 2 of the GmbH chart of accounts, {prefix} approximated by a similar account and {section} by DATEV section', datevMap.stats)}
                       </p>
                     ) : <p className="text-amber-800">{t('Upload the DATEV Jahresübersicht of {year} to compare.', { year: year - 1 })}</p>}
                   {datev.file && toMonth > datev.file.months && <p className="text-amber-800">{t('The Excel goes up to {month}: Year -1 DATEV only adds those months; choose "Up to month" {monthCap} to compare the same period.', { month: monthIn(datev.file.months), monthCap: monthCap(datev.file.months) })}</p>}

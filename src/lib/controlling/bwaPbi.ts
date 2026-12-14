@@ -20,8 +20,8 @@ const HIGH = ['SALES REVENUES', 'GROSS MARGIN', 'EBITDA', 'EBIT', 'NET INCOME'];
 
 export async function bwaPbiData(ctx: BcContext, year: number, force = false) {
   const closed = year < new Date().getFullYear();
-  return cached(`bwa-pbi:${year}`, closed ? 12 * HOUR : 1 * HOUR, async () => {
-    const [bwas, mapping, currencies, entries] = await Promise.all([
+  return cached(`bwa-pbi2:${year}`, closed ? 12 * HOUR : 1 * HOUR, async () => {
+    const [bwas, mapping, currencies, entries, glAccounts] = await Promise.all([
       bcFetchAll(`${ctx.customApiBase}/bwas`, ctx.token),
       bcFetchAll(odataUrl(`${ctx.customApiBase}/mappingAccounts`, { $select: 'gLAccountNo,description,incomeBalance,bwa,level' }), ctx.token),
       bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/Currencies_Excel`, { $select: 'Code,Description,ExchangeRateAmt,ExchangeRateDate' }), ctx.token),
@@ -30,7 +30,12 @@ export async function bwaPbiData(ctx: BcContext, year: number, force = false) {
         'company,gLAccountNo2,postingDate,amount,amountLCY,elimination',
         `postingDate ge ${year - 1}-01-01 and postingDate le ${year}-12-31 and gLAccountNo2 ne ''`
       ),
+      // Plan de cuentas de CRAZE (GmbH): No. 2 = cuenta de mapeo de cada cuenta (6301 04 → 6301 00), para llevar las
+      // cuentas de la Jahresübersicht DATEV (mismo número) a su línea BWA
+      bcFetchAll(odataUrl(`${ctx.customApiBase}/gLAccounts`, { $select: 'no,no2' }), ctx.token).catch(() => []),
     ]);
+    const no2: Record<string, string> = {};
+    for (const g of glAccounts) if (g.no && g.no2) no2[String(g.no)] = String(g.no2);
 
     const accounts: BwaAccount[] = mapping
       .filter((m: any) => m.incomeBalance === 'Income_x0020_Statement' && m.bwa)
@@ -63,7 +68,7 @@ export async function bwaPbiData(ctx: BcContext, year: number, force = false) {
       companies.add(company);
     }
     return {
-      year, rates, currencies: fx, lines, accounts,
+      year, rates, currencies: fx, lines, accounts, no2,
       companies: Array.from(companies).sort((a, b) => (a === 'CRAZE' ? -1 : b === 'CRAZE' ? 1 : a.localeCompare(b))),
       cells: Object.entries(cells).map(([k, v]) => { const [c, el, a, m] = k.split('|'); return [c, Number(el), a, m, Math.round(v * 100) / 100] as const; }),
     };

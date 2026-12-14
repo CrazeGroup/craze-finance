@@ -347,7 +347,7 @@ const es: Record<string, string> = {
   'Year -1 from the DATEV Jahresübersicht · {company} {year}': 'Year -1 desde la Jahresübersicht de DATEV · {company} {year}',
   'Loading…': 'Cargando…',
   'uploaded {date}': 'subido {date}',
-  '{exact} accounts with the BC mapping, {manual} grouped into another BC account, {prefix} approximated by a similar account and {section} by DATEV section': '{exact} cuentas con el mapeo de BC, {manual} agrupadas en otra cuenta de BC, {prefix} aproximadas por cuenta parecida y {section} por apartado DATEV',
+  '{exact} accounts with the BC mapping, {manual} grouped by No. 2 of the GmbH chart of accounts, {prefix} approximated by a similar account and {section} by DATEV section': '{exact} cuentas con el mapeo de BC, {manual} agrupadas por el No. 2 del plan de cuentas de GmbH, {prefix} aproximadas por cuenta parecida y {section} por apartado DATEV',
   'Upload the DATEV Jahresübersicht of {year} to compare.': 'Sube la Jahresübersicht de DATEV de {year} para comparar.',
   'The Excel goes up to {month}: Year -1 DATEV only adds those months; choose "Up to month" {monthCap} to compare the same period.': 'El Excel llega hasta {month}: Year -1 DATEV solo suma esos meses; elige "Hasta mes" {monthCap} para comparar el mismo periodo.',
   'Replace DATEV Excel': 'Sustituir Excel DATEV',
