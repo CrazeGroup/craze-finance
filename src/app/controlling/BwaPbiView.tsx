@@ -25,10 +25,8 @@ const CONSOL = 'CRAZE Consolidated';
 const SALES = 'SALES REVENUES';
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const PAGES = [
-  { id: 'annual', label: 'Annual' },
   { id: 'datev', label: 'Annual vs DATEV' },
   { id: 'monthly', label: 'Monthly' },
-  { id: 'detail', label: 'Annual - Detail' },
   { id: 'fx', label: 'Exchange Rates' },
 ] as const;
 type Page = typeof PAGES[number]['id'];
@@ -65,7 +63,7 @@ export default function BwaPbiView({ fmt }: { fmt: Fmt }) {
   const monthIn = (m: number) => fmt.monthOnly(`2000-${String(m).padStart(2, '0')}`);
   const monthCap = (m: number) => { const s = monthIn(m); return s.charAt(0).toUpperCase() + s.slice(1); };
   const now = new Date();
-  const [page, setPage] = useState<Page>('annual');
+  const [page, setPage] = useState<Page>('datev');
   const [year, setYear] = useState(now.getFullYear());
   // Hasta mes (acumulado del año): por defecto el último mes cerrado
   const [toMonth, setToMonth] = useState(now.getMonth() === 0 ? 12 : now.getMonth());
@@ -194,21 +192,6 @@ export default function BwaPbiView({ fmt }: { fmt: Fmt }) {
   type Col = { key: string; label: string; sub?: string; value: (accs: Account[], line: Line | null) => number | null; kind: 'money' | 'pct'; red?: (accs: Account[], line: Line | null) => boolean; drill?: { scope: string; months: string[]; label: string } };
   const columns: Col[] = useMemo(() => {
     if (!d) return [];
-    if (page === 'annual') {
-      const cur = ytd(year), prev = ytd(year - 1);
-      const isSales = (l: Line | null) => l?.description === SALES;
-      const pCur = (accs: Account[], l: Line | null) => (isSales(l) ? null : div(sum(company, accs, cur), salesOf(company, cur)));
-      const pPrev = (accs: Account[], l: Line | null) => (isSales(l) ? null : div(sum(company, accs, prev), salesOf(company, prev)));
-      const pDiff = (accs: Account[], l: Line | null) => { const a = pCur(accs, l), b = pPrev(accs, l); return a == null || b == null ? null : a - b; };
-      return [
-        { key: 'prev', label: 'Year -1', sub: `${year - 1}`, kind: 'money', value: accs => sum(company, accs, prev), drill: { scope: company, months: prev, label: `Year -1 (${year - 1})` } },
-        { key: 'pprev', label: '%', kind: 'pct', value: pPrev },
-        { key: 'cur', label: 'Year', sub: `${year}`, kind: 'money', value: accs => sum(company, accs, cur), drill: { scope: company, months: cur, label: `Year (${year})` } },
-        { key: 'pcur', label: '%', kind: 'pct', value: pCur },
-        { key: 'diff', label: '€ diff.', kind: 'money', value: accs => sum(company, accs, cur) - sum(company, accs, prev) },
-        { key: 'pdiff', label: '%', sub: 'p.p.', kind: 'pct', value: pDiff, red: (accs, l) => (pDiff(accs, l) ?? 0) < 0 },
-      ];
-    }
     if (page === 'datev') {
       const cur = ytd(year), prev = ytd(year - 1);
       const isSales = (l: Line | null) => l?.description === SALES;
@@ -233,19 +216,13 @@ export default function BwaPbiView({ fmt }: { fmt: Fmt }) {
         { key: 'total', label: 'Total', sub: `${year}`, kind: 'money', value: accs => sum(company, accs, MONTHS.map((_, i) => ym(year, i + 1))), drill: { scope: company, months: MONTHS.map((_, i) => ym(year, i + 1)), label: t('Year {year}', { year }) } },
       ];
     }
-    // Annual - Detail: una columna por sociedad + Consolidated y su % sobre Sales Revenues
-    const cur = ytd(year);
-    return [
-      ...d.companies.map(c => ({ key: c, label: c, kind: 'money' as const, value: (accs: Account[]) => sum(c, accs, cur), drill: { scope: c, months: cur, label: t('{year} up to {month}', { year, month: monthIn(toMonth) }) } })),
-      { key: 'consol', label: 'Consolidated', kind: 'money', value: accs => sum(CONSOL, accs, cur), drill: { scope: CONSOL, months: cur, label: t('{year} up to {month}', { year, month: monthIn(toMonth) }) } },
-      { key: 'pconsol', label: '%', sub: 's/ Sales Rev.', kind: 'pct', value: (accs, l) => (l?.description === SALES ? null : div(sum(CONSOL, accs, cur), salesOf(CONSOL, cur))) },
-    ];
+    return [];
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [d, page, year, toMonth, company, index, datevMap, t]);
 
   // Desglose abierto por cuenta (clic en el nombre = columna principal de la página; clic en un importe = ese importe)
   const [drills, setDrills] = useState<Record<string, DrillSpec>>({});
-  const mainDrillCol = page === 'annual' || page === 'datev' ? 'cur' : page === 'monthly' ? 'total' : 'consol';
+  const mainDrillCol = page === 'datev' ? 'cur' : 'total';
   const lastDay = (ymStr: string) => { const [y, m] = ymStr.split('-').map(Number); return `${ymStr}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`; };
   const openDrill = (a: Account, c: Col | undefined) => {
     if (!c?.drill || !c.drill.months.length) return;
@@ -311,40 +288,15 @@ export default function BwaPbiView({ fmt }: { fmt: Fmt }) {
     }
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), PAGES.find(p => p.id === page)!.label.substring(0, 31));
-    XLSX.writeFile(wb, `BWA_${page}_${page === 'detail' ? t('companies') : company}_${year}${page === 'monthly' ? '' : `_${t('to')}_${toMonth}`}.xlsx`.replace(/\s+/g, '_'));
+    XLSX.writeFile(wb, `BWA_${page}_${company}_${year}${page === 'monthly' ? '' : `_${t('to')}_${toMonth}`}.xlsx`.replace(/\s+/g, '_'));
   };
 
-  // Annual y Annual - Detail: principales desviaciones frente al año anterior (líneas BWA con más diferencia, sus cuentas
-  // y, en Detail, qué sociedades la explican). Annual: empresa elegida; Detail: consolidado.
-  const devScope = page === 'detail' ? CONSOL : company;
-  const devDrillCol = page === 'detail' ? 'consol' : 'cur';
-  const deviations = (() => {
-    if (!d || (page !== 'annual' && page !== 'detail')) return null;
-    const company = devScope;
-    const cur = ytd(year), prev = ytd(year - 1);
-    const salesCur = salesOf(company, cur), salesPrev = salesOf(company, prev);
-    const lines = d.lines.filter(l => !l.formula).map(l => {
-      const accs = accountsOf.get(l.code) || [];
-      const vCur = sum(company, accs, cur), vPrev = sum(company, accs, prev);
-      const accounts = accs.map(a => ({ a, cur: sum(company, [a], cur), prev: sum(company, [a], prev) }))
-        .map(x => ({ ...x, diff: x.cur - x.prev })).filter(x => Math.abs(x.diff) >= 1)
-        .sort((x, y) => Math.abs(y.diff) - Math.abs(x.diff));
-      // Por sociedad (cada una con sus movimientos, como las columnas de Detail) e Intercompany
-      const byCompany = page === 'detail'
-        ? [...d.companies, INTERCO].map(c => ({ c, diff: sum(c === INTERCO ? INTERCO : c, accs, cur) - sum(c === INTERCO ? INTERCO : c, accs, prev) }))
-          .filter(x => Math.abs(x.diff) >= 1).sort((x, y) => Math.abs(y.diff) - Math.abs(x.diff))
-        : [];
-      return { l, cur: vCur, prev: vPrev, diff: vCur - vPrev, pp: salesCur && salesPrev ? vCur / salesCur - vPrev / salesPrev : null, accounts, byCompany };
-    }).filter(x => Math.abs(x.diff) >= 1).sort((x, y) => Math.abs(y.diff) - Math.abs(x.diff));
-    // Las 6 líneas con más diferencia y las cuentas que explican la mayor parte (hasta 4)
-    return lines.slice(0, 6).map(x => ({ ...x, accounts: x.accounts.slice(0, 4) }));
-  })();
-  // Resumen de por qué cambia el Net Income frente al año anterior (Annual, Annual vs DATEV, Detail: acumulado hasta el
+  // Resumen de por qué cambia el Net Income frente al año anterior (Annual vs DATEV: acumulado hasta el
   // mes elegido; Monthly: el mes elegido abajo frente al mismo mes del año anterior)
   const [bridgeMonth, setBridgeMonth] = useState(now.getMonth() === 0 ? 12 : now.getMonth());
   const bridge: Bridge | null = (() => {
     if (!d || page === 'fx') return null;
-    const scope = page === 'detail' ? CONSOL : company;
+    const scope = company;
     const curM = page === 'monthly' ? [ym(year, bridgeMonth)] : ytd(year);
     const prevM = page === 'monthly' ? [ym(year - 1, bridgeMonth)] : ytd(year - 1);
     const vCur = (accs: Account[]) => sum(scope, accs, curM);
@@ -396,8 +348,6 @@ export default function BwaPbiView({ fmt }: { fmt: Fmt }) {
       margin: scope === 'CRAZE' || scope === CONSOL ? { year, fromM: page === 'monthly' ? bridgeMonth : 1, toM: page === 'monthly' ? bridgeMonth : toMonth } : undefined,
     };
   })();
-  const pctChange = (cur: number, prev: number) => (prev ? `${cur - prev >= 0 ? '+' : ''}${num(((cur - prev) / Math.abs(prev)) * 100, 1)} %` : t('new'));
-  const tone = (diff: number) => (diff > 0 ? 'text-emerald-700' : diff < 0 ? 'text-[#C0392B]' : 'text-gray-500');
 
   const select = 'block mt-1 border border-gray-300 rounded-lg px-3 py-1.5 text-sm font-semibold text-gray-900 bg-white normal-case tracking-normal';
   const label = 'text-[11px] font-semibold uppercase tracking-wider text-gray-500';
@@ -425,7 +375,7 @@ export default function BwaPbiView({ fmt }: { fmt: Fmt }) {
             {Array.from({ length: 5 }, (_, i) => now.getFullYear() - i).map(y => <option key={y} value={y}>{y}</option>)}
           </select>
         </label>
-        {(page === 'annual' || page === 'datev' || page === 'detail') && (
+        {page === 'datev' && (
           <label className={label}>
             {t('Up to month')}
             <select value={toMonth} onChange={e => setToMonth(Number(e.target.value))} className={select}>
@@ -433,7 +383,7 @@ export default function BwaPbiView({ fmt }: { fmt: Fmt }) {
             </select>
           </label>
         )}
-        {(page === 'annual' || page === 'datev' || page === 'monthly') && (
+        {(page === 'datev' || page === 'monthly') && (
           <label className={label}>
             {t('CRAZE Company')}
             <select value={company} onChange={e => setCompany(e.target.value)} className={select}>
@@ -581,60 +531,9 @@ export default function BwaPbiView({ fmt }: { fmt: Fmt }) {
             </div>
             <p className="text-xs text-gray-500">
               {page === 'datev' && `${t('Year -1 = DATEV Jahresübersicht (DATEV accounts 602000 = BC 6020 00, with the BC BWA mapping; unmapped accounts are assigned like the BC account with the same 4 digits or by their DATEV section and are marked "DATEV"). Expenses with the sign inverted, as in the BWA. "Year -1 BC" and "DATEV − BC" show what BC posts for the same period.')} `}
-              {page === 'annual' && t('Cumulative from {from} to {to} {year} vs the same period of {prevYear}, {company}. % = of Sales Revenues; the last % is the difference in points (red if it drops).', { from: monthIn(1), to: monthIn(toMonth), year, prevYear: year - 1, company })}
               {page === 'monthly' && t('Amount of each month of {year}, {company}. Below Gross Margin, EBITDA, EBIT and Net Income, their % of {base} for each month.', { year, company, base: PCT_BASES.find(b => b.code === pctBase)!.label })}
-              {page === 'detail' && t('Cumulative from {from} to {to} {year} by company (each with its elimination entries) and consolidated (without eliminations).', { from: monthIn(1), to: monthIn(toMonth), year })}
               {' '}{t('Amounts in EUR with the sign inverted (income positive). Click a line to see its levels.')}
             </p>
-            {deviations && deviations.length > 0 && (
-              <div className="rpt-card bg-white rounded-xl border border-gray-200 p-5">
-                <p className="text-xs font-bold uppercase tracking-widest text-[#C8186C] mb-1">{t('Main deviations · {year} vs {prevYear}', { year, prevYear: year - 1 })}</p>
-                <p className="text-xs text-gray-500 mb-4">
-                  {t('{from} to {to}, {scope}.', { from: monthCap(1), to: monthIn(toMonth), scope: devScope })} {page === 'detail' ? t('The 6 items with the largest difference in euros, the accounts that explain it most and the change of each company (each with its eliminations, like its columns; consolidated = sum of companies − Intercompany).') : t('The 6 items with the largest difference in euros and the accounts that explain it most.')}
-                  {' '}{t('Green improves the result (more income or less expense), red worsens it. Click an account to see its breakdown in the table.')}
-                </p>
-                <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-                  {deviations.map(x => (
-                    <div key={x.l.code} className={`rounded-lg border p-3 ${x.diff < 0 ? 'border-red-200 bg-red-50/40' : 'border-emerald-200 bg-emerald-50/40'}`}>
-                      <div className="flex items-baseline justify-between gap-2">
-                        <p className="font-bold text-gray-900">{lineName(x.l)}</p>
-                        <p className={`font-bold tabular-nums ${tone(x.diff)}`}>{x.diff > 0 ? '+' : ''}{num(x.diff, 0)} €</p>
-                      </div>
-                      <p className="text-xs text-gray-600 mt-0.5">
-                        {num(x.prev, 0)} → {num(x.cur, 0)} ({pctChange(x.cur, x.prev)})
-                        {x.pp != null && x.l.description !== SALES && <> · {x.pp >= 0 ? '+' : ''}{num(x.pp * 100, 1)} p.p. s/ Sales Revenues</>}
-                      </p>
-                      <table className="w-full text-[12px] mt-2">
-                        <tbody>
-                          {x.accounts.map(c => (
-                            <tr key={c.a.account} className="border-t border-gray-200/70 cursor-pointer hover:bg-white"
-                              onClick={() => { setOpen(o => ({ ...o, [x.l.code]: true })); openDrill(c.a, columns.find(col => col.key === devDrillCol)); }}
-                              title={t('See the breakdown of this account in the table')}>
-                              <td className="py-1 pr-2 text-gray-700"><span className="tabular-nums text-gray-500 mr-1.5">{c.a.account}</span>{c.a.description}</td>
-                              <td className={`py-1 text-right tabular-nums whitespace-nowrap font-semibold ${tone(c.diff)}`}>{c.diff > 0 ? '+' : ''}{num(c.diff, 0)}</td>
-                              <td className="py-1 pl-2 text-right tabular-nums whitespace-nowrap text-gray-500">{pctChange(c.cur, c.prev)}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                      {x.byCompany.length > 0 && (
-                        <div className="mt-2 pt-2 border-t border-gray-200/70">
-                          <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-500 mb-1">{t('By company')}</p>
-                          <div className="flex flex-wrap gap-x-3 gap-y-1 text-[12px]">
-                            {x.byCompany.map(b => (
-                              <span key={b.c} className="whitespace-nowrap">
-                                <span className="text-gray-600">{b.c === INTERCO ? 'Intercompany' : b.c}</span>{' '}
-                                <span className={`font-semibold tabular-nums ${tone(b.diff)}`}>{b.diff > 0 ? '+' : ''}{num(b.diff, 0)}</span>
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
             {bridge && (
               <BwaResultBridge key={`${page}-${year}-${company}`} b={bridge} fmt={fmt}
                 extra={page === 'monthly' ? (
