@@ -21,7 +21,6 @@ import documents from './documents';
 import salesReturns from './salesReturns';
 import edeka from './edeka';
 import intrastat from './intrastat';
-import kam from './kam';
 import costs from './costs';
 import costPlus from './costPlus';
 import settings from './settings';
@@ -29,7 +28,7 @@ import server from './server';
 
 const ES: Record<string, string> = {
   ...common, ...menu, ...dashboard, ...collections, ...cashflow, ...openEntries, ...payments, ...banco, ...closing,
-  ...inventory, ...controlling, ...royalties, ...commercial, ...amazon, ...customs, ...ocr, ...magazines, ...documents, ...salesReturns, ...edeka, ...intrastat, ...kam, ...costs, ...costPlus,
+  ...inventory, ...controlling, ...royalties, ...commercial, ...amazon, ...customs, ...ocr, ...magazines, ...documents, ...salesReturns, ...edeka, ...intrastat, ...costs, ...costPlus,
   ...settings, ...server,
 };
 export default ES;

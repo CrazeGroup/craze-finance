@@ -27,7 +27,6 @@ const MODULES = [
   { id: 'logistic_cost', label: 'Logistic Cost (CRAZE GmbH)' },
   { id: 'customer_margin', label: 'Customer Margin (CRAZE GmbH)' },
   { id: 'costs_increase', label: 'Costs Increase Revision (CRAZE GmbH)' },
-  { id: 'kam_commissions', label: 'KAM Commissions (CRAZE GmbH)' },
   { id: 'cost_plus', label: 'Cost Plus Calculation (Craze Iberia SL)' },
   { id: 'intrastat', label: 'Intrastat (CRAZE GmbH)' },
   { id: 'intercompany', label: 'Intercompany' },

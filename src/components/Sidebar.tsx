@@ -115,7 +115,7 @@ export default function Sidebar({ permissions = [], username = '', authEnabled =
     { href: '/sales-returns', label: 'Sales Return Orders', module: 'sales_returns' },
     { href: '/edeka-invoices', label: 'EDEKA EDI', module: 'edeka_edi' },
     // Solo para CRAZE GmbH
-    ...(selectedCompany === 'CRAZE' ? [{ href: '/logistic-cost', label: 'Logistic Cost', module: 'logistic_cost' }, { href: '/customer-margin', label: 'Customer Margin', module: 'customer_margin' }, { href: '/costs-increase', label: 'Costs Increase Revision', module: 'costs_increase' }, { href: '/kam-commissions', label: 'KAM Commissions', module: 'kam_commissions' }, { href: '/intrastat', label: 'Intrastat', module: 'intrastat' }] : []),
+    ...(selectedCompany === 'CRAZE' ? [{ href: '/logistic-cost', label: 'Logistic Cost', module: 'logistic_cost' }, { href: '/customer-margin', label: 'Customer Margin', module: 'customer_margin' }, { href: '/costs-increase', label: 'Costs Increase Revision', module: 'costs_increase' }, { href: '/intrastat', label: 'Intrastat', module: 'intrastat' }] : []),
     // Solo para Craze Iberia SL
     ...(selectedCompany === 'Craze Iberia SL' ? [{ href: '/cost-plus', label: 'Cost Plus Calculation', module: 'cost_plus' }] : []),
     { href: '/intercompany', label: 'Intercompany', module: 'intercompany' },
