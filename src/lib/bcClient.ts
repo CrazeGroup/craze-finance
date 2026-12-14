@@ -10,8 +10,14 @@ export type BcContext = {
 };
 
 // Prepara token y URLs base de BC para una empresa (companyId de la app = nombre de empresa en BC)
+// Scripts locales: con BC_TENANT_ID / BC_CLIENT_ID / BC_CLIENT_SECRET (+ BC_ENVIRONMENT) en el .env no se lee la base de
+// datos (útil cuando el puerto de Postgres no es accesible); en Vercel no están definidas y se usa la fila de /settings.
+const envConfig = () => process.env.BC_TENANT_ID && process.env.BC_CLIENT_ID && process.env.BC_CLIENT_SECRET
+  ? { tenantId: process.env.BC_TENANT_ID, clientId: process.env.BC_CLIENT_ID, clientSecret: process.env.BC_CLIENT_SECRET, environment: process.env.BC_ENVIRONMENT || 'Production' }
+  : null;
+
 export async function getBcContext(companyName: string): Promise<BcContext> {
-  const config = await prisma.businessCentralConfig.findUnique({ where: { id: 1 } });
+  const config = envConfig() || await prisma.businessCentralConfig.findUnique({ where: { id: 1 } });
   if (!config || !config.tenantId || !config.clientId || !config.clientSecret) {
     throw new Error('The Business Central configuration is incomplete. Please fill in all fields in Settings.');
   }
