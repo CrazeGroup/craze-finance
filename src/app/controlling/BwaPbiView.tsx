@@ -7,7 +7,6 @@ import type { Fmt } from '../reporting/i18n';
 import { ErrorBox, Loading, Section } from '../reporting/ui';
 import BwaAccountDrill, { type DrillSpec } from './BwaAccountDrill';
 import BwaResultBridge, { type Bridge, type BridgeItem } from './BwaResultBridge';
-import { parseDatev, type DatevFile } from './datevParse';
 import { useT } from '@/contexts/LanguageContext';
 
 // Controlling · BWA (Power BI): las páginas del Power BI "BWA" (Annual, Monthly, Annual - Detail, Exchg_Cur) leídas de
@@ -31,13 +30,6 @@ const PAGES = [
   { id: 'fx', label: 'Exchange Rates' },
 ] as const;
 type Page = typeof PAGES[number]['id'];
-// Annual vs DATEV: apartados de la Jahresübersicht que son ingresos (se mantiene el signo; el resto son gastos y se
-// invierten, como el BWA) y línea BWA de cada apartado para las cuentas que no están en el mapeo de BC
-const DATEV_INCOME = new Set(['1020', '1040', '1045', '1090', '1322', '1323', '1324']);
-const DATEV_SECTION_LINE: [RegExp, RegExp][] = [
-  [/^(1020|1045|1090)$/, /^sales revenues$/i], [/^1040$/, /sales provision/i], [/^1060$/, /cost of goods/i], [/^1100$/, /personnel/i],
-  [/^1200$/, /marketing/i], [/^1220$/, /logistic/i], [/^1240$/, /depreciation/i], [/^(13\d\d)$/, /financial/i], [/./, /other expenses/i],
-];
 // Nombre de una línea BWA con su número de BWA group: "1020 - SALES REVENUES"
 // Monthly: líneas con una fila de % por mes sobre Sales Revenues (1020) o Net Turnover (1051)
 const MONTHLY_PCT_LINES = ['1080', '1300', '1302', '1380'];
@@ -48,11 +40,10 @@ const td = 'py-1.5 px-2 whitespace-nowrap tabular-nums text-right';
 const ym = (y: number, m: number) => `${y}-${String(m).padStart(2, '0')}`;
 
 export default function BwaPbiView({ fmt }: { fmt: Fmt }) {
-  const { t, tx, locale } = useT();
+  const { t, tx } = useT();
   const { num, date } = fmt;
   // Nombre del mes dentro de una frase ("marzo" / "March") y con mayúscula inicial
   const monthIn = (m: number) => fmt.monthOnly(`2000-${String(m).padStart(2, '0')}`);
-  const monthCap = (m: number) => { const s = monthIn(m); return s.charAt(0).toUpperCase() + s.slice(1); };
   const now = new Date();
   const [page, setPage] = useState<Page>('datev');
   const [year, setYear] = useState(now.getFullYear());
@@ -79,74 +70,6 @@ export default function BwaPbiView({ fmt }: { fmt: Fmt }) {
 
   const d = state.data;
 
-  // ---------- Annual vs DATEV: Jahresübersicht del año anterior subida por el usuario ----------
-  const [datev, setDatev] = useState<{ file: DatevFile | null; updatedAt: string | null; loading: boolean; error: string | null }>({ file: null, updatedAt: null, loading: false, error: null });
-  const [datevN, setDatevN] = useState(0);
-  const datevCompany = company === CONSOL || company === INTERCO ? 'CRAZE' : company;
-  useEffect(() => { if (page === 'datev' && (company === CONSOL || company === INTERCO)) setCompany('CRAZE'); }, [page, company]);
-  useEffect(() => {
-    if (page !== 'datev') return;
-    let cancelled = false;
-    setDatev(x => ({ ...x, loading: true, error: null }));
-    fetch(`/api/controlling/bwa-pbi/datev?company=${encodeURIComponent(datevCompany)}&year=${year - 1}`, { cache: 'no-store' })
-      .then(r => r.json()).then(j => !cancelled && setDatev({ file: j.file, updatedAt: j.updatedAt, loading: false, error: null }))
-      .catch(e => !cancelled && setDatev(x => ({ ...x, loading: false, error: e.message })));
-    return () => { cancelled = true; };
-  }, [page, datevCompany, year, datevN]);
-  const uploadDatev = async (f: File | undefined) => {
-    if (!f) return;
-    try {
-      const file = await parseDatev(f);
-      if (file.year !== year - 1) throw new Error(t('The Excel is for {fileYear}; to compare with {year} you need the one for {prevYear}.', { fileYear: file.year, year, prevYear: year - 1 }));
-      const r = await fetch('/api/controlling/bwa-pbi/datev', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ company: datevCompany, file }) });
-      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`);
-      setDatevN(n => n + 1);
-    } catch (e: any) {
-      setDatev(x => ({ ...x, error: e.message }));
-    }
-  };
-  // Cada cuenta DATEV (630104) a la cuenta de BC con ese número (6301 04) y de ahí a su No. 2 del plan de cuentas de
-  // CRAZE GmbH (6301 00), que es la cuenta de mapeo; si no tiene No. 2 mapeado, la propia cuenta si está en el mapeo;
-  // si no, a la línea de una cuenta mapeada con las mismas 4 primeras cifras o, si tampoco, a la del apartado DATEV
-  // (cuenta añadida "DATEV")
-  const datevMap = useMemo(() => {
-    const values = new Map<string, number[]>();
-    const extra: Account[] = [];
-    const stats = { exact: 0, manual: 0, prefix: 0, section: 0 };
-    if (!d || !datev.file) return { values, extra, stats };
-    const byNo = new Map(d.accounts.map(a => [a.account, a]));
-    const lineFor = (section: string) => {
-      const re = DATEV_SECTION_LINE.find(([sec]) => sec.test(section))?.[1];
-      return d.lines.find(l => !l.formula && re?.test(l.description))?.code || '';
-    };
-    for (const a of datev.file.accounts) {
-      const own = `${a.account.substring(0, 4)} ${a.account.substring(4)}`;
-      // No. 2 de la cuenta en el plan de cuentas de GmbH (si esa cuenta está en el mapeo)
-      const target = d.no2?.[own];
-      const bc = target && byNo.has(target) ? target : own;
-      if (bc !== own) stats.manual++;
-      const sign = DATEV_INCOME.has(a.section) ? 1 : -1;
-      const vals = a.values.map(v => v * sign);
-      values.set(bc, (values.get(bc) || vals.map(() => 0)).map((v, i) => v + vals[i]));
-      if (byNo.has(bc) || extra.some(x => x.account === bc)) { if (byNo.has(bc) && bc === own) stats.exact++; continue; }
-      const sibling = d.accounts.find(x => x.account.substring(0, 4) === bc.substring(0, 4));
-      const bwa = sibling?.bwa || lineFor(a.section);
-      if (sibling) stats.prefix++; else stats.section++;
-      if (bwa) extra.push({ account: bc, bwa, level: 'zz', description: `${a.name || t('DATEV account')} · DATEV (${sibling ? t('as {account}', { account: sibling.account }) : t('section {section}', { section: a.section })})` });
-    }
-    return { values, extra, stats };
-  }, [d, datev.file]);
-  // Annual vs DATEV: con qué saldos de Year -1 se compara (Excel DATEV subido o los saldos de BC del año anterior,
-  // que se están cargando desde DATEV); se recuerda en el navegador
-  const [prevSrc, setPrevSrc] = useState<'datev' | 'bc'>('datev');
-  useEffect(() => { const v = localStorage.getItem('bwa:datev:prevSource'); if (v === 'bc' || v === 'datev') setPrevSrc(v); }, []);
-  const choosePrevSrc = (v: 'datev' | 'bc') => { setPrevSrc(v); localStorage.setItem('bwa:datev:prevSource', v); };
-  const datevSum = (accs: Account[]) => {
-    let s = 0;
-    for (const a of accs) { const v = datevMap.values.get(a.account); if (v) for (let i = 0; i < Math.min(toMonth, v.length); i++) s += v[i]; }
-    return s;
-  };
-
   // Índice: columna (sociedad / Intercompany / Consolidated) → cuenta → mes → importe
   const index = useMemo(() => {
     const idx = new Map<string, Map<string, Map<string, number>>>();
@@ -164,9 +87,9 @@ export default function BwaPbiView({ fmt }: { fmt: Fmt }) {
 
   const accountsOf = useMemo(() => {
     const map = new Map<string, Account[]>();
-    for (const a of [...(d?.accounts || []), ...(page === 'datev' ? datevMap.extra : [])]) map.set(a.bwa, [...(map.get(a.bwa) || []), a]);
+    for (const a of d?.accounts || []) map.set(a.bwa, [...(map.get(a.bwa) || []), a]);
     return map;
-  }, [d, page, datevMap]);
+  }, [d]);
   const lineAccounts = (l: Line) => (l.formula || [l.code]).flatMap(c => accountsOf.get(c) || []);
 
   const sum = (col: string, accs: Account[], months: string[]) => {
@@ -193,31 +116,19 @@ export default function BwaPbiView({ fmt }: { fmt: Fmt }) {
     if (page === 'datev') {
       const cur = ytd(year), prev = ytd(year - 1);
       const isSales = (l: Line | null) => l?.description === SALES;
+      // Year -1 = saldos de BC del mismo periodo del año anterior (los de 2025 ya son los de DATEV)
       const bcPrev = (accs: Account[]) => sum(company, accs, prev);
-      const prevVal = prevSrc === 'bc' ? bcPrev : datevSum;
-      const salesPrev = salesLine ? prevVal(lineAccounts(salesLine)) : 0;
+      const salesPrev = salesLine ? bcPrev(lineAccounts(salesLine)) : 0;
       const pCur = (accs: Account[], l: Line | null) => (isSales(l) ? null : div(sum(company, accs, cur), salesOf(company, cur)));
-      const pPrev = (accs: Account[], l: Line | null) => (isSales(l) ? null : div(prevVal(accs), salesPrev));
+      const pPrev = (accs: Account[], l: Line | null) => (isSales(l) ? null : div(bcPrev(accs), salesPrev));
       const pDiff = (accs: Account[], l: Line | null) => { const a = pCur(accs, l), b = pPrev(accs, l); return a == null || b == null ? null : a - b; };
-      const bcDrill = { scope: company, months: prev, label: `Year -1 BC (${year - 1})` };
-      const main: Col[] = [
-        prevSrc === 'bc'
-          ? { key: 'prev', label: 'Year -1 BC', sub: `${year - 1}`, kind: 'money', value: bcPrev, drill: bcDrill }
-          : { key: 'prev', label: 'Year -1 DATEV', sub: `${year - 1}`, kind: 'money', value: accs => datevSum(accs) },
+      return [
+        { key: 'prev', label: 'Year -1', sub: `${year - 1}`, kind: 'money', value: bcPrev, drill: { scope: company, months: prev, label: `Year -1 (${year - 1})` } },
         { key: 'pprev', label: '%', kind: 'pct', value: pPrev },
         { key: 'cur', label: 'Year', sub: `${year}`, kind: 'money', value: accs => sum(company, accs, cur), drill: { scope: company, months: cur, label: `Year (${year})` } },
         { key: 'pcur', label: '%', kind: 'pct', value: pCur },
-        { key: 'diff', label: '€ diff.', kind: 'money', value: accs => sum(company, accs, cur) - prevVal(accs) },
+        { key: 'diff', label: '€ diff.', kind: 'money', value: accs => sum(company, accs, cur) - bcPrev(accs) },
         { key: 'pdiff', label: '%', sub: 'p.p.', kind: 'pct', value: pDiff, red: (accs, l) => (pDiff(accs, l) ?? 0) < 0 },
-      ];
-      // Columnas de referencia: la otra fuente de Year -1 y la diferencia DATEV − BC (solo con el Excel subido)
-      if (!datev.file) return prevSrc === 'bc' ? main : [...main, { key: 'bcprev', label: 'Year -1 BC', sub: `${year - 1}`, kind: 'money', value: bcPrev, drill: bcDrill }];
-      return [
-        ...main,
-        prevSrc === 'bc'
-          ? { key: 'dvprev', label: 'Year -1 DATEV', sub: `${year - 1}`, kind: 'money', value: accs => datevSum(accs) }
-          : { key: 'bcprev', label: 'Year -1 BC', sub: `${year - 1}`, kind: 'money', value: bcPrev, drill: bcDrill },
-        { key: 'gap', label: 'DATEV − BC', kind: 'money', value: accs => datevSum(accs) - bcPrev(accs) },
       ];
     }
     if (page === 'annual') {
@@ -237,7 +148,7 @@ export default function BwaPbiView({ fmt }: { fmt: Fmt }) {
     }
     return [];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [d, page, year, toMonth, company, index, datevMap, prevSrc, datev.file, t]);
+  }, [d, page, year, toMonth, company, index, t]);
 
   // Desglose abierto por cuenta (clic en el nombre = columna principal de la página; clic en un importe = ese importe)
   const [drills, setDrills] = useState<Record<string, DrillSpec>>({});
@@ -272,7 +183,6 @@ export default function BwaPbiView({ fmt }: { fmt: Fmt }) {
   const cogsPct = (c: Col, l: Line): number | null => {
     if (!netLine || c.kind !== 'money') return null;
     if (c.drill) return div(-sum(c.drill.scope, lineAccounts(l), c.drill.months), sum(c.drill.scope, lineAccounts(netLine), c.drill.months));
-    if (page === 'datev' && (c.key === 'prev' || c.key === 'dvprev')) return div(-datevSum(lineAccounts(l)), datevSum(lineAccounts(netLine)));
     return null;
   };
 
@@ -319,7 +229,7 @@ export default function BwaPbiView({ fmt }: { fmt: Fmt }) {
     const curM = page === 'monthly' ? [ym(year, bridgeMonth)] : ytd(year);
     const prevM = page === 'monthly' ? [ym(year - 1, bridgeMonth)] : ytd(year - 1);
     const vCur = (accs: Account[]) => sum(scope, accs, curM);
-    const vPrev = (accs: Account[]) => (page === 'datev' && prevSrc === 'datev' ? datevSum(accs) : sum(scope, accs, prevM));
+    const vPrev = (accs: Account[]) => sum(scope, accs, prevM);
     const byCode = new Map(d.lines.map(l => [l.code, l]));
     const gmLine = d.lines.find(l => l.code === '1080');
     const niLine = d.lines.find(l => l.code === '1380');
@@ -360,7 +270,7 @@ export default function BwaPbiView({ fmt }: { fmt: Fmt }) {
       });
     }
     const monthsTxt = page === 'monthly' ? `${monthIn(bridgeMonth)} ${year} vs ${monthIn(bridgeMonth)} ${year - 1}`
-      : `${monthIn(1)}–${monthIn(toMonth)} ${year} vs ${page === 'datev' ? (prevSrc === 'bc' ? 'BC ' : 'DATEV ') : ''}${year - 1}`;
+      : `${monthIn(1)}–${monthIn(toMonth)} ${year} vs ${year - 1}`;
     return {
       title: `${monthsTxt} · ${scope}`, cur: vCur(lineAccounts(niLine)), prev: vPrev(lineAccounts(niLine)), items,
       salesCur: sCur, salesPrev: sPrev, gmPctCur, gmPctPrev,
@@ -401,20 +311,6 @@ export default function BwaPbiView({ fmt }: { fmt: Fmt }) {
               {MONTHS.map((m, i) => <option key={m} value={i + 1}>{String(i + 1).padStart(2, '0')}/{String(year).slice(2)}</option>)}
             </select>
           </label>
-        )}
-        {page === 'datev' && (
-          <div className={label}>
-            {t('Compare {year} with', { year: year - 1 })}
-            <div className="flex mt-1 bg-gray-100 rounded-lg p-1 normal-case tracking-normal">
-              {(['datev', 'bc'] as const).map(v => (
-                <button key={v} onClick={() => choosePrevSrc(v)}
-                  title={v === 'datev' ? t('Balances of the uploaded DATEV Jahresübersicht') : t('Balances posted in BC for {year}', { year: year - 1 })}
-                  className={`px-3 py-1 rounded-md text-sm font-semibold ${prevSrc === v ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-900'}`}>
-                  {v === 'datev' ? t('DATEV Excel') : t('BC balances')}
-                </button>
-              ))}
-            </div>
-          </div>
         )}
         {page !== 'fx' && (
           <label className={label}>
@@ -468,28 +364,6 @@ export default function BwaPbiView({ fmt }: { fmt: Fmt }) {
           </div>
         ) : (
           <>
-            {page === 'datev' && (
-              <div className="rpt-card bg-white rounded-xl border border-gray-200 p-4 flex flex-wrap items-center gap-4 text-sm">
-                <div className="flex-1 min-w-[300px]">
-                  <p className="font-bold text-gray-900">{t('Year -1 from the DATEV Jahresübersicht · {company} {year}', { company: datevCompany, year: year - 1 })}</p>
-                  {prevSrc === 'bc' && <p className="text-blue-800">{t('Comparing with the BC balances of {year}; the DATEV Excel is shown as a reference column.', { year: year - 1 })}</p>}
-                  {datev.loading ? <p className="text-gray-500">{t('Loading…')}</p>
-                    : datev.file ? (
-                      <p className="text-gray-600">
-                        {datev.file.name} · {monthIn(1)}–{monthIn(datev.file.months)} {datev.file.year}
-                        {datev.updatedAt && ` · ${t('uploaded {date}', { date: new Date(datev.updatedAt).toLocaleDateString(locale) })}`}
-                        {' · '}{t('{exact} accounts with the BC mapping, {manual} grouped by No. 2 of the GmbH chart of accounts, {prefix} approximated by a similar account and {section} by DATEV section', datevMap.stats)}
-                      </p>
-                    ) : <p className="text-amber-800">{t('Upload the DATEV Jahresübersicht of {year} to compare.', { year: year - 1 })}</p>}
-                  {datev.file && prevSrc === 'datev' && toMonth > datev.file.months && <p className="text-amber-800">{t('The Excel goes up to {month}: Year -1 DATEV only adds those months; choose "Up to month" {monthCap} to compare the same period.', { month: monthIn(datev.file.months), monthCap: monthCap(datev.file.months) })}</p>}
-                  {datev.error && <p className="text-red-700">{tx(datev.error)}</p>}
-                </div>
-                <label className="cursor-pointer inline-flex items-center gap-2 bg-gray-900 text-white font-semibold px-3 py-2 rounded-lg hover:bg-black">
-                  {datev.file ? t('Replace DATEV Excel') : t('Load DATEV Excel')}
-                  <input type="file" accept=".xlsx,.xls" className="hidden" onChange={e => { uploadDatev(e.target.files?.[0]); e.target.value = ''; }} />
-                </label>
-              </div>
-            )}
             <div className="rpt-card bg-white rounded-xl border border-gray-200 overflow-auto max-h-[calc(100vh-140px)]">
               <table className="w-full text-[12.5px]">
                 <thead className="sticky top-0 z-20">
@@ -564,8 +438,7 @@ export default function BwaPbiView({ fmt }: { fmt: Fmt }) {
               </table>
             </div>
             <p className="text-xs text-gray-500">
-              {page === 'datev' && prevSrc === 'bc' && `${t('Year -1 = what BC posts for the same period of the previous year (switch "DATEV Excel" to compare with the uploaded Jahresübersicht). "Year -1 DATEV" and "DATEV − BC" show the DATEV Excel as a reference.')} `}
-              {page === 'datev' && prevSrc === 'datev' && `${t('Year -1 = DATEV Jahresübersicht (DATEV accounts 602000 = BC 6020 00, with the BC BWA mapping; unmapped accounts are assigned like the BC account with the same 4 digits or by their DATEV section and are marked "DATEV"). Expenses with the sign inverted, as in the BWA. "Year -1 BC" and "DATEV − BC" show what BC posts for the same period.')} `}
+              {page === 'datev' && `${t('Year -1 = the BC balances of the same period of the previous year.')} `}
               {page === 'annual' && t('Accumulated amount of {year} from January to {month}, {company}, with its % of Sales Revenues.', { year, month: monthIn(toMonth), company })}
               {page === 'monthly' && t('Amount of each month of {year}, {company}. Below Gross Margin, EBITDA, EBIT and Net Income, their % of {base} for each month.', { year, company, base: PCT_BASES.find(b => b.code === pctBase)!.label })}
               {' '}{t('Amounts in EUR with the sign inverted (income positive). Click a line to see its levels.')}
