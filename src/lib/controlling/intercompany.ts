@@ -85,6 +85,20 @@ export type IcRow = {
   issues: string[];
   // Incidencias ya subsanadas con abonos y facturas nuevas (se mantienen las incidencias como comentario)
   corrected?: string[];
+  // Solución propuesta (no se ejecuta nada): qué hay y qué falta en el destino y los pasos, con las fechas de la factura
+  // del origen
+  solution?: IcSolution;
+};
+
+// Textos en inglés con {parámetros}; la página los traduce con t()
+type Msg = { text: string; params?: Record<string, string | number> };
+export type IcSolution = {
+  dates: { postingDate: string; documentDate: string; dueDate: string };
+  found: (Msg & { ok: boolean })[];
+  steps: Msg[];
+  blockers: Msg[];
+  // Factura nueva a crear (sin pedido ni borrador): líneas propuestas
+  newLines?: { type: string; no: string; description: string; quantity: number; unitCost: number; amount: number; location: string; project: string; task: string; vat: string }[];
 };
 
 export async function intercompanyReport(source: string, from: string, requestedTo: string, force = false) {
@@ -95,11 +109,11 @@ export async function intercompanyReport(source: string, from: string, requested
   const to = open ? today() : requestedTo;
   const old = to < shift(today(), -60);
   const maxAge = old ? 30 * 24 * HOUR : open ? HOUR : 12 * HOUR;
-  return cached(`intercompany14:${source}:${from}:${open ? 'hoy' : to}`, maxAge, async () => {
+  return cached(`intercompany15:${source}:${from}:${open ? 'hoy' : to}`, maxAge, async () => {
     const ctx = await getBcContext(source);
     const sales = (await bcFetchAll(odataUrl(`${ctx.apiBase}/salesInvoices`, {
       $filter: `postingDate ge ${from} and postingDate le ${to}`,
-      $select: 'number,externalDocumentNumber,invoiceDate,postingDate,customerNumber,customerName,currencyCode,totalAmountExcludingTax,status',
+      $select: 'number,externalDocumentNumber,invoiceDate,postingDate,dueDate,customerNumber,customerName,currencyCode,totalAmountExcludingTax,status',
     }), ctx.token)).filter((x: any) => s(x.status) !== 'Draft');
     const icAll = sales.map((x: any) => ({ x, target: groupCompanyOf(s(x.customerName)) })).filter(r => r.target && r.target !== source) as { x: any; target: string }[];
     // Facturas a importe 0 que luego se han abonado: se excluyen de la lista junto con su abono
@@ -357,6 +371,17 @@ export async function intercompanyReport(source: string, from: string, requested
       };
     });
 
+    // Solución propuesta para las facturas sin compra o sin venta final en el destino
+    const dueOf = new Map(ic.map(r => [s(r.x.number), d10(r.x.dueDate)]));
+    const needs = rows.filter(r => r.issues.length && !r.corrected && byTarget.has(r.target) && (!r.purchase || (r.final && !r.final.found)));
+    await Promise.all(Array.from(new Set(needs.map(r => r.target))).map(async t => {
+      try {
+        await proposeSolutions(source, t, needs.filter(r => r.target === t), byTarget.get(t)!.purchases, salesLines, dueOf);
+      } catch (e: any) {
+        warnings.push(`${t}: proposed solutions could not be computed: ${String(e.message).substring(0, 200)}`);
+      }
+    }));
+
     // Compras al origen en otras empresas sin factura de venta del origen en el periodo
     const orphanPurchases = Array.from(byTarget.entries()).flatMap(([t, tg]) => tg.unmatched.map((p: any) => ({
       target: t, no: s(p.number), vendorInvoiceNo: s(p.vendorInvoiceNumber), postingDate: d10(p.postingDate), invoiceDate: d10(p.invoiceDate),
@@ -365,3 +390,243 @@ export async function intercompanyReport(source: string, from: string, requested
     return { source, from, to, rows, orphanPurchases, excludedCredited: excluded, warnings };
   }, force, old ? { refreshAfterMs: maxAge } : {});
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Solución propuesta: busca en la empresa destino los pedidos de compra abiertos al origen (mismos artículos y
+// cantidades pendientes de facturar), los pedidos de venta con el External Document No. (drop shipment), los borradores
+// de factura de compra (creados por la bandeja IC) y de venta, y propone los pasos. Todas las fechas = las de la factura
+// del origen. No ejecuta nada.
+const r2 = (v: number) => Math.round(v * 100) / 100;
+const fmt2 = (v: number) => v.toFixed(2);
+// Revistas de Craze Entertainment: título del External Document No. ("GALUPY 01/27") → proyecto 05995_2701
+const MAGAZINES: [RegExp, string][] = [[/galupy\s*special/i, '05994'], [/galupy/i, '05995'], [/inkee/i, '05993']];
+function magazineProject(ext: string) {
+  const m = ext.match(/(\d{1,2})\s*\/\s*(\d{2}|\d{4})\b/);
+  const code = MAGAZINES.find(([re]) => re.test(ext))?.[1];
+  if (!m || !code) return '';
+  const special = code === '05994';
+  return `${special ? '35420' : code}_${m[2].slice(-2)}${m[1].padStart(2, '0')}${special ? '_SPECIAL' : ''}`;
+}
+
+async function proposeSolutions(source: string, target: string, rows: IcRow[], purchases: Map<string, any>, salesLines: Map<string, Line[]>, dueOf: Map<string, string>) {
+  const tctx = await getBcContext(target);
+  const get = (url: string) => bcFetchAll(url, tctx.token).catch(() => [] as any[]);
+  const minDate = rows.reduce((m, r) => (r.postingDate < m ? r.postingDate : m), today());
+  const dropShip = source === 'CRAZE' && DROP_SHIP_TARGETS.includes(target);
+  const fromSource = (name: any) => groupCompanyOf(s(name)) === source;
+
+  // Pedidos de compra abiertos al origen y sus líneas
+  const poHeads = (await get(odataUrl(`${tctx.customApiBase}/purchaseHeaders`, {
+    $filter: `documentType eq 'Order' and orderDate ge ${shift(minDate, -180)}`,
+    $select: 'no,buyFromVendorNo,buyFromVendorName,vendorInvoiceNo,orderDate,status,icStatus,amount,currencyCode',
+  }))).filter((h: any) => fromSource(h.buyFromVendorName));
+  const poLines = new Map<string, any[]>();
+  for (const part of chunk(poHeads.map((h: any) => s(h.no)), 20)) {
+    for (const l of await get(odataUrl(`${tctx.customApiBase}/purchaseLines`, {
+      $filter: `documentType eq 'Order' and (${part.map(no => `documentNo eq '${q(no)}'`).join(' or ')})`,
+      $select: 'documentNo,type,no,description,quantity,directUnitCost,lineAmount,quantityReceived,quantityInvoiced,dropShipment,salesOrderNo,locationCode',
+    }))) if (s(l.no) && n(l.quantity)) poLines.set(s(l.documentNo), [...(poLines.get(s(l.documentNo)) || []), l]);
+  }
+  // Borradores de factura de compra con el nº de la factura del origen (bandeja IC) y sus líneas
+  const draftPI = new Map<string, any[]>();
+  for (const part of chunk(rows.filter(r => !r.purchase).map(r => r.invoiceNo), 15)) {
+    const found = await get(odataUrl(`${tctx.customApiBase}/purchaseHeaders`, {
+      $filter: `documentType eq 'Invoice' and (${part.flatMap(no => [`vendorInvoiceNo eq '${q(no)}'`, `vendorInvoiceNo eq '${q(no)}.'`]).join(' or ')})`,
+      $select: 'no,vendorInvoiceNo,postingNo,icStatus,amount,buyFromVendorName,buyFromVendorNo',
+    }));
+    for (const h of found.filter((h: any) => fromSource(h.buyFromVendorName))) draftPI.set(norm(h.vendorInvoiceNo), [...(draftPI.get(norm(h.vendorInvoiceNo)) || []), h]);
+  }
+  const draftLines = new Map<string, any[]>();
+  for (const part of chunk(Array.from(draftPI.values()).flat().map((h: any) => s(h.no)), 20)) {
+    for (const l of await get(odataUrl(`${tctx.customApiBase}/purchaseLines`, {
+      $filter: `documentType eq 'Invoice' and (${part.map(no => `documentNo eq '${q(no)}'`).join(' or ')})`,
+      $select: 'documentNo,type,no,description,quantity,directUnitCost,lineAmount',
+    }))) if (s(l.no) && n(l.quantity)) draftLines.set(s(l.documentNo), [...(draftLines.get(s(l.documentNo)) || []), l]);
+  }
+  // Drop shipment: pedidos de venta y borradores de factura de venta con el External Document No.
+  const soByExt = new Map<string, any[]>(), siDrafts = new Map<string, any[]>();
+  if (dropShip) {
+    const exts = Array.from(new Set(rows.map(r => r.externalDocNo).filter(Boolean)));
+    for (const part of chunk(exts, 10)) {
+      const filter = part.map(e => `externalDocumentNumber eq '${q(e)}'`).join(' or ');
+      const [sos, sis] = await Promise.all([
+        get(odataUrl(`${tctx.apiBase}/salesOrders`, { $filter: filter, $expand: 'salesOrderLines' })),
+        get(odataUrl(`${tctx.apiBase}/salesInvoices`, { $filter: filter, $select: 'number,externalDocumentNumber,customerName,totalAmountExcludingTax,status' })),
+      ]);
+      for (const so of sos) soByExt.set(norm(so.externalDocumentNumber), [...(soByExt.get(norm(so.externalDocumentNumber)) || []), so]);
+      for (const si of sis.filter((x: any) => s(x.status) === 'Draft')) siDrafts.set(norm(si.externalDocumentNumber), [...(siDrafts.get(norm(si.externalDocumentNumber)) || []), si]);
+    }
+  }
+  // Pedidos de venta enlazados por las líneas de drop shipment del pedido de compra (si no llevan el External Document No.)
+  const soByNo = new Map<string, any>();
+  const linked = Array.from(new Set(Array.from(poLines.values()).flat().map((l: any) => s(l.salesOrderNo)).filter(Boolean)));
+  if (dropShip) for (const part of chunk(linked, 15)) {
+    for (const so of await get(odataUrl(`${tctx.apiBase}/salesOrders`, { $filter: part.map(no => `number eq '${q(no)}'`).join(' or '), $expand: 'salesOrderLines' }))) soByNo.set(s(so.number), so);
+  }
+
+  // Entertainment: compras anteriores al origen como modelo (factura directa, sin pedido)
+  const entertainment = target === 'Craze Entertainment';
+  let history: { doc: string; lines: any[] } | null = null;
+  const existingProjects = new Set<string>();
+  const vendorNo = s(Array.from(purchases.values()).find((p: any) => s(p.vendorNumber))?.vendorNumber) || s(poHeads[0]?.buyFromVendorNo);
+  if (entertainment) {
+    const last = Array.from(purchases.values()).sort((a: any, b: any) => s(b.postingDate).localeCompare(s(a.postingDate))).slice(0, 6).map((p: any) => s(p.number));
+    if (last.length) {
+      const lines = await get(odataUrl(`${tctx.customApiBase}/purchInvLines`, {
+        $filter: last.map(no => `documentNo eq '${q(no)}'`).join(' or '),
+        $select: 'documentNo,type,no,description,quantity,directUnitCost,locationCode,jobNo,jobTaskNo,vatProdPostingGroup',
+      }));
+      const doc = last.find(no => lines.some((l: any) => s(l.documentNo) === no && s(l.jobNo)));
+      if (doc) history = { doc, lines: lines.filter((l: any) => last.indexOf(s(l.documentNo)) >= 0).sort((a: any, b: any) => last.indexOf(s(a.documentNo)) - last.indexOf(s(b.documentNo))) };
+    }
+    const projects = Array.from(new Set(rows.map(r => magazineProject(r.externalDocNo)).filter(Boolean)));
+    if (projects.length) for (const p of await get(odataUrl(`${tctx.odataCompanyBase}/Project_Card_CRZ`, { $filter: projects.map(p => `No eq '${q(p)}'`).join(' or '), $select: 'No' }))) existingProjects.add(s(p.No));
+  }
+
+  // Cantidad y importe por artículo de unas líneas
+  const byItem = (lines: { no: string; qty: number; amount: number }[]) => lines.reduce((m, l) => {
+    const c = m.get(l.no) || { qty: 0, amount: 0 };
+    return m.set(l.no, { qty: c.qty + l.qty, amount: c.amount + l.amount });
+  }, new Map<string, { qty: number; amount: number }>());
+  // Diferencias de artículos / cantidades / importes (al céntimo) frente a la factura del origen
+  const diff = (src: Map<string, { qty: number; amount: number }>, other: Map<string, { qty: number; amount: number }>, amounts: boolean) => {
+    const out: string[] = [];
+    for (const no of Array.from(new Set([...src.keys(), ...other.keys()])).sort()) {
+      const a = src.get(no), b = other.get(no);
+      if (Math.abs((a?.qty || 0) - (b?.qty || 0)) > 0.0001) out.push(`${no}: ${a?.qty || 0} vs ${b?.qty || 0}`);
+      else if (amounts && Math.abs(r2(a?.amount || 0) - r2(b?.amount || 0)) > 0.005) out.push(`${no}: ${fmt2(r2(a?.amount || 0))} vs ${fmt2(r2(b?.amount || 0))}`);
+    }
+    return out;
+  };
+
+  for (const r of rows) {
+    const src = salesLines.get(r.invoiceNo) || [];
+    const srcItems = byItem(src.map(l => ({ no: l.no, qty: l.quantity, amount: l.amount })));
+    const dates = { postingDate: r.postingDate, documentDate: r.invoiceDate, dueDate: dueOf.get(r.invoiceNo) || '' };
+    const sol: IcSolution = { dates, found: [], steps: [], blockers: [] };
+    const D = { posting: dates.postingDate, doc: dates.documentDate, due: dates.dueDate || '–' };
+    const step = (text: string, params: Record<string, string | number> = {}) => sol.steps.push({ text, params });
+    const found = (ok: boolean, text: string, params: Record<string, string | number> = {}) => sol.found.push({ ok, text, params });
+    const block = (text: string, params: Record<string, string | number> = {}) => sol.blockers.push({ text, params });
+    const total = fmt2(r2(r.amount));
+
+    // Pedido de compra: primero el que ya lleva el nº de la factura; si no, uno con exactamente lo pendiente de facturar
+    let po: any = null, poDiff: string[] = [];
+    if (!r.purchase) {
+      const ranked = poHeads.map((h: any) => {
+        const lines = poLines.get(s(h.no)) || [];
+        const open = byItem(lines.map((l: any) => {
+          const qty = n(l.quantity) - n(l.quantityInvoiced);
+          return { no: s(l.no), qty, amount: n(l.quantity) ? n(l.lineAmount) * qty / n(l.quantity) : 0 };
+        }).filter(l => l.qty > 0));
+        const d = diff(srcItems, open, true);
+        const qtyOk = !diff(srcItems, open, false).length;
+        const same = norm(h.vendorInvoiceNo) === norm(r.invoiceNo);
+        const overlap = Array.from(srcItems.keys()).filter(k => open.has(k)).length;
+        return { h, lines, d, score: (same ? 100 : 0) + (qtyOk ? 50 : 0) + (d.length ? 0 : 10) + overlap };
+      }).filter(x => x.score >= 50 || (x.score > 0 && norm(x.h.vendorInvoiceNo) === norm(r.invoiceNo)))
+        .sort((a, b) => b.score - a.score);
+      if (ranked.length) { po = ranked[0].h; poDiff = ranked[0].d; }
+      if (ranked.length > 1 && ranked[1].score === ranked[0].score) block('Several purchase orders fit ({orders}): check which one belongs to {no}', { orders: ranked.filter(x => x.score === ranked[0].score).map(x => s(x.h.no)).join(', '), no: r.invoiceNo });
+    }
+    const poL = po ? poLines.get(s(po.no)) || [] : [];
+    const poDrop = poL.some((l: any) => l.dropShipment === true);
+    // Pedido de venta (drop shipment)
+    let so: any = null;
+    if (dropShip && !(r.final?.found)) {
+      const byExt = soByExt.get(norm(r.externalDocNo)) || [];
+      const linkedNo = poL.map((l: any) => s(l.salesOrderNo)).find(Boolean);
+      so = (linkedNo && (byExt.find((x: any) => s(x.number) === linkedNo) || soByNo.get(linkedNo))) || byExt[0] || null;
+    }
+
+    // 1) Compra
+    if (!r.purchase) {
+      const drafts = draftPI.get(norm(r.invoiceNo)) || [];
+      if (po) {
+        found(!poDiff.length, poDiff.length ? 'Purchase order {po} ({vendor}) differs from {no}: {diff}' : 'Purchase order {po} ({vendor}): same items, quantities and amounts as {no} ({amount})', { po: s(po.no), vendor: s(po.buyFromVendorName), no: r.invoiceNo, diff: poDiff.join(' · '), amount: total });
+        if (poDiff.length) block('Purchase order {po} must have exactly the items, quantities and prices of {no} before invoicing it', { po: s(po.no), no: r.invoiceNo });
+        if (poDrop) found(true, 'Drop shipment lines in {po}: receiving them is done by shipping the sales order', { po: s(po.no) });
+        const vin = s(po.vendorInvoiceNo);
+        step(vin === r.invoiceNo ? 'In {po}: Posting Date {posting}, Document Date {doc}, Due Date {due} (Vendor Invoice No. {no} already set)' : 'In {po}: Vendor Invoice No. {no}, Posting Date {posting}, Document Date {doc}, Due Date {due}', { po: s(po.no), no: r.invoiceNo, ...D });
+        if (vin && vin !== r.invoiceNo) block('{po} already has Vendor Invoice No. {vin}: check it is not for another invoice', { po: s(po.no), vin });
+      }
+      for (const d of drafts) {
+        const dl = byItem((draftLines.get(s(d.no)) || []).map((l: any) => ({ no: s(l.no), qty: n(l.quantity), amount: n(l.lineAmount) })));
+        const dd = diff(srcItems, dl, true);
+        if (po) found(true, 'Draft purchase invoice {draft} (IC inbox): not needed, {po} is invoiced instead', { draft: s(d.no), po: s(po.no) });
+        else found(!dd.length, dd.length ? 'Draft purchase invoice {draft} (IC inbox) differs from {no}: {diff}' : 'Draft purchase invoice {draft} (IC inbox) with the same items and amounts as {no}', { draft: s(d.no), no: r.invoiceNo, diff: dd.join(' · ') });
+      }
+      if (!po && drafts.length) {
+        // Sin pedido: se registra el borrador que cuadra
+        const ok = drafts.find((d: any) => !diff(srcItems, byItem((draftLines.get(s(d.no)) || []).map((l: any) => ({ no: s(l.no), qty: n(l.quantity), amount: n(l.lineAmount) }))), true).length);
+        if (ok) {
+          step('In draft {draft}: Vendor Invoice No. {no}, Posting Date {posting}, Document Date {doc}, Due Date {due}', { draft: s(ok.no), no: r.invoiceNo, ...D });
+          step('Attach the printed PDF of {no} to {draft}', { draft: s(ok.no), no: r.invoiceNo });
+          step('Post {draft}', { draft: s(ok.no) });
+        } else block('No draft matches {no}: correct the lines of {drafts} to the items, quantities and prices of {no}', { drafts: drafts.map((d: any) => s(d.no)).join(', '), no: r.invoiceNo });
+      }
+      if (!po && !drafts.length) {
+        found(false, 'No purchase order or draft purchase invoice from {source} in {target} for {no}', { source, target, no: r.invoiceNo });
+        if (entertainment) {
+          // Factura directa como las anteriores: artículo en SEVEROTISK con el proyecto de la revista; foilbag como AA-00049
+          const proj = magazineProject(r.externalDocNo);
+          const gadget = history?.lines.find((l: any) => s(l.type) === 'Item' && !/^AA-/.test(s(l.no)) && s(l.jobNo));
+          const foil = history?.lines.find((l: any) => s(l.no) === FOILBAG_ITEM);
+          const vat = s(gadget?.vatProdPostingGroup || foil?.vatProdPostingGroup);
+          sol.newLines = src.map(l => FOILBAG.test(l.description) && foil
+            ? { type: 'Item', no: FOILBAG_ITEM, description: s(foil.description), quantity: 1, unitCost: r2(l.amount), amount: r2(l.amount), location: s(foil.locationCode), project: proj, task: s(foil.jobTaskNo), vat: s(foil.vatProdPostingGroup) || vat }
+            : { type: 'Item', no: l.no, description: l.description, quantity: l.quantity, unitCost: l.unitPrice || (l.quantity ? l.amount / l.quantity : 0), amount: r2(l.amount), location: s(gadget?.locationCode), project: proj, task: s(gadget?.jobTaskNo), vat });
+          found(!!history, history ? 'Purchases from {source} in {target} are direct purchase invoices without order (model: {model}); the proposal follows it' : 'No earlier purchase from {source} in {target} to use as model', { source, target, model: history?.doc || '' });
+          if (src.some(l => FOILBAG.test(l.description)) && foil) found(true, 'Foilbag entered as {item} quantity 1 for the amount of the line, as in {model}', { item: FOILBAG_ITEM, model: history!.doc });
+          if (!proj) block('The magazine project cannot be deduced from the External Document No. {ext}: enter it by hand', { ext: r.externalDocNo || '–' });
+          else if (!existingProjects.has(proj)) block('Project {project} does not exist in {target}: create it with its tasks before posting', { project: proj, target });
+          else found(true, 'Project {project} exists', { project: proj });
+          step('Create a purchase invoice from {vendor}: Vendor Invoice No. {no}, Posting Date {posting}, Document Date {doc}, Due Date {due}, with the lines below ({amount})', { vendor: vendorNo || source, no: r.invoiceNo, amount: total, ...D });
+        } else {
+          sol.newLines = src.map(l => ({ type: 'Item', no: l.no, description: l.description, quantity: l.quantity, unitCost: l.unitPrice || (l.quantity ? l.amount / l.quantity : 0), amount: r2(l.amount), location: '', project: '', task: '', vat: '' }));
+          step('Create a purchase invoice from {vendor}: Vendor Invoice No. {no}, Posting Date {posting}, Document Date {doc}, Due Date {due}, with the lines below ({amount})', { vendor: vendorNo || source, no: r.invoiceNo, amount: total, ...D });
+        }
+        step('Attach the printed PDF of {no} to the purchase invoice', { no: r.invoiceNo });
+        step('Check that the total is {amount} and post it', { amount: total });
+      }
+    }
+
+    // 2) Venta final (drop shipment): se registra antes que la compra, porque el envío recibe el pedido de compra
+    const soLinesSrc = (x: any) => byItem((x?.salesOrderLines || []).filter((l: any) => s(l.lineObjectNumber) && n(l.quantity)).map((l: any) => ({ no: s(l.lineObjectNumber), qty: n(l.quantity) - n(l.invoicedQuantity), amount: 0 })).filter((l: any) => l.qty > 0));
+    if (dropShip && !(r.final?.found)) {
+      const dSI = siDrafts.get(norm(r.externalDocNo)) || [];
+      if (so) {
+        const dd = diff(srcItems, soLinesSrc(so), false);
+        const shipped = (so.salesOrderLines || []).some((l: any) => n(l.shippedQuantity) > n(l.invoicedQuantity));
+        found(!dd.length, dd.length ? 'Sales order {so} ({customer}) differs from {no}: {diff}' : 'Sales order {so} ({customer}) with the same items and quantities as {no}', { so: s(so.number), customer: s(so.customerName), no: r.invoiceNo, diff: dd.join(' · ') });
+        if (dd.length) block('Sales order {so} must have exactly the items and quantities of {no} before shipping it', { so: s(so.number), no: r.invoiceNo });
+        const ins = steps0(sol);
+        sol.steps.splice(ins, 0, {
+          text: shipped ? 'Post {so} with Invoice: Posting Date {posting}, Document Date {doc}' : 'Post {so} with Ship and Invoice: Posting Date {posting}, Document Date {doc}',
+          params: { so: s(so.number), ...D },
+        });
+        if (!shipped && (poDrop || r.purchase)) sol.steps.splice(ins + 1, 0, { text: 'Shipping {so} receives the drop shipment purchase order {po}', params: { so: s(so.number), po: s(po?.no || r.purchase?.no || '–') } });
+        for (const d of dSI) step('Delete the draft sales invoice {draft} ({customer}): duplicate of {so}', { draft: s(d.number), customer: s(d.customerName), so: s(so.number) });
+      } else if (dSI.length) {
+        found(true, 'Draft sales invoice {drafts} with External Document No. {ext}', { drafts: dSI.map((d: any) => s(d.number)).join(', '), ext: r.externalDocNo });
+        step('Check the items and quantities of {draft} against {no} and post it: Posting Date {posting}, Document Date {doc}', { draft: s(dSI[0].number), no: r.invoiceNo, ...D });
+        if (dSI.length > 1) block('Several draft sales invoices with External Document No. {ext}: {drafts}; post only one', { ext: r.externalDocNo, drafts: dSI.map((d: any) => s(d.number)).join(', ') });
+      } else if (r.externalDocNo) {
+        found(false, 'No open sales order or draft sales invoice in {target} with External Document No. {ext}', { target, ext: r.externalDocNo });
+        block('Create the sales order to the final customer in {target} with External Document No. {ext} and the items of {no}', { target, ext: r.externalDocNo, no: r.invoiceNo });
+      }
+    }
+    // Compra con pedido: adjuntar el PDF y facturar (después de la venta en drop shipment)
+    if (!r.purchase && po) {
+      step('Attach the printed PDF of {no} to {po}', { no: r.invoiceNo, po: s(po.no) });
+      step(poDrop ? 'Post {po} with Invoice (already received by the shipment): Posting Date {posting}, Document Date {doc}' : 'Post {po} with Receive and Invoice: Posting Date {posting}, Document Date {doc}', { po: s(po.no), ...D });
+      step('Check that the posted purchase invoice is {amount}', { amount: total });
+      for (const d of draftPI.get(norm(r.invoiceNo)) || []) {
+        step(s(d.postingNo) ? 'Delete the draft purchase invoice {draft} (IC inbox; posting it would duplicate the purchase). It has Posting No. {pn}: BC will leave a posted 0.00 invoice "Gelöschter Beleg"' : 'Delete the draft purchase invoice {draft} (IC inbox; posting it would duplicate the purchase)', { draft: s(d.no), pn: s(d.postingNo) });
+      }
+    }
+    if (sol.found.length || sol.steps.length || sol.blockers.length) r.solution = sol;
+  }
+}
+// Posición donde va el paso de la venta: después de preparar el pedido de compra (primer paso), si lo hay
+const steps0 = (sol: IcSolution) => (sol.steps.length && /^In /.test(sol.steps[0].text) ? 1 : 0);

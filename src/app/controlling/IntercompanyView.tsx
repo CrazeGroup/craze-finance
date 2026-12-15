@@ -20,6 +20,14 @@ type Row = {
   issues: string[];
   // Incidencias subsanadas con abonos y facturas nuevas (las incidencias se mantienen como comentario)
   corrected?: string[];
+  solution?: Solution;
+};
+// Solución propuesta por el servidor (qué hay y qué falta en el destino; pasos con las fechas de la factura del origen)
+type Msg = { text: string; params?: Record<string, string | number> };
+type Solution = {
+  dates: { postingDate: string; documentDate: string; dueDate: string };
+  found: (Msg & { ok: boolean })[]; steps: Msg[]; blockers: Msg[];
+  newLines?: { type: string; no: string; description: string; quantity: number; unitCost: number; amount: number; location: string; project: string; task: string; vat: string }[];
 };
 type Validation = { by?: string; at: string };
 const rowKey = (r: Row) => `${r.source}|${r.invoiceNo}`;
@@ -124,7 +132,7 @@ export default function IntercompanyView({ fmt, company: globalCompany }: { fmt:
       [t('Inv. currency')]: r.currency, [t('Amount excl. VAT')]: r.amount, 'External Document No.': r.externalDocNo,
       [t('Purchase invoice')]: r.purchase?.no || '', 'Vendor Invoice No.': r.purchase?.vendorInvoiceNo || '', [t('Purchase date')]: r.purchase?.invoiceDate || '',
       [t('Purchase currency')]: r.purchase?.currency || '', [t('Purchase amount')]: r.purchase?.amount ?? '',
-      [t('Final sale')]: r.final?.found ? r.final.no : '', [t('Final sale date')]: r.final?.found ? r.final.postingDate || '' : '', [t('Final customer')]: r.final?.customer || '', [t('Issues')]: r.issues.map(tx).join(' · ') || t('Correct'), [t('Corrected')]: r.corrected?.map(tx).join(' · ') || '',
+      [t('Final sale')]: r.final?.found ? r.final.no : '', [t('Final sale date')]: r.final?.found ? r.final.postingDate || '' : '', [t('Final customer')]: r.final?.customer || '', [t('Issues')]: r.issues.map(tx).join(' · ') || t('Correct'), [t('Corrected')]: r.corrected?.map(tx).join(' · ') || '', [t('Proposed solution')]: r.solution ? [...r.solution.blockers.map(b => `⚠ ${t(b.text, b.params)}`), ...r.solution.steps.map((st, i) => `${i + 1}. ${t(st.text, st.params)}`)].join('\n') : '',
       [t('Validated')]: validated[rowKey(r)] ? `${validated[rowKey(r)].by || t('Yes')} ${validated[rowKey(r)].at.substring(0, 10)}` : '',
     }));
     const orphans = (d?.orphanPurchases || []).map(o => ({ [t('Company (purchase)')]: o.target, [t('Vendor')]: o.vendor, [t('Purchase invoice')]: o.no, 'Vendor Invoice No.': o.vendorInvoiceNo, [t('Date')]: o.invoiceDate, [t('Inv. currency')]: o.currency, [t('Amount')]: o.amount }));
@@ -135,6 +143,55 @@ export default function IntercompanyView({ fmt, company: globalCompany }: { fmt:
   };
 
   // Líneas por artículo: unidades e importe sin IVA de la venta, la compra y (drop shipment) la venta final
+  // Solución propuesta: nada se ejecuta desde aquí
+  const SolutionBox = ({ r }: { r: Row }) => {
+    const sol = r.solution!;
+    const msg = (m: Msg) => t(m.text, Object.fromEntries(Object.entries(m.params || {}).map(([k, v]) => [k,
+      ['posting', 'doc', 'due'].includes(k) && /^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? date(String(v)) : k === 'amount' ? money(Number(v), r.currency) : v])));
+    return (
+      <div className="mb-3 border border-sky-200 bg-sky-50/60 rounded-lg px-4 py-3 text-[12px] whitespace-normal">
+        <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 mb-2">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-sky-900">{t('Proposed solution')}</span>
+          <span className="text-gray-600">{t('Dates of {no}: Posting Date {posting} · Document Date {doc} · Due Date {due}', { no: r.invoiceNo, posting: date(sol.dates.postingDate), doc: date(sol.dates.documentDate), due: sol.dates.dueDate ? date(sol.dates.dueDate) : '–' })}</span>
+          <span className="text-gray-400 italic">{t('Nothing is executed from here')}</span>
+        </div>
+        <div className="grid md:grid-cols-2 gap-4">
+          <div>
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-500 mb-1">{t('In {company}', { company: r.target })}</p>
+            <ul className="space-y-0.5">
+              {sol.found.map((f, i) => <li key={i} className="flex gap-1.5">{f.ok ? <CheckCircle2 size={13} className="text-emerald-600 shrink-0 mt-0.5" /> : <AlertTriangle size={13} className="text-amber-600 shrink-0 mt-0.5" />}<span>{msg(f)}</span></li>)}
+            </ul>
+            {sol.blockers.length > 0 && <>
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-[#C0392B] mt-2 mb-1">{t('To resolve first')}</p>
+              <ul className="space-y-0.5 text-[#C0392B]">{sol.blockers.map((b, i) => <li key={i} className="flex gap-1.5"><AlertTriangle size={13} className="shrink-0 mt-0.5" /><span>{msg(b)}</span></li>)}</ul>
+            </>}
+          </div>
+          <div>
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-500 mb-1">{t('Steps')}</p>
+            <ol className="list-decimal pl-5 space-y-0.5">{sol.steps.map((st, i) => <li key={i}>{msg(st)}</li>)}</ol>
+          </div>
+        </div>
+        {sol.newLines?.length ? (
+          <table className="mt-3 w-full bg-white border border-gray-200 rounded-lg">
+            <thead><tr className="border-b border-gray-200 bg-gray-50">
+              {['Type', 'No.', 'Description', 'Quantity', 'Unit cost', 'Amount', 'Location', 'Project', 'Project task', 'VAT Prod. Posting Group'].map(h => <th key={h} className={`${th} ${['Quantity', 'Unit cost', 'Amount'].includes(h) ? 'text-right' : ''}`}>{t(h)}</th>)}
+            </tr></thead>
+            <tbody>
+              {sol.newLines.map((l, i) => (
+                <tr key={i} className="border-b border-gray-100">
+                  <td className={td}>{l.type}</td><td className={`${td} font-mono font-semibold`}>{l.no}</td><td className={td}>{l.description}</td>
+                  <td className={`${td} text-right font-mono`}>{num(l.quantity)}</td><td className={`${td} text-right font-mono`}>{num(l.unitCost, Math.abs(l.unitCost * 100 - Math.round(l.unitCost * 100)) > 1e-6 ? 6 : 2)}</td>
+                  <td className={`${td} text-right font-mono`}>{num(l.amount, 2)}</td><td className={td}>{l.location || '–'}</td><td className={`${td} font-mono`}>{l.project || '–'}</td><td className={`${td} font-mono`}>{l.task || '–'}</td><td className={td}>{l.vat || '–'}</td>
+                </tr>
+              ))}
+              <tr className="font-semibold"><td className={td} colSpan={5}>{t('Total')}</td><td className={`${td} text-right font-mono`}>{num(sol.newLines.reduce((a, l) => a + l.amount, 0), 2)}</td><td colSpan={4} /></tr>
+            </tbody>
+          </table>
+        ) : null}
+      </div>
+    );
+  };
+
   const LinesTable = ({ r }: { r: Row }) => {
     // Precio intercompañía esperado = Unit Cost × (1 + recargo de la Intercompany Setup)
     const markup = (state.data?.markupPct ?? 10) / 100;
@@ -247,9 +304,10 @@ export default function IntercompanyView({ fmt, company: globalCompany }: { fmt:
                     </label>
                   )}
                   <span className={r.corrected?.length || v ? 'text-gray-500' : 'text-[#C0392B]'}>{r.issues.map(tx).join(' · ') || <span className="text-emerald-700">{t('Correct')}</span>}</span>
+                  {r.solution && !v && <span className="block mt-0.5 text-sky-700 font-semibold">{open[k] ? '▾' : '▸'} {t('Proposed solution')}{r.solution.blockers.length ? ` · ${t('{n} to resolve first', { n: r.solution.blockers.length })}` : ''}</span>}
                 </td>
               </tr>
-              {open[k] && <tr><td /><td colSpan={11} className="py-2 pr-2"><LinesTable r={r} /></td></tr>}
+              {open[k] && <tr><td /><td colSpan={11} className="py-2 pr-2">{r.solution && !isValidated(r) && <SolutionBox r={r} />}<LinesTable r={r} /></td></tr>}
             </Fragment>
           );
         })}
