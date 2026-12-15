@@ -17,6 +17,9 @@ export const maxDuration = 300;
 //   GET ?part=inventory[&force=1]       → valor del inventario a fin de mes por BU (total y en M+F/HUETTEMANN)
 //   POST {name, rows}                   → guarda el Excel COGS ya leído en el navegador
 //   POST {storageFixed | shippingFixed: {año: {source, months[12]}}} → 6740 01 / 6740 00 mensual de años cerrados
+//   GET ?part=future&year=YYYY / POST {future: {year, values}} → datos manuales del bloque FUTURE del dashboard (Assembly,
+//   Packing Costs, Operating Expenses, factores del objetivo); un año sin guardar toma los del año anterior
+const FUTURE_SETTING = (y: number) => `costsIncrease:future:${y}`;
 async function company() {
   return (await cookies()).get('craze_selected_company')?.value || 'CRAZE';
 }
@@ -27,6 +30,12 @@ export async function GET(req: Request) {
     if (c !== 'CRAZE') return NextResponse.json({ error: 'Costs Increase Revision is only available for CRAZE GmbH.' }, { status: 400 });
     const { searchParams } = new URL(req.url);
     const force = searchParams.get('force') === '1';
+    if (searchParams.get('part') === 'future') {
+      const y = Number(searchParams.get('year')) || new Date().getFullYear();
+      const own = await readSetting<Record<string, unknown> | null>(FUTURE_SETTING(y), null);
+      const prev = own ? null : await readSetting<Record<string, unknown> | null>(FUTURE_SETTING(y - 1), null);
+      return NextResponse.json({ year: y, values: own || prev || null, from: own ? y : prev ? y - 1 : null });
+    }
     const ctx = await getBcContext(c);
     if (searchParams.get('part') === 'import') return NextResponse.json(await importData(ctx, c, force));
     if (searchParams.get('part') === 'storage') return NextResponse.json(await storageData(ctx, c, force));
@@ -44,6 +53,21 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   try {
     const body = await req.json();
+    if (body?.future) {
+      const y = Number(body.future.year);
+      const v = body.future.values;
+      if (!Number.isInteger(y) || y < FIRST_YEAR || y > 2100 || !v || typeof v !== 'object') return NextResponse.json({ error: 'Invalid FUTURE values' }, { status: 400 });
+      const numOrNull = (x: unknown) => (x === null || x === '' || x === undefined || !Number.isFinite(Number(x)) ? null : Number(x));
+      const perCol = (o: any) => Object.fromEntries(Object.entries(o && typeof o === 'object' ? o : {}).map(([k, x]) => [String(k), numOrNull(x)]));
+      const clean = {
+        assembly: perCol(v.assembly), packing: perCol(v.packing),
+        opexCur: numOrNull(v.opexCur), opexPrev: numOrNull(v.opexPrev),
+        fcaFactor: numOrNull(v.fcaFactor), ddpFactor: numOrNull(v.ddpFactor), startAdd: numOrNull(v.startAdd),
+      };
+      await writeSetting(FUTURE_SETTING(y), clean);
+      await logAction('Costs Increase Revision: FUTURE values saved', `${y}: ${JSON.stringify(clean)}`, 'CRAZE');
+      return NextResponse.json({ ok: true, year: y, values: clean });
+    }
     for (const [field, setting, label] of [['storageFixed', STORAGE_FIXED_SETTING, 'storage'], ['shippingFixed', SHIPPING_FIXED_SETTING, 'shipping']] as const) {
       if (!body?.[field] || typeof body[field] !== 'object') continue;
       const cur = await readSetting<StorageFixed>(setting, {});

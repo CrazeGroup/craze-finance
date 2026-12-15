@@ -46,6 +46,34 @@ const compLabel: Record<Comp, string> = { container: 'Container', import: 'Impor
 const zero = (): Agg => ({ sales: 0, shipping: 0, product: 0 });
 const total = (a: Agg) => a.shipping + a.product;
 
+// Dashboard "Price Increase Analysis YoY" (Anna, 11/12/2026): columnas ALL + cada BU; "No BU" solo cuenta en ALL
+const DASH_COLS: { key: string; label: string; bus: string[] }[] = [
+  { key: 'ALL', label: 'ALL', bus: [...BUS] }, { key: 'CRAZE TOYS', label: 'TOYS', bus: ['CRAZE TOYS'] },
+  { key: 'COSMETICS', label: 'COSMETICS', bus: ['COSMETICS'] }, { key: 'PUBLISHING', label: 'PUBLISHING', bus: ['PUBLISHING'] },
+  { key: 'PASMO TOYS', label: 'PASMO', bus: ['PASMO TOYS'] },
+];
+// Datos manuales del bloque FUTURE (no están en BC): pp por BU de Assembly y Packing Costs, Operating Expenses (% del año y
+// del anterior, solo ALL) y los factores del objetivo; se guardan por año en ApiConfig (GET/POST /api/costs-increase)
+type Future = { assembly: Record<string, number | null>; packing: Record<string, number | null>; opexCur: number | null; opexPrev: number | null;
+  fcaFactor: number | null; ddpFactor: number | null; startAdd: number | null };
+const FUTURE_DEFAULT: Future = { assembly: {}, packing: {}, opexCur: 39.3, opexPrev: 33.9, fcaFactor: 0.4, ddpFactor: 0.45, startAdd: 3.1 };
+// Sell-in de Commercial Analysis (facturado + pedidos abiertos) de las cuatro empresas en EUR, como lo sacó Anna
+const SELLIN_COMPANIES = ['GmbH', 'UK', 'Swiss', 'Asia'];
+type SellInAgg = Record<number, Record<string, { amt: number[]; qty: number[] }>>;   // año → BU → por mes (índice 1-12)
+
+// Celda editable: guarda al salir del campo o con Enter
+function NumCell({ value, onCommit, width = 'w-16', placeholder = '' }: { value: number | null | undefined; onCommit: (v: number | null) => void; width?: string; placeholder?: string }) {
+  const [txt, setTxt] = useState(value == null ? '' : String(value));
+  useEffect(() => { setTxt(value == null ? '' : String(value)); }, [value]);
+  const commit = () => {
+    const v = txt.trim() === '' ? null : Number(txt.replace(',', '.'));
+    if (v !== null && !Number.isFinite(v)) { setTxt(value == null ? '' : String(value)); return; }
+    if (v !== (value ?? null)) onCommit(v);
+  };
+  return <input value={txt} placeholder={placeholder} onChange={e => setTxt(e.target.value)} onBlur={commit} onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
+    className={`${width} border border-amber-300 bg-amber-50 rounded px-1 py-0.5 text-right font-mono text-xs`} />;
+}
+
 const store = {
   get: (k: string) => { try { return localStorage.getItem(k); } catch { return null; } },
   set: (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* sin almacenamiento */ } },
@@ -291,13 +319,13 @@ export default function CostsIncreasePage() {
   // Almacenaje (6740 01) por año y BU. Purchase Value: repartido por m³ / huecos de pallet (selector). HAP (UVP): repartido
   // por el valor HAP del stock a fin de mes, o por huecos de pallet redondeados hacia arriba (check); hap = Σ valor HAP del
   // stock a fin de mes (la página usa la media de los meses: suma ÷ meses)
-  const storAgg = useMemo(() => {
+  const buildStorAgg = (base: PriceBase) => {
     const out: Record<number, Record<string, number>> = {};
     const hap: Record<number, Record<string, number>> = {};
     const months: Record<number, Set<string>> = {};
     for (const r of (stor.data?.rows || []) as (string | number)[][]) {
       const ym = String(r[0]), b0 = String(r[1]);
-      const v = priceBase === 'uvp' ? Number(hapPallets ? r[3] : r[4] ?? r[3]) || 0 : storCost(r);
+      const v = base === 'uvp' ? Number(hapPallets ? r[3] : r[4] ?? r[3]) || 0 : storCost(r);
       const y = Number(ym.substring(0, 4));
       if (y < FIRST_YEAR || !inMonths(Number(ym.substring(5, 7)), y)) continue;
       const bu = BUS.includes(b0 as any) ? b0 : '';
@@ -307,8 +335,12 @@ export default function CostsIncreasePage() {
       (months[y] = months[y] || new Set()).add(ym);
     }
     return { cost: out, hap, months };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stor.data, fromM, toM, sales, byPallet, priceBase, hapPallets]);
+  };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const storAgg = useMemo(() => buildStorAgg(priceBase), [stor.data, fromM, toM, sales, byPallet, priceBase, hapPallets]);
+  // El dashboard va siempre sobre HAP (UVP), como lo pidió Anna, sea cual sea la base elegida en las tablas
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const storAggUvp = useMemo(() => buildStorAgg('uvp'), [stor.data, fromM, toM, sales, hapPallets]);
   // Inventario a coste (ValueEntries, parte en M+F/HUETTEMANN) por año y BU: suma de los fines de mes del filtro y nº de meses
   const invCostAgg = useMemo(() => {
     const val: Record<number, Record<string, number>> = {};
@@ -329,19 +361,20 @@ export default function CostsIncreasePage() {
   // con HAP (UVP), una BU sin ningún goods valorable a UVP queda fuera (también su coste y almacenaje)
   // HAP (UVP): el almacenaje va sobre su propia base, invHap = valor HAP medio del stock a fin de mes (BU sin él: fuera)
   // Purchase Value: el almacenaje va sobre el inventario medio a coste (invCost), no sobre lo importado (BU sin él: fuera)
-  type T2 = ImpVal & { storage: number; base: number; invHap: number; invCost: number; nm: number };
-  const t2Sum = (y: number, bus: string[]): T2 => {
-    const nm = storAgg.months[y]?.size || 1;
-    const a: T2 = { goods: 0, n: 0, uvp: 0, ucov: 0, container: 0, import: 0, serviceLog: 0, storage: 0, base: 0, invHap: 0, invCost: 0, nm };
+  type T2 = ImpVal & { storage: number; base: number; invHap: number; invCost: number; nm: number; pb: PriceBase };
+  const t2Sum = (y: number, bus: string[], pb: PriceBase = priceBase): T2 => {
+    const sa = pb === 'uvp' ? storAggUvp : storAgg;
+    const nm = sa.months[y]?.size || 1;
+    const a: T2 = { goods: 0, n: 0, uvp: 0, ucov: 0, container: 0, import: 0, serviceLog: 0, storage: 0, base: 0, invHap: 0, invCost: 0, nm, pb };
     const nc = invCostAgg.months[y]?.size || 1;
     for (const b of bus) {
       const v = impVal[y]?.[b];
-      const base = !v ? 0 : priceBase === 'uvp' ? (v.ucov > 0 ? v.goods * (v.uvp / v.ucov) : 0) : v.goods;
-      if (v && (priceBase !== 'uvp' || base)) { a.goods += v.goods; a.n += v.n; a.uvp += v.uvp; a.ucov += v.ucov; a.base += base; for (const k of COMPS) a[k] += v[k]; }
-      const inv = (storAgg.hap[y]?.[b] || 0) / nm;
+      const base = !v ? 0 : pb === 'uvp' ? (v.ucov > 0 ? v.goods * (v.uvp / v.ucov) : 0) : v.goods;
+      if (v && (pb !== 'uvp' || base)) { a.goods += v.goods; a.n += v.n; a.uvp += v.uvp; a.ucov += v.ucov; a.base += base; for (const k of COMPS) a[k] += v[k]; }
+      const inv = (sa.hap[y]?.[b] || 0) / nm;
       const invC = (invCostAgg.val[y]?.[b] || 0) / nc;
-      if (priceBase === 'uvp' ? !inv : !invC) continue;
-      a.storage += storAgg.cost[y]?.[b] || 0; a.invHap += inv; a.invCost += invC;
+      if (pb === 'uvp' ? !inv : !invC) continue;
+      a.storage += sa.cost[y]?.[b] || 0; a.invHap += inv; a.invCost += invC;
     }
     return a;
   };
@@ -353,24 +386,26 @@ export default function CostsIncreasePage() {
   const t2Rate = (a: T2, k: T2Key): number | null => {
     const imp = a.base ? COMPS.reduce((t, c) => t + a[c], 0) / a.base : null;
     // HAP: coste anual (los meses del año con datos llevados a 12, p. ej. 2026 01–11 × 12/11) ÷ stock medio, para comparar años
-    const sto = priceBase === 'uvp' ? (a.invHap ? (a.storage * 12 / a.nm) / a.invHap : null) : a.invCost ? (a.storage * 12 / a.nm) / a.invCost : null;
+    const sto = a.pb === 'uvp' ? (a.invHap ? (a.storage * 12 / a.nm) / a.invHap : null) : a.invCost ? (a.storage * 12 / a.nm) / a.invCost : null;
     if (k === 'storage') return sto;
     if (k === 'total') return imp === null && sto === null ? null : (imp || 0) + (sto || 0);
     return a.base ? t2Val(a, k) / a.base : null;
   };
-  const t2Show = (a: T2, k: T2Key) => (asAmount ? eur(t2Val(a, k)) : t2Rate(a, k) === null ? '–' : eur(t2Rate(a, k)!, 4));
-  // Δ en € por € de base (4 decimales, como las columnas de los años) y en %
-  const t2Delta = (a: T2, b: T2, k: T2Key) => {
-    const x = t2Rate(a, k), y = t2Rate(b, k);
+  // Coste en % de la base (HAP (UVP) o Purchase Value): 0,0200 € por € = 2,00 % (petición de Anna, 11/12/2026)
+  const t2Show = (a: T2, k: T2Key) => (asAmount ? eur(t2Val(a, k)) : t2Rate(a, k) === null ? '–' : pct(t2Rate(a, k)! * 100, 2));
+  // Δ = diferencia entre los % de cada año, en puntos porcentuales (regla de Anna, 11/12/2026: sobre un % no se da el %
+  // de incremento, como en la BWA); el % de incremento relativo solo en el tooltip
+  const ppDelta = (x: number | null, y: number | null, digits = 2) => {
     if (x === null || y === null) return <span className="text-gray-300">–</span>;
-    const d = x - y;
+    const d = (x - y) * 100;
     const rel = y ? ((x - y) / y) * 100 : null;
     return (
-      <span className={d > 0.00005 ? 'text-[#C0392B]' : d < -0.00005 ? 'text-[#2E7D4F]' : 'text-gray-500'}>
-        {d > 0 ? '+' : ''}{eur(d, 4)}{rel !== null && <span className="text-[11px] text-gray-500"> ({rel > 0 ? '+' : ''}{num(rel, 0)} %)</span>}
+      <span title={rel === null ? '' : `${rel > 0 ? '+' : ''}${num(rel, 1)} %`} className={d > 0.005 ? 'text-[#C0392B]' : d < -0.005 ? 'text-[#2E7D4F]' : 'text-gray-500'}>
+        {d > 0 ? '+' : ''}{num(d, digits)} pp
       </span>
     );
   };
+  const t2Delta = (a: T2, b: T2, k: T2Key) => ppDelta(t2Rate(a, k), t2Rate(b, k));
   type T2Row = { k: T2Key; label: string; sub?: boolean; strong?: boolean };
   const t2Rows: T2Row[] = [
     ...COMPS.map(k => ({ k, label: compLabel[k], sub: true })),
@@ -483,7 +518,7 @@ export default function CostsIncreasePage() {
   const pRows: PRow[] = years.map(y => ({ y, a: pSum(y, BUS.filter(b => sel.has(b))) }));
   const pt = useSortable(pRows, {
     y: r => r.y, cost: r => r.a.cost, units: r => r.a.units, items: r => r.a.items,
-    change: r => pChange(r.a), index: r => pIndex(r.y), level: r => pLevel(r.a), lchg: r => pLevelChg(r.y), coverage: r => (r.a.cost ? pCommon(r.a) / r.a.cost : null),
+    change: r => pChange(r.a), index: r => pIndex(r.y), level: r => pLevel(r.a), lchg: r => pPp(r.y, BUS.filter(b => sel.has(b))), coverage: r => (r.a.cost ? pCommon(r.a) / r.a.cost : null),
   });
 
   // Almacenaje sobre el valor del inventario a fin de mes (M+F + HUETTEMANN): % = Lagerkosten del mes ÷ valor del stock
@@ -539,8 +574,9 @@ export default function CostsIncreasePage() {
   // factura, escalado a la cuenta 6740 00 de cada mes, todos los años. El campo Logistic_Cost de la LM no se usa: es el total del documento repetido en cada línea
   // (sumado por línea lo multiplica) y solo viene informado desde ~10/2026, así que dejaba 2026 casi sin coste.
   type ShipAgg = { sales: number; table: number; lm: number; inv: number; pal: number; shp: number; invNo: number; salesNo: number };
-  const shipAgg = useMemo(() => {
-    const out: Record<number, Record<string, ShipAgg>> = {};
+  // Por año × BU × método (el dashboard lo necesita por BU, sin el filtro de BUs); shipAgg = las BUs elegidas
+  const shipByBu = useMemo(() => {
+    const out: Record<number, Record<string, Record<string, ShipAgg>>> = {};
     for (const y of years) {
       out[y] = {};
       const d = sales[y]?.data;
@@ -552,16 +588,28 @@ export default function CostsIncreasePage() {
       if (d?.logisticTotal) for (let m = 1; m <= 12; m++) tableM[m] = d.logisticTotal[m - 1] || tableM[m];
       for (const [m, b0, method, sv, tb0, lm, iv, pl, sh, ino, sno] of rowsY) {
         const bu = BUS.includes(b0 as any) ? b0 : '';
-        if (!sel.has(bu) || !inMonths(m, y)) continue;
+        if (!inMonths(m, y)) continue;
         const gl = d?.shippingGl?.[m - 1];
         const tb = gl == null ? tb0 : tableM[m] ? tb0 * (gl / tableM[m]) : salesM[m] ? gl * (sv / salesM[m]) : 0;
-        const a = out[y][method] = out[y][method] || { sales: 0, table: 0, lm: 0, inv: 0, pal: 0, shp: 0, invNo: 0, salesNo: 0 };
+        const byM = out[y][bu] = out[y][bu] || {};
+        const a = byM[method] = byM[method] || { sales: 0, table: 0, lm: 0, inv: 0, pal: 0, shp: 0, invNo: 0, salesNo: 0 };
         a.sales += sv; a.table += tb; a.lm += lm; a.inv += iv || 0; a.pal += pl || 0; a.shp += sh || 0; a.invNo += ino || 0; a.salesNo += sno || 0;
       }
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sales, sel, years, fromM, toM]);
+  }, [sales, years, fromM, toM]);
+  const shipSum = (y: number, bus: Iterable<string>) => {
+    const out: Record<string, ShipAgg> = {};
+    for (const b of bus) for (const [m, a] of Object.entries(shipByBu[y]?.[b] || {})) {
+      const x = out[m] = out[m] || { sales: 0, table: 0, lm: 0, inv: 0, pal: 0, shp: 0, invNo: 0, salesNo: 0 };
+      for (const k of Object.keys(x) as (keyof ShipAgg)[]) x[k] += a[k];
+    }
+    return out;
+  };
+  const shipAgg = useMemo(() => Object.fromEntries(years.map(y => [y, shipSum(y, sel)])) as Record<number, Record<string, ShipAgg>>,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [shipByBu, sel, years]);
   // Filtro de shipment methods (vacío = todos); se recuerda en el navegador
   const [shipOff, setShipOff] = useState<Set<string>>(new Set());
   useEffect(() => { try { const a = JSON.parse(store.get('costsIncrease:shipOff') || '[]'); if (Array.isArray(a)) setShipOff(new Set(a)); } catch { /* ignorar */ } }, []);
@@ -596,13 +644,9 @@ export default function CostsIncreasePage() {
     dE: m => relDelta(shipAvg(lastY, m)?.costPal, shipAvg(prevY, m)?.costPal),
     dR: m => { const a = shipAvg(lastY, m)?.rate, b = shipAvg(prevY, m)?.rate; return a != null && b != null ? a - b : null; },
   } as Record<string, (m: string) => string | number | null>);
-  // Logistic % of sales de un método y su variación en % frente al año anterior (pp en el tooltip)
+  // Logistic % of sales de un método y su variación frente al año anterior en pp (% relativo en el tooltip)
   const shipRate = (y: number, a?: ShipAgg) => (a?.sales && shipCost(y, a) ? shipCost(y, a) / a.sales : null);
-  const shipRateDelta = (x: number | null, z: number | null) => {
-    if (x === null || z === null || !z) return <span className="text-gray-300">–</span>;
-    const d = x / z - 1, pp = (x - z) * 100;
-    return <span title={`${pp > 0 ? '+' : ''}${num(pp, 2)} pp`} className={d > 0.0005 ? 'text-[#C0392B]' : d < -0.0005 ? 'text-[#2E7D4F]' : 'text-gray-500'}>{d > 0 ? '+' : ''}{pct(d * 100, 1)}</span>;
-  };
+  const shipRateDelta = (x: number | null, z: number | null) => ppDelta(x, z);
   const shipLabel = (m: string) => (m === '(not linked)' ? t('(shipments without invoice)') : m === '(blank)' ? t('(no shipment method)') : m);
   const shipT = useSortable(shipMethods.filter(m => !shipOff.has(m)), {
     method: m => m,
@@ -611,7 +655,7 @@ export default function CostsIncreasePage() {
       [`p${y}`, (m: string) => { const t = shipAll(y); return t ? (shipAgg[y]?.[m]?.sales || 0) / t : null; }],
       [`c${y}`, (m: string) => shipCost(y, shipAgg[y]?.[m]) || null],
       [`r${y}`, (m: string) => { const a = shipAgg[y]?.[m]; return a?.sales ? shipCost(y, a) / a.sales : null; }],
-      [`d${y}`, (m: string) => { const x = shipRate(y, shipAgg[y]?.[m]), z = shipRate(y - 1, shipAgg[y - 1]?.[m]); return x !== null && z ? x / z - 1 : null; }],
+      [`d${y}`, (m: string) => { const x = shipRate(y, shipAgg[y]?.[m]), z = shipRate(y - 1, shipAgg[y - 1]?.[m]); return x !== null && z !== null ? x - z : null; }],
     ])),
   } as Record<string, (m: string) => string | number | null>);
 
@@ -623,6 +667,121 @@ export default function CostsIncreasePage() {
     }
     return { n, prev, mix };
   }, [imp.data]);
+
+  // ---------- Dashboard Price Increase Analysis YoY (Anna, 11/12/2026) ----------
+  // Año elegido frente al anterior; todo en pp (diferencia entre los % de cada año)
+  const [dashYear, setDashYear] = useState(thisYear);
+  useEffect(() => { const v = Number(store.get('costsIncrease:dashYear')); if (v > FIRST_YEAR && v <= thisYear) setDashYear(v); }, [thisYear]);
+  const [future, setFuture] = useState<Future>(FUTURE_DEFAULT);
+  const [futureMsg, setFutureMsg] = useState<{ from: number | null; error: string | null }>({ from: null, error: null });
+  useEffect(() => {
+    if (!isGmbh) return;
+    fetch(`/api/costs-increase?part=future&year=${dashYear}`, { cache: 'no-store' })
+      .then(async r => { const d = await r.json(); if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
+        setFuture({ ...FUTURE_DEFAULT, ...(d.values || {}) }); setFutureMsg({ from: d.from, error: null }); })
+      .catch(e => setFutureMsg({ from: null, error: e.message }));
+  }, [dashYear, isGmbh]);
+  const saveFuture = (next: Future) => {
+    setFuture(next);
+    fetch('/api/costs-increase', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ future: { year: dashYear, values: next } }) })
+      .then(async r => { const d = await r.json(); if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`); setFutureMsg({ from: dashYear, error: null }); })
+      .catch(e => setFutureMsg(m => ({ ...m, error: e.message })));
+  };
+  // Sell-in (Commercial Analysis): mismas fuentes y exclusiones que esa página (sin componentes, unidades Raw Article)
+  const [sellRaw, setSellRaw] = useState<Load<SellInAgg> & { warnings: string[] }>({ data: null, loading: false, error: null, warnings: [] });
+  useEffect(() => {
+    if (!isGmbh) return;
+    let stop = false;
+    setSellRaw(s => ({ ...s, loading: true, error: null }));
+    const get = (u: string) => fetch(u, { cache: 'no-store' }).then(async r => { const d = await r.json(); if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`); return d; });
+    const calls = [dashYear - 1, dashYear].flatMap(y => SELLIN_COMPANIES.map(c => get(`/api/commercial/facts?company=${c}&year=${y}`)
+      .then(d => ({ y, c, d, err: null as string | null })).catch(e => ({ y, c, d: null, err: e.message as string }))));
+    Promise.all([get('/api/commercial/dims'), Promise.all(calls)]).then(([dims, facts]) => {
+      if (stop) return;
+      const buOf = new Map<string, string>((dims.items || []).map((i: any) => [i.no, i.bu || '']));
+      for (const f of facts) for (const i of f.d?.items || []) buOf.set(i.no, i.bu || '');
+      const out: SellInAgg = {};
+      for (const f of facts) {
+        if (!f.d) continue;
+        for (const r of f.d.rows as (string | number)[][]) {
+          if (r[2] === 2) continue;   // componentes (Commercial Analysis: component = false)
+          const m = Number(r[0]); const bu = buOf.get(String(r[7])) ?? '';
+          const a = (out[f.y] = out[f.y] || {})[bu] = out[f.y][bu] || { amt: Array(13).fill(0), qty: Array(13).fill(0) };
+          a.amt[m] += (Number(r[9]) || 0) + (Number(r[12]) || 0);
+          a.qty[m] += (Number(r[10]) || 0) + (Number(r[13]) || 0);
+        }
+      }
+      setSellRaw({ data: out, loading: false, error: null, warnings: facts.filter(f => f.err).map(f => `${f.c} ${f.y}: ${f.err}`) });
+    }).catch(e => { if (!stop) setSellRaw({ data: null, loading: false, error: e.message, warnings: [] }); });
+    return () => { stop = true; };
+  }, [dashYear, isGmbh, reload]);
+  // Sell-in por año × BU en los meses elegidos
+  const sellIn = useMemo(() => {
+    const out: Record<number, Record<string, { amt: number; qty: number }>> = {};
+    for (const [ys, byBu] of Object.entries(sellRaw.data || {})) for (const [bu, a] of Object.entries(byBu)) {
+      let amt = 0, qty = 0;
+      for (let m = fromM; m <= toM; m++) { amt += a.amt[m]; qty += a.qty[m]; }
+      (out[Number(ys)] = out[Number(ys)] || {})[bu] = { amt, qty };
+    }
+    return out;
+  }, [sellRaw.data, fromM, toM]);
+  const sellSum = (y: number, bus?: string[]) => {
+    let amt = 0, qty = 0;
+    for (const [bu, a] of Object.entries(sellIn[y] || {})) if (!bus || bus.includes(bu)) { amt += a.amt; qty += a.qty; }
+    return { amt, qty, avg: qty ? amt / qty : null };
+  };
+  const ppOf = (x: number | null, z: number | null) => (x === null || z === null ? null : (x - z) * 100);
+  const sumPp = (...v: (number | null | undefined)[]) => { const xs = v.filter((x): x is number => x != null); return xs.length ? xs.reduce((a, b) => a + b, 0) : null; };
+  // Product = compras ÷ HAP (UVP) (tabla de evolución del precio de compra); Import y Storage = % sobre HAP (UVP);
+  // fletes = Logistic % of sales (venta neta) de los Shipment Methods DDP y FCA
+  const uvpLvl = (y: number, bus: string[]) => { const a = pSum(y, bus); return a.lbV ? a.lV / a.lbV : null; };
+  const freightRate = (y: number, bus: string[], code: string) => {
+    let sv = 0, cost = 0;
+    for (const [m, a] of Object.entries(shipSum(y, bus))) if (m.toUpperCase() === code) { sv += a.sales; cost += a.table; }
+    return sv && cost ? cost / sv : null;
+  };
+  const dash = useMemo(() => {
+    const y = dashYear, p = dashYear - 1;
+    return Object.fromEntries(DASH_COLS.map(col => {
+      const r = (k: T2Key) => ppOf(t2Rate(t2Sum(y, col.bus, 'uvp'), k), t2Rate(t2Sum(p, col.bus, 'uvp'), k));
+      const now = {
+        product: ppOf(uvpLvl(y, col.bus), uvpLvl(p, col.bus)), import: r('importTotal'), storage: r('storage'),
+        ddp: ppOf(freightRate(y, col.bus, 'DDP'), freightRate(p, col.bus, 'DDP')), fca: ppOf(freightRate(y, col.bus, 'FCA'), freightRate(p, col.bus, 'FCA')),
+      };
+      const a = sellSum(y, col.key === 'ALL' ? undefined : col.bus), b = sellSum(p, col.key === 'ALL' ? undefined : col.bus);
+      const totalFca = sumPp(now.product, future.assembly[col.key], now.import, now.storage, future.packing[col.key]);
+      const freight = now.fca;   // como en el Excel de Anna: Freight Costs = el flete FCA del bloque NOW
+      const totalDdp = sumPp(totalFca, freight);
+      const opex = col.key === 'ALL' && future.opexCur != null && future.opexPrev != null ? future.opexCur - future.opexPrev : null;
+      return [col.key, {
+        ...now, totalDdp: sumPp(now.product, now.import, now.storage, now.ddp), totalFcaNow: sumPp(now.product, now.import, now.storage, now.fca),
+        fTotalFca: totalFca, freight, fTotalDdp: totalDdp, opex,
+        priceEur: a.avg !== null && b.avg !== null ? a.avg - b.avg : null, pricePct: a.avg !== null && b.avg ? (a.avg / b.avg - 1) * 100 : null,
+        priceFca: totalFca === null && opex === null ? null : (opex || 0) + (totalFca || 0),
+        priceDdp: totalDdp === null && opex === null ? null : (opex || 0) + (totalDdp || 0),
+      }];
+    })) as Record<string, Record<string, number | null>>;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dashYear, t2, purchAgg, shipByBu, sellIn, future, storAggUvp, impVal, invCostAgg]);
+  const allD = dash.ALL || {};
+  const target = {
+    fca: allD.fTotalFca == null && allD.opex == null ? null : (allD.fTotalFca || 0) + (allD.opex || 0) * (future.fcaFactor ?? 0),
+    ddp: allD.fTotalDdp == null && allD.opex == null ? null : (allD.fTotalDdp || 0) + (allD.opex || 0) * (future.ddpFactor ?? 0),
+  };
+  const fmtPp = (v: number | null | undefined, digits = 2) => (v == null ? <span className="text-gray-300">–</span>
+    : <span className={v > 0.005 ? 'text-[#C0392B]' : v < -0.005 ? 'text-[#2E7D4F]' : 'text-gray-500'}>{v > 0 ? '+' : ''}{num(v, digits)} pp</span>);
+  // Tabla del precio medio de venta por BU
+  type SellRow = { bu: string };
+  const sellBus = useMemo<SellRow[]>(() => [...new Set([...Object.keys(sellIn[dashYear] || {}), ...Object.keys(sellIn[dashYear - 1] || {})])]
+    .filter(b => sellSum(dashYear, [b]).amt || sellSum(dashYear - 1, [b]).amt).map(bu => ({ bu })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sellIn, dashYear]);
+  const sellT = useSortable(sellBus, {
+    bu: r => buLabel(r.bu),
+    pa: r => sellSum(dashYear - 1, [r.bu]).amt, pq: r => sellSum(dashYear - 1, [r.bu]).qty, pv: r => sellSum(dashYear - 1, [r.bu]).avg,
+    ca: r => sellSum(dashYear, [r.bu]).amt, cq: r => sellSum(dashYear, [r.bu]).qty, cv: r => sellSum(dashYear, [r.bu]).avg,
+    d: r => { const a = sellSum(dashYear, [r.bu]).avg, b = sellSum(dashYear - 1, [r.bu]).avg; return a !== null && b ? a / b - 1 : null; },
+  });
 
   // Almacenaje por mes y por producto
   const stMonths = useMemo(() => (stor.data?.months || []).filter(m => inMonths(Number(m.month.substring(5, 7)), Number(m.month.substring(0, 4)))),
@@ -719,6 +878,165 @@ export default function CostsIncreasePage() {
               {errors.length > 0 && <ErrorBox message={errors.join(' · ')} />}
               {!imp.data?.file && <p className="text-sm bg-amber-50 border border-amber-200 text-amber-800 rounded-lg px-3 py-2">{t('Upload the COGS Excel to see the import costs.')}</p>}
 
+              <Section title={t('Price Increase Analysis YoY')}
+                source={t('{year} vs {prev} · differences in percentage points between the % of each year; import and storage on HAP (UVP), freight on net sales, product = purchases ÷ HAP (UVP); detail in the tables below', { year: yearLabel(dashYear), prev: String(dashYear - 1) })}>
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500">{t('Year')}</span>
+                  <select value={dashYear} onChange={e => { const v = Number(e.target.value); setDashYear(v); store.set('costsIncrease:dashYear', String(v)); }}
+                    className="border border-gray-300 rounded-lg px-2 py-1.5 text-sm font-semibold bg-white">
+                    {years.slice(1).map(y => <option key={y} value={y}>{y} vs {y - 1}</option>)}
+                  </select>
+                  {futureMsg.error && <span className="text-xs text-red-600">{tx(futureMsg.error)}</span>}
+                  {!futureMsg.error && futureMsg.from != null && futureMsg.from !== dashYear && <span className="text-xs text-amber-700">{t('Manual values taken from {year}: changing one saves them for {current}', { year: String(futureMsg.from), current: String(dashYear) })}</span>}
+                </div>
+                <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 items-start">
+                  <div className="bg-white rounded-xl border border-gray-200 table-scroll">
+                    <table className="w-full text-sm">
+                      <thead className="bg-gray-50 border-b border-gray-200">
+                        <tr>
+                          <th className={`${th} text-left`}>NOW · {t('Cost Type')}</th>
+                          {DASH_COLS.map(c => <th key={c.key} className={th}>{c.label}</th>)}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {([['product', 'Product', 'purchases ÷ HAP (UVP)'], ['import', 'Import', 'on HAP (UVP)'], ['storage', 'Storage', 'on HAP (UVP)'],
+                          ['ddp', 'DDP Outgoing Freight', 'on net sales'], ['fca', 'FCA Outgoing Freight', 'on net sales']] as const).map(([k, l, note]) => (
+                          <tr key={k} className="border-t border-gray-100">
+                            <td className="py-1.5 px-2 whitespace-nowrap font-semibold text-gray-900">{t(l)} <span className="text-[11px] font-normal text-gray-400">{t(note)}</span></td>
+                            {DASH_COLS.map(c => <td key={c.key} className={td}>{fmtPp(dash[c.key]?.[k])}</td>)}
+                          </tr>
+                        ))}
+                        {([['totalDdp', 'TOTAL DDP Increase'], ['totalFcaNow', 'TOTAL FCA Increase']] as const).map(([k, l], i) => (
+                          <tr key={k} className={`${i === 0 ? 'border-t-2 border-gray-900' : 'border-t border-gray-100'} font-semibold`}>
+                            <td className="py-2 px-2 whitespace-nowrap">{t(l)}</td>
+                            {DASH_COLS.map(c => <td key={c.key} className={td}>{fmtPp(dash[c.key]?.[k])}</td>)}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="bg-white rounded-xl border border-gray-200 table-scroll">
+                    <table className="w-full text-sm">
+                      <thead className="bg-gray-50 border-b border-gray-200">
+                        <tr>
+                          <th className={`${th} text-left`}>FUTURE · {t('Product cost increase on UVP')}</th>
+                          {DASH_COLS.map(c => <th key={c.key} className={th}>{c.label}</th>)}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(() => {
+                          const line = (k: string, label: string, cell: (c: typeof DASH_COLS[number]) => React.ReactNode, cls = '') => (
+                            <tr key={k} className={`border-t border-gray-100 ${cls}`}>
+                              <td className="py-1.5 px-2 whitespace-nowrap">{label}</td>
+                              {DASH_COLS.map(c => <td key={c.key} className={td}>{cell(c)}</td>)}
+                            </tr>
+                          );
+                          const input = (field: 'assembly' | 'packing') => (c: typeof DASH_COLS[number]) =>
+                            <NumCell value={future[field][c.key]} placeholder="pp" onCommit={v => saveFuture({ ...future, [field]: { ...future[field], [c.key]: v } })} />;
+                          const v = (k: string) => (c: typeof DASH_COLS[number]) => fmtPp(dash[c.key]?.[k]);
+                          return [
+                            line('product', t('Product'), v('product')),
+                            line('assembly', t('Assembly'), input('assembly')),
+                            line('import', t('Import'), v('import')),
+                            line('storage', t('Storage'), v('storage')),
+                            line('packing', t('Packing Costs'), input('packing')),
+                            line('fTotalFca', t('TOTAL INCREASE FCA'), v('fTotalFca'), 'font-semibold border-t-2 border-gray-900'),
+                            line('freight', t('Freight Costs (FCA)'), v('freight')),
+                            line('fTotalDdp', t('TOTAL INCREASE DDP'), v('fTotalDdp'), 'font-semibold'),
+                            <tr key="opex" className="border-t border-gray-200">
+                              <td className="py-1.5 px-2 whitespace-nowrap">{t('Operating Expenses')}
+                                <span className="ml-2 inline-flex items-center gap-1 text-[11px] text-gray-500">
+                                  <NumCell value={future.opexCur} width="w-14" onCommit={x => saveFuture({ ...future, opexCur: x })} />% {dashYear} −
+                                  <NumCell value={future.opexPrev} width="w-14" onCommit={x => saveFuture({ ...future, opexPrev: x })} />% {dashYear - 1}
+                                </span>
+                              </td>
+                              {DASH_COLS.map(c => <td key={c.key} className={td}>{fmtPp(dash[c.key]?.opex)}</td>)}
+                            </tr>,
+                            line('priceEur', t('Average Unit Selling Price €'), c => { const x = dash[c.key]?.priceEur; return x == null ? '–' : `${x > 0 ? '+' : ''}${eur(x, 2)}`; }, 'border-t border-gray-200'),
+                            line('pricePct', t('Average Unit Selling Price %'), c => { const x = dash[c.key]?.pricePct; return x == null ? '–' : `${x > 0 ? '+' : ''}${pct(x, 2)}`; }),
+                            line('priceFca', t('PRICE INCREASE FCA'), v('priceFca'), 'font-semibold border-t-2 border-gray-900'),
+                            line('priceDdp', t('PRICE INCREASE DDP'), v('priceDdp'), 'font-semibold'),
+                            line('diff', t('DIFFERENCE'), c => { const a = dash[c.key]?.priceDdp, b = dash[c.key]?.priceFca; return fmtPp(a == null || b == null ? null : a - b); }),
+                          ];
+                        })()}
+                      </tbody>
+                    </table>
+                    <table className="w-full text-sm border-t-2 border-gray-900">
+                      <thead className="bg-gray-50">
+                        <tr>
+                          <th className={`${th} text-left`}>ALL</th>
+                          <th className={th}>{t('Target')}</th>
+                          <th className={th}>{t('Starting point')}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {([['fca', 'PRICE INCREASE FCA', 'fcaFactor', 'TOTAL INCREASE FCA'], ['ddp', 'PRICE INCREASE DDP', 'ddpFactor', 'TOTAL INCREASE DDP']] as const).map(([k, l, f, base]) => (
+                          <tr key={k} className="border-t border-gray-100">
+                            <td className="py-1.5 px-2 whitespace-nowrap font-semibold">{t(l)}
+                              <span className="ml-2 inline-flex items-center gap-1 text-[11px] font-normal text-gray-500">= {t(base)} + {t('Operating Expenses')} ×
+                                <NumCell value={future[f]} width="w-12" onCommit={x => saveFuture({ ...future, [f]: x })} />
+                              </span>
+                            </td>
+                            <td className={`${td} font-semibold`}>{fmtPp(target[k])}</td>
+                            <td className={`${td} font-semibold`}>{fmtPp(target[k] == null ? null : target[k]! + (future.startAdd ?? 0))}</td>
+                          </tr>
+                        ))}
+                        <tr className="border-t border-gray-100 text-[11px] text-gray-500">
+                          <td colSpan={3} className="py-1.5 px-2">
+                            <span className="inline-flex items-center gap-1">{t('Starting point = target +')}
+                              <NumCell value={future.startAdd} width="w-12" onCommit={x => saveFuture({ ...future, startAdd: x })} /> pp
+                            </span>
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+                <p className="text-xs text-gray-500">{t('Yellow cells are entered by hand (not in BC) and saved per year. Product = change of purchases ÷ HAP (UVP) (Purchase price evolution); Import and Storage = change of their % on HAP (UVP) (table Import logistics and storage); freight = change of Logistic % of sales of the shipment methods DDP and FCA; totals = sum of the rows. Months and Business Units of the columns as in the header (the BU filter does not apply to the dashboard).')}</p>
+
+                <p className="text-xs font-semibold uppercase tracking-wider text-gray-500 pt-2">{t('Unit selling price calculation')}</p>
+                {sellRaw.error ? <ErrorBox message={tx(sellRaw.error)} /> : sellRaw.loading && !sellRaw.data ? <Loading text={t('Loading the sell-in of Commercial Analysis…')} /> : (
+                  <>
+                    {sellRaw.warnings.length > 0 && <ErrorBox message={sellRaw.warnings.map(w => tx(w)).join(' · ')} />}
+                    <div className="bg-white rounded-xl border border-gray-200 table-scroll">
+                      <table className="w-full text-sm">
+                        <thead className="bg-gray-50 border-b border-gray-200">
+                          <tr>
+                            <sellT.SortTh k="bu" className={`${th} text-left`}>Business Unit</sellT.SortTh>
+                            <sellT.SortTh k="pa" className={th} right>{t('Sell-in {year}', { year: String(dashYear - 1) })}</sellT.SortTh>
+                            <sellT.SortTh k="pq" className={th} right>{t('Units {year}', { year: String(dashYear - 1) })}</sellT.SortTh>
+                            <sellT.SortTh k="pv" className={th} right>{t('Average unit {year}', { year: String(dashYear - 1) })}</sellT.SortTh>
+                            <sellT.SortTh k="ca" className={`${th} border-l border-gray-200`} right>{t('Sell-in {year}', { year: String(dashYear) })}</sellT.SortTh>
+                            <sellT.SortTh k="cq" className={th} right>{t('Units {year}', { year: String(dashYear) })}</sellT.SortTh>
+                            <sellT.SortTh k="cv" className={th} right>{t('Average unit {year}', { year: String(dashYear) })}</sellT.SortTh>
+                            <sellT.SortTh k="d" className={`${th} border-l border-gray-200`} right>Δ %</sellT.SortTh>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {[...sellT.sorted.map(r => ({ key: r.bu, label: buLabel(r.bu), bus: [r.bu] as string[] | undefined, total: false })), { key: '__total', label: t('Total'), bus: undefined, total: true }].map(r => {
+                            const a = sellSum(dashYear - 1, r.bus), b = sellSum(dashYear, r.bus);
+                            const d = b.avg !== null && a.avg ? b.avg / a.avg - 1 : null;
+                            return (
+                              <tr key={r.key} className={r.total ? 'border-t-2 border-gray-900 font-semibold' : 'border-t border-gray-100'}>
+                                <td className="py-1.5 px-2 whitespace-nowrap font-semibold text-gray-900">{r.label}</td>
+                                <td className={td}>{eur(a.amt, 0)}</td>
+                                <td className={td}>{num(a.qty, 0)}</td>
+                                <td className={td}>{a.avg === null ? '–' : eur(a.avg, 2)}</td>
+                                <td className={`${td} border-l border-gray-100`}>{eur(b.amt, 0)}</td>
+                                <td className={td}>{num(b.qty, 0)}</td>
+                                <td className={td}>{b.avg === null ? '–' : eur(b.avg, 2)}</td>
+                                <td className={`${td} border-l border-gray-100 ${d === null ? '' : d > 0.0005 ? 'text-[#2E7D4F]' : d < -0.0005 ? 'text-[#C0392B]' : 'text-gray-500'}`}>{d === null ? '–' : `${d > 0 ? '+' : ''}${pct(d * 100, 2)}`}</td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                    <p className="text-xs text-gray-500">{t('Sell-in of Commercial Analysis (invoiced + open orders, Raw Article units, without component lines) of the four companies in EUR, selected months; Commercial Analysis leaves out Customer Group 223 (intercompany), items without product line and the Business Unit PUBLISHING. Average unit = sell-in ÷ units.')}</p>
+                  </>
+                )}
+              </Section>
+
               <Section title={t('Sales and logistic cost by shipment method')}
                 source={`${[...sel].map(buLabel).join(' + ')} · ${t('LM without Main Item rows; logistic cost: {list}', { list: t('account 6740 00 split by the Logistic Cost table linked to each invoice') })}`}>
                 <div className="flex flex-wrap items-center gap-2">
@@ -797,13 +1115,13 @@ export default function CostsIncreasePage() {
                           <shipA.SortTh key={`c${y}`} k={`c${y}`} className={th} right>{t('Logistic / invoice')}</shipA.SortTh>,
                           <shipA.SortTh key={`p${y}`} k={`p${y}`} className={th} right>{t('Pallets / invoice')}</shipA.SortTh>,
                           <shipA.SortTh key={`e${y}`} k={`e${y}`} className={th} right>{t('€ / pallet')}</shipA.SortTh>,
-                          <shipA.SortTh key={`r${y}`} k={`r${y}`} className={th} right>{t('€ per € invoiced')}</shipA.SortTh>,
+                          <shipA.SortTh key={`r${y}`} k={`r${y}`} className={th} right>{t('Logistic % of sales')}</shipA.SortTh>,
                         ])}
                         {prevY && [
                           <shipA.SortTh key="dS" k="dS" className={`${th} border-l border-gray-200`} right>{t('Net sales / invoice')}</shipA.SortTh>,
                           <shipA.SortTh key="dC" k="dC" className={th} right>{t('Logistic / invoice')}</shipA.SortTh>,
                           <shipA.SortTh key="dE" k="dE" className={th} right>{t('€ / pallet')}</shipA.SortTh>,
-                          <shipA.SortTh key="dR" k="dR" className={th} right>{t('€ per € invoiced')}</shipA.SortTh>,
+                          <shipA.SortTh key="dR" k="dR" className={th} right>{t('Logistic % of sales')}</shipA.SortTh>,
                         ]}
                       </tr>
                     </thead>
@@ -824,13 +1142,13 @@ export default function CostsIncreasePage() {
                               <td key={`c${y}`} className={td}>{v?.costInv ? eur(v.costInv) : '–'}</td>,
                               <td key={`p${y}`} className={td}>{v?.palInv ? num(v.palInv, 1) : '–'}</td>,
                               <td key={`e${y}`} className={td}>{v?.costPal != null ? eur(v.costPal) : '–'}</td>,
-                              <td key={`r${y}`} className={`${td} font-semibold`} title={v?.few ? t('Too few invoices with logistic cost for an average') : v?.rate != null ? pct(v.rate * 100, 1) : ''}>{v?.rate != null ? eur(v.rate, 3) : v?.few ? <span className="text-amber-700 font-normal">{t('few data')}</span> : '–'}</td>,
+                              <td key={`r${y}`} className={`${td} font-semibold`} title={v?.few ? t('Too few invoices with logistic cost for an average') : v?.rate != null ? `${eur(v.rate, 3)} / €` : ''}>{v?.rate != null ? pct(v.rate * 100, 1) : v?.few ? <span className="text-amber-700 font-normal">{t('few data')}</span> : '–'}</td>,
                             ]; })}
                             {prevY && [
                               <td key="dS" className={`${td} border-l border-gray-100 ${color(dS, 'text-[#2E7D4F]', 'text-[#C0392B]')}`}>{rel(dS)}</td>,
                               <td key="dC" className={`${td} ${color(dC)}`}>{rel(dC)}</td>,
                               <td key="dE" className={`${td} ${color(dE)}`}>{rel(dE)}</td>,
-                              <td key="dR" className={`${td} font-semibold ${color(dR == null ? null : dR * 10)}`} title={dR != null && b?.rate ? `${dR > 0 ? '+' : ''}${pct((dR / b.rate) * 100, 0)}` : ''}>{dR == null ? '–' : `${dR > 0 ? '+' : ''}${num(dR * 100, 2)} ct`}</td>,
+                              <td key="dR" className={`${td} font-semibold ${color(dR == null ? null : dR * 10)}`} title={dR != null && b?.rate ? `${dR > 0 ? '+' : ''}${pct((dR / b.rate) * 100, 1)}` : ''}>{dR == null ? '–' : `${dR > 0 ? '+' : ''}${num(dR * 100, 2)} pp`}</td>,
                             ]}
                           </tr>
                         );
@@ -842,8 +1160,8 @@ export default function CostsIncreasePage() {
               </Section>
 
               <Section title={t('Import logistics and storage on the value of the goods imported')}
-                source={`${[...sel].map(buLabel).join(' + ')} · ${asAmount ? t('amounts in €') : (priceBase === 'uvp' ? t('import logistics: € of cost for each € of the goods imported in the year (CONTAINER DATE) valued at HAP (UVP); storage: € of cost per year for each € of the stock at month end valued at HAP (UVP) (average of the month ends; a year with fewer months is scaled to 12); Δ in € and %') : t('import logistics: € of cost for each € of goods bought (GOODS of the containers that arrived in each year, CONTAINER DATE), independent of the sales; storage: € of cost per year for each € of the stock at month end at cost (average of the month ends; a year with fewer months is scaled to 12); Δ in € and %'))}`}>
-                {priceSelector(t('€ of cost for each € of goods valued at {base}', { base: priceBase === 'uvp' ? 'HAP (UVP)' : 'Purchase Value' }) + (priceBase === 'uvp' ? ` · ${t('Σ quantity × HAP (UVP) of the item card of the Goods invoice lines of each container (today\'s value); goods without HAP (UVP) take the ratio of their year and Business Unit')}` : ''))}
+                source={`${[...sel].map(buLabel).join(' + ')} · ${asAmount ? t('amounts in €') : (priceBase === 'uvp' ? t('import logistics: € of cost for each € of the goods imported in the year (CONTAINER DATE) valued at HAP (UVP); storage: € of cost per year for each € of the stock at month end valued at HAP (UVP) (average of the month ends; a year with fewer months is scaled to 12); in % of that value, Δ in percentage points') : t('import logistics: € of cost for each € of goods bought (GOODS of the containers that arrived in each year, CONTAINER DATE), independent of the sales; storage: € of cost per year for each € of the stock at month end at cost (average of the month ends; a year with fewer months is scaled to 12); in % of that value, Δ in percentage points'))}`}>
+                {priceSelector(t('Cost in % of the goods valued at {base}', { base: priceBase === 'uvp' ? 'HAP (UVP)' : 'Purchase Value' }) + (priceBase === 'uvp' ? ` · ${t('Σ quantity × HAP (UVP) of the item card of the Goods invoice lines of each container (today\'s value); goods without HAP (UVP) take the ratio of their year and Business Unit')}` : ''))}
                 {priceBase === 'uvp' ? (
                   <label className="flex flex-wrap items-center gap-2 text-xs cursor-pointer">
                     <input type="checkbox" checked={hapPallets} onChange={e => { setHapPallets(e.target.checked); store.set('costsIncrease:hapPallets', e.target.checked ? '1' : '0'); }} />
@@ -870,7 +1188,7 @@ export default function CostsIncreasePage() {
                       <table className="w-full text-sm">
                         <thead className="bg-gray-50 border-b border-gray-200">
                           <tr>
-                            <th className={`${th} text-left`}>{t('Cost')}</th>
+                            <th className={`${th} text-left`}>{asAmount ? t('Cost') : t('Cost % of {base}', { base: priceBase === 'uvp' ? 'HAP (UVP)' : 'Purchase Value' })}</th>
                             {years.map(y => <th key={y} className={th}>{yearLabel(y)}</th>)}
                             {!asAmount && years.slice(1).map(y => <th key={`d${y}`} className={th}>Δ {y} vs {y - 1}</th>)}
                           </tr>
@@ -931,7 +1249,7 @@ export default function CostsIncreasePage() {
                   <>
                     {priceSelector(priceBase === 'prev'
                       ? t('change of the purchase price vs its own price of the previous year')
-                      : t('Purchases ÷ HAP (UVP) = what every purchase of the year costs for each € of HAP (UVP) (purchases ÷ units × HAP (UVP) of the item card), also new items; Δ = its % change vs the previous year (pp in the tooltip). HAP (UVP) = today\'s value of the card (BC keeps no history); items without it, or whose purchase price is under 5 % or over 60 % of it (HAP (UVP) in another unit), are left out'))}
+                      : t('Purchases ÷ HAP (UVP) = what every purchase of the year costs for each € of HAP (UVP) (purchases ÷ units × HAP (UVP) of the item card), also new items; Δ = difference vs the previous year in percentage points (% change in the tooltip). HAP (UVP) = today\'s value of the card (BC keeps no history); items without it, or whose purchase price is under 5 % or over 60 % of it (HAP (UVP) in another unit), are left out'))}
                     {/* Misma tabla estrecha de 3 columnas con las dos bases; el interruptor solo cambia la base (petición del usuario).
                         HAP (UVP): compras ÷ UVP (+ pp) y su Δ %; Purchase Value: índice (+ puntos) y la subida del precio */}
                     <div className="bg-white rounded-xl border border-gray-200 table-scroll max-w-2xl">
@@ -960,9 +1278,10 @@ export default function CostsIncreasePage() {
                                 <tr key={r.y} className="border-t border-gray-100">
                                   <td className="py-1.5 px-2 font-semibold text-gray-900 whitespace-nowrap">{yearLabel(r.y)}</td>
                                   <td className={td} title={`${info} · ${t('Purchases with {base}', { base: baseName })} ${r.a.cost ? pct((r.a.lV / r.a.cost) * 100, 0) : '–'}${r.a.oddV ? ` · ${t('{amount} of purchases left out: HAP (UVP) of the card in another unit', { amount: eur(r.a.oddV) })}` : ''}`}>
-                                    {l === null ? '–' : <>{pct(l * 100, 1)}{small(pp, 'pp')}</>}
+                                    {l === null ? '–' : pct(l * 100, 1)}
                                   </td>
-                                  <td className={`${td} font-semibold ${color(lc, 0.0005)}`} title={pp === null ? '' : `${pp > 0 ? '+' : ''}${num(pp, 2)} pp`}>{fmtChange(lc)}</td>
+                                  {/* Δ en pp: diferencia entre los % de cada año (regla de Anna, 11/12/2026); % relativo en el tooltip */}
+                                  <td className={`${td} font-semibold ${color(pp, 0.005)}`} title={fmtChange(lc)}>{pp === null ? '–' : `${pp > 0 ? '+' : ''}${num(pp, 2)} pp`}</td>
                                 </tr>
                               );
                             }
