@@ -26,6 +26,7 @@ const SALES = 'SALES REVENUES';
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const PAGES = [
   { id: 'datev', label: 'Annual vs DATEV' },
+  { id: 'annual', label: 'Annual' },
   { id: 'monthly', label: 'Monthly' },
   { id: 'fx', label: 'Exchange Rates' },
 ] as const;
@@ -202,6 +203,15 @@ export default function BwaPbiView({ fmt }: { fmt: Fmt }) {
         { key: 'gap', label: 'DATEV − BC', kind: 'money', value: accs => datevSum(accs) - sum(company, accs, prev) },
       ];
     }
+    if (page === 'annual') {
+      // Annual: solo el acumulado del año hasta el mes elegido y su % sobre Sales Revenues, sin comparar con el año anterior
+      const cur = ytd(year);
+      const pCur = (accs: Account[], l: Line | null) => (l?.description === SALES ? null : div(sum(company, accs, cur), salesOf(company, cur)));
+      return [
+        { key: 'cur', label: 'Year', sub: `${year}`, kind: 'money', value: accs => sum(company, accs, cur), drill: { scope: company, months: cur, label: `Year (${year})` } },
+        { key: 'pcur', label: '%', kind: 'pct', value: pCur },
+      ];
+    }
     if (page === 'monthly') {
       return [
         ...MONTHS.map((m, i) => ({ key: m, label: m, kind: 'money' as const, value: (accs: Account[]) => sum(company, accs, [ym(year, i + 1)]), drill: { scope: company, months: [ym(year, i + 1)], label: `${m} ${year}` } })),
@@ -214,7 +224,7 @@ export default function BwaPbiView({ fmt }: { fmt: Fmt }) {
 
   // Desglose abierto por cuenta (clic en el nombre = columna principal de la página; clic en un importe = ese importe)
   const [drills, setDrills] = useState<Record<string, DrillSpec>>({});
-  const mainDrillCol = page === 'datev' ? 'cur' : 'total';
+  const mainDrillCol = page === 'datev' || page === 'annual' ? 'cur' : 'total';
   const lastDay = (ymStr: string) => { const [y, m] = ymStr.split('-').map(Number); return `${ymStr}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`; };
   const openDrill = (a: Account, c: Col | undefined) => {
     if (!c?.drill || !c.drill.months.length) return;
@@ -287,7 +297,7 @@ export default function BwaPbiView({ fmt }: { fmt: Fmt }) {
   // mes elegido; Monthly: el mes elegido abajo frente al mismo mes del año anterior)
   const [bridgeMonth, setBridgeMonth] = useState(now.getMonth() === 0 ? 12 : now.getMonth());
   const bridge: Bridge | null = (() => {
-    if (!d || page === 'fx') return null;
+    if (!d || page === 'fx' || page === 'annual') return null;
     const scope = company;
     const curM = page === 'monthly' ? [ym(year, bridgeMonth)] : ytd(year);
     const prevM = page === 'monthly' ? [ym(year - 1, bridgeMonth)] : ytd(year - 1);
@@ -367,7 +377,7 @@ export default function BwaPbiView({ fmt }: { fmt: Fmt }) {
             {Array.from({ length: 5 }, (_, i) => now.getFullYear() - i).map(y => <option key={y} value={y}>{y}</option>)}
           </select>
         </label>
-        {page === 'datev' && (
+        {(page === 'datev' || page === 'annual') && (
           <label className={label}>
             {t('Up to month')}
             <select value={toMonth} onChange={e => setToMonth(Number(e.target.value))} className={select}>
@@ -375,7 +385,7 @@ export default function BwaPbiView({ fmt }: { fmt: Fmt }) {
             </select>
           </label>
         )}
-        {(page === 'datev' || page === 'monthly') && (
+        {page !== 'fx' && (
           <label className={label}>
             {t('CRAZE Company')}
             <select value={company} onChange={e => setCompany(e.target.value)} className={select}>
@@ -523,6 +533,7 @@ export default function BwaPbiView({ fmt }: { fmt: Fmt }) {
             </div>
             <p className="text-xs text-gray-500">
               {page === 'datev' && `${t('Year -1 = DATEV Jahresübersicht (DATEV accounts 602000 = BC 6020 00, with the BC BWA mapping; unmapped accounts are assigned like the BC account with the same 4 digits or by their DATEV section and are marked "DATEV"). Expenses with the sign inverted, as in the BWA. "Year -1 BC" and "DATEV − BC" show what BC posts for the same period.')} `}
+              {page === 'annual' && t('Accumulated amount of {year} from January to {month}, {company}, with its % of Sales Revenues.', { year, month: monthIn(toMonth), company })}
               {page === 'monthly' && t('Amount of each month of {year}, {company}. Below Gross Margin, EBITDA, EBIT and Net Income, their % of {base} for each month.', { year, company, base: PCT_BASES.find(b => b.code === pctBase)!.label })}
               {' '}{t('Amounts in EUR with the sign inverted (income positive). Click a line to see its levels.')}
             </p>
