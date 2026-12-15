@@ -21,6 +21,14 @@ export const companyDisplay = (c: string) => (c === 'CRAZE' ? 'CRAZE GmbH' : c.r
 
 const esc = (v: string) => v.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 const fmtDate = (d: string) => { if (!d) return ''; const [y, m, dd] = d.slice(0, 10).split('-'); return `${dd}/${m}/${y}`; };
+// Fecha y hora de una nota (hora de Alemania, como se ve en BC)
+const fmtDateTime = (d: string) => {
+  const dt = new Date(d);
+  if (!d || isNaN(dt.getTime())) return fmtDate(d);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(d)) return fmtDate(d);
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Berlin', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(dt).map(x => [x.type, x.value]));
+  return `${p.day}/${p.month}/${p.year} ${p.hour}:${p.minute}`;
+};
 const fmtAmount = (v: number, lang: Lang) => v.toLocaleString(lang === 'es' ? 'es-ES' : 'en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const lcy = (company: string) => (/group ag/i.test(company) ? 'CHF' : /^craze uk$/i.test(company) ? 'GBP' : 'EUR');
 
@@ -36,22 +44,30 @@ export function buildSroReminder(user: Approver, sros: SalesReturn[], note: stri
     const totals = new Map<string, number>();
     for (const r of list) { const cur = r.currency || lcy(c); totals.set(cur, (totals.get(cur) || 0) + r.amount); }
     const rows = list.map(r => {
-      const last = r.comments.at(-1);
+      // Todas las Notes de la SRO (BC + app), de la más antigua a la más reciente, con usuario y fecha/hora
+      const notes = r.comments.length
+        ? r.comments.map(n => `<div style="margin:2px 0 6px"><span style="color:#888;font-size:11px">${fmtDateTime(n.date)}${n.author ? ` · ${esc(n.author)}` : ''}</span><br/>${esc(n.text).replace(/\n/g, '<br/>')}</div>`).join('')
+        : `<span style="color:#aaa">${esc(t('No notes'))}</span>`;
       return `<tr>
-        ${td(`<b>${esc(r.no)}</b>`, 'white-space:nowrap')}
-        ${td(`${esc(r.customerName)}<br/><span style="color:#888;font-size:11px">${esc(r.customerNo)}</span>`)}
-        ${td(esc(r.externalDocumentNo))}
-        ${td(fmtDate(r.documentDate), 'white-space:nowrap')}
-        ${td(esc(r.status))}
-        ${td(esc(r.campaignNo))}
-        ${td(esc(r.xmlStatus))}
-        ${td(`${fmtAmount(r.amount, lang)} ${esc(r.currency || lcy(c))}`, 'text-align:right;white-space:nowrap')}
-        ${td(last ? `<span style="color:#888;font-size:11px">${fmtDate(last.date)}${last.author ? ` · ${esc(last.author)}` : ''}</span><br/>${esc(last.text).replace(/\n/g, '<br/>')}` : '<span style="color:#aaa">—</span>', 'max-width:280px;font-size:12px')}
+        ${td(`<b>${esc(r.no)}</b>`, 'white-space:nowrap;border-bottom:none')}
+        ${td(`${esc(r.customerName)}<br/><span style="color:#888;font-size:11px">${esc(r.customerNo)}</span>`, 'border-bottom:none')}
+        ${td(esc(r.externalDocumentNo), 'border-bottom:none')}
+        ${td(fmtDate(r.documentDate), 'white-space:nowrap;border-bottom:none')}
+        ${td(esc(r.status), 'border-bottom:none')}
+        ${td(esc(r.campaignNo), 'border-bottom:none')}
+        ${td(esc(r.xmlStatus), 'border-bottom:none')}
+        ${td(`${fmtAmount(r.amount, lang)} ${esc(r.currency || lcy(c))}`, 'text-align:right;white-space:nowrap;border-bottom:none')}
+      </tr>
+      <tr>
+        <td style="border-bottom:1px solid #ddd"></td>
+        <td colspan="7" style="padding:2px 8px 8px;border-bottom:1px solid #ddd;font-size:12px">
+          <div style="background:#f8f8f8;border-left:3px solid #ccc;padding:4px 10px"><b style="font-size:11px;color:#555">${esc(t('Notes ({n})', { n: r.comments.length }))}</b>${notes}</div>
+        </td>
       </tr>`;
     }).join('');
     return `<h3 style="margin:18px 0 6px;font-size:15px">${esc(t('Company: {company}', { company: companyDisplay(c) }))}</h3>
       <table style="border-collapse:collapse;font-size:13px">
-        <tr>${th(t('Return order'))}${th(t('Customer'))}${th(t('External Document No.'))}${th(t('Document Date'))}${th(t('Status'))}${th(t('Campaign No.'))}${th(t('XML Status'))}${th(t('Amount'), true)}${th(t('Last note'))}</tr>
+        <tr>${th(t('Return order'))}${th(t('Customer'))}${th(t('External Document No.'))}${th(t('Document Date'))}${th(t('Status'))}${th(t('Campaign No.'))}${th(t('XML Status'))}${th(t('Amount'), true)}</tr>
         ${rows}
       </table>
       <p style="margin:6px 0 0"><b>${esc(t('Total: {total}', { total: Array.from(totals.entries()).map(([cur, v]) => `${fmtAmount(v, lang)} ${cur}`).join(' + ') }))}</b> · ${esc(t('{n} return orders', { n: list.length }))}</p>`;

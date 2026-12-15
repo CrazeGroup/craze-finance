@@ -54,7 +54,7 @@ const salesReturns: Record<string, string> = {
   'Send this reminder about {n} return orders to {email} from invoice@?': '¿Enviar este recordatorio de {n} devoluciones a {email} desde invoice@?',
   'Company: {company}': 'Empresa: {company}',
   'Return order': 'Devolución',
-  'Last note': 'Última nota',
+  'Notes ({n})': 'Notas ({n})',
   'The following Sales Return Orders of {company} are assigned to you in Business Central and are still open. Please review them and update their status, or add a note with the next steps.': 'Las siguientes Sales Return Orders de {company} están asignadas a ti en Business Central y siguen abiertas. Por favor, revísalas y actualiza su estado, o añade una nota con los siguientes pasos.',
   'Open Sales Return Orders – {company} ({n})': 'Sales Return Orders abiertas – {company} ({n})',
   'These return orders are no longer open in BC: {list}': 'Estas devoluciones ya no están abiertas en BC: {list}',
