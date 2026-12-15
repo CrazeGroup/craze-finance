@@ -33,6 +33,10 @@ export default function ControllingPage() {
       const saved = localStorage.getItem('crz-controlling-report');
       if (REPORTS.some(r => r.id === saved)) setReport(saved as ReportId);
     } catch { /* sin almacenamiento */ }
+    // Pestaña elegida desde el buscador del menú con la página ya abierta
+    const onPick = (e: Event) => { const id = (e as CustomEvent).detail; if (REPORTS.some(r => r.id === id)) setReport(id as ReportId); };
+    window.addEventListener('crz-controlling-report', onPick);
+    return () => window.removeEventListener('crz-controlling-report', onPick);
   }, []);
   const change = (id: ReportId) => {
     setReport(id);

@@ -18,6 +18,10 @@ const es: Record<string, string> = {
   'Delete section (its items go back to "No section")': 'Eliminar sección (sus apartados vuelven a «Sin sección»)',
   'Log out': 'Cerrar sesión',
   'Favorites': 'Favoritos',
+  'Search menu…': 'Buscar en el menú…',
+  'Search menu': 'Buscar en el menú',
+  'Search a report or page (Ctrl/Cmd+K)': 'Busca un informe o apartado (Ctrl/Cmd+K)',
+  'Nothing found': 'No se ha encontrado nada',
   'Add to favorites': 'Añadir a favoritos',
   'Remove from favorites': 'Quitar de favoritos',
   // Apartados

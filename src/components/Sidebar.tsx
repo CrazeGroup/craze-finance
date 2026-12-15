@@ -4,7 +4,7 @@ import Link from 'next/link';
 import Image from 'next/image';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
-import { LogOut, Building2, ChevronDown, ChevronRight, FolderPlus, GripVertical, Pencil, Trash2, Check, Languages, Menu as MenuIcon, PanelLeftClose, PanelLeftOpen, Star } from 'lucide-react';
+import { LogOut, Building2, ChevronDown, ChevronRight, FolderPlus, GripVertical, Pencil, Trash2, Check, Languages, Menu as MenuIcon, PanelLeftClose, PanelLeftOpen, Star, Search, X } from 'lucide-react';
 import { useCompany, COMPANIES, companyLabel } from '@/contexts/CompanyContext';
 import { useLanguage, useT, LANGS, LANG_NAMES, type Lang } from '@/contexts/LanguageContext';
 
@@ -13,6 +13,18 @@ type Layout = { sections: Section[] };
 type MenuItem = { href: string; label: string; module: string };
 
 const HIDDEN_KEY = 'crz-menu-hidden';
+// Pestañas de Controlling que también se encuentran con el buscador del menú (mismos ids que en controlling/page.tsx)
+const CONTROLLING_REPORTS = [
+  { id: 'purchase-items', label: 'Purchases by item' },
+  { id: 'purchase-vendors', label: 'Purchases by vendor' },
+  { id: 'consumed-provisions', label: 'Consumed Provisions' },
+  { id: 'license-sales', label: 'Sales by license' },
+  { id: 'order-intake', label: 'Invoicing by Order Date' },
+  { id: 'bwa-pbi', label: 'BWA (Power BI)' },
+];
+// Texto normalizado para buscar: sin mayúsculas ni acentos
+const norm = (v: string) => v.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+type SearchHit = { key: string; href: string; label: string; context?: string; report?: string };
 const COLLAPSED_KEY = 'crz-menu-collapsed';
 
 export default function Sidebar({ permissions = [], username = '', authEnabled = true }: { permissions: string[], username: string, authEnabled?: boolean }) {
@@ -43,6 +55,17 @@ export default function Sidebar({ permissions = [], username = '', authEnabled =
   const draggedSec = useRef<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<string[]>([]);
+  // Buscador del menú: filtra apartados (y pestañas de Controlling); Ctrl/Cmd+K lo enfoca
+  const [query, setQuery] = useState('');
+  const [hit, setHit] = useState(0);
+  const searchRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setHidden(false); try { localStorage.setItem(HIDDEN_KEY, '0'); } catch { /* sin almacenamiento */ } setTimeout(() => searchRef.current?.focus(), 0); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   // Favoritos de cada usuario (base de datos): salen arriba del todo, en el orden en que se marcaron
   const [favorites, setFavorites] = useState<string[]>([]);
   useEffect(() => {
@@ -177,6 +200,39 @@ export default function Sidebar({ permissions = [], username = '', authEnabled =
   );
   const configSection = layout.sections.find(sec => /^conf/i.test(sec.name.trim()));
 
+  // Resultados del buscador: apartados con permiso (por su texto en inglés o en castellano, y por el nombre de su sección)
+  // y las pestañas de Controlling; los favoritos y los que empiezan por lo escrito salen primero
+  const searchHits: SearchHit[] = (() => {
+    const words = norm(query).split(/\s+/).filter(Boolean);
+    if (!words.length) return [];
+    const sectionOf = new Map(layout.sections.flatMap(sec => sec.items.map(h => [h, sec.name] as const)));
+    const all: SearchHit[] = [];
+    baseItems.forEach((i, n) => {
+      if (!hasPermission(i.module)) return;
+      all.push({ key: i.href, href: i.href, label: menuItems[n].label, context: sectionOf.get(i.href) });
+      if (i.href === '/controlling') CONTROLLING_REPORTS.forEach(r => all.push({ key: `ctl:${r.id}`, href: '/controlling', label: t(r.label), context: menuItems[n].label, report: r.id }));
+    });
+    const english = new Map<string, string>([...baseItems.map(i => [i.href, i.label] as const), ...CONTROLLING_REPORTS.map(r => [`ctl:${r.id}`, r.label] as const)]);
+    const scored = all.map(h => {
+      const text = norm(`${h.label} ${english.get(h.key) ?? ''} ${h.context ?? ''} ${h.href.replace(/[/-]/g, ' ')}`);
+      if (!words.every(w => text.includes(w))) return null;
+      const label = norm(h.label);
+      const score = (label.startsWith(words[0]) ? 4 : label.split(/\s+/).some(w => w.startsWith(words[0])) ? 2 : 0) + (favorites.includes(h.href) && !h.report ? 1 : 0);
+      return { h, score };
+    }).filter(Boolean) as { h: SearchHit; score: number }[];
+    return scored.sort((a, b) => b.score - a.score).map(x => x.h);
+  })();
+  const openHit = (h: SearchHit) => {
+    // Pestaña de Controlling: se guarda como la elegida y se avisa a la página si ya está abierta
+    if (h.report) {
+      try { localStorage.setItem('crz-controlling-report', h.report); } catch { /* sin almacenamiento */ }
+      window.dispatchEvent(new CustomEvent('crz-controlling-report', { detail: h.report }));
+    }
+    setQuery('');
+    searchRef.current?.blur();
+    router.push(h.href);
+  };
+
   return (
     <aside className="w-64 flex-shrink-0 border-r border-gray-200 bg-white flex flex-col h-full">
       <div className="flex items-center justify-between px-4 py-2.5 border-b border-gray-200">
@@ -217,8 +273,35 @@ export default function Sidebar({ permissions = [], username = '', authEnabled =
           </select>
         </div>
       </div>
+      <div className="px-4 pt-3 pb-1">
+        <div className="relative">
+          <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
+          <input ref={searchRef} type="search" value={query} placeholder={t('Search menu…')} aria-label={t('Search menu')}
+            title={t('Search a report or page (Ctrl/Cmd+K)')}
+            onChange={e => { setQuery(e.target.value); setHit(0); }}
+            onKeyDown={e => {
+              if (e.key === 'Escape') { setQuery(''); (e.target as HTMLInputElement).blur(); return; }
+              if (e.key === 'ArrowDown') { e.preventDefault(); setHit(h => Math.min(h + 1, searchHits.length - 1)); }
+              if (e.key === 'ArrowUp') { e.preventDefault(); setHit(h => Math.max(h - 1, 0)); }
+              if (e.key === 'Enter' && searchHits[hit]) { e.preventDefault(); openHit(searchHits[hit]); }
+            }}
+            className="w-full bg-gray-100 border-none text-sm rounded-md pl-8 pr-7 py-2 text-gray-900 placeholder:text-gray-400 focus:ring-2 focus:ring-black outline-none [&::-webkit-search-cancel-button]:hidden" />
+          {query && (
+            <button type="button" onClick={() => { setQuery(''); searchRef.current?.focus(); }} title={t('Clear')} aria-label={t('Clear')}
+              className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-gray-400 hover:text-black"><X size={14} /></button>
+          )}
+        </div>
+      </div>
       <nav className="flex-1 p-4 space-y-1.5 overflow-y-auto">
-        {(() => {
+        {query.trim() ? (
+          searchHits.length ? searchHits.map((h, n) => (
+            <Link key={h.key} href={h.href} onClick={e => { e.preventDefault(); openHit(h); }} onMouseEnter={() => setHit(n)}
+              className={`block px-4 py-2 rounded-lg text-sm font-semibold ${n === hit ? 'bg-black text-white' : 'text-gray-600 hover:bg-gray-100'}`}>
+              {h.label}
+              {h.context && <span className={`block text-[11px] font-medium ${n === hit ? 'text-gray-300' : 'text-gray-400'}`}>{h.context}</span>}
+            </Link>
+          )) : <p className="px-2 py-2 text-sm text-gray-400">{t('Nothing found')}</p>
+        ) : (() => {
           const visible = menuItems.filter(i => hasPermission(i.module));
           const byHref = new Map(visible.map(i => [i.href, i]));
           const inSection = new Set(layout.sections.flatMap(sec => sec.items));
