@@ -27,6 +27,8 @@ const es: Record<string, string> = {
   'No invoice date found in the PDF: enter it.': 'No he encontrado la fecha de factura en el PDF: escríbela.',
   'No totals found in the PDF: enter the amounts.': 'No se han encontrado los totales en el PDF: escribe los importes.',
   'The PDF has no VAT-exempt part but the model does: check the line without VAT.': 'El PDF no tiene parte exenta y el modelo sí: revisa la línea sin IVA.',
+  'The model has a line without VAT that this PDF does not have: left out.': 'El modelo tiene una línea sin IVA que este PDF no tiene: se ha quitado.',
+  'No VAT breakdown read in the ticket: proposed its total ({lab}) with {code}.': 'No se ha leído el desglose de IVA del ticket: se propone su total ({lab}) con {code}.',
   'The PDF has a part without VAT ({free}) that the model does not have: check the lines.': 'El PDF tiene una parte sin IVA ({free}) que el modelo no tiene: revisa las líneas.',
   'Some Description 2 / Posting Description references are not in the PDF: check them.': 'Alguna referencia de Description 2 / Posting Description no está en el PDF: revísalas.',
   'The model invoice has no PDF attached: check the Description 2 / Posting Description references.': 'La factura modelo no tiene PDF adjunto: revisa las referencias de Description 2 / Posting Description.',

@@ -728,6 +728,8 @@ const GENERIC = new Set(['compra', 'compras', 'tarj', 'tarjeta', 'card', 'transf
   'lastschrift', 'ueberweisung', 'uberweisung', 'folgelastschrift', 'erstlastschrift', 'kartenzahlung', 'girocard', 'sabadell', 'santander',
   // Sammelüberweisung del online banking ("DATUM 23.11.2026, 18.01 UHR ANZAHL 11"): no dice a quién se paga
   'datum', 'uhr', 'anzahl', 'conto', 'online', 'term']);
+const PLACES = new Set(['barcelona', 'madrid', 'valencia', 'sevilla', 'bilbao', 'palma', 'malaga', 'zaragoza', 'terrassa', 'badalona', 'hospitalet',
+  'karlsruhe', 'berlin', 'hamburg', 'munchen', 'muenchen', 'frankfurt', 'koln', 'koeln', 'stuttgart', 'dusseldorf', 'london', 'zurich', 'wien', 'paris']);
 const words = (s: string, own: Set<string>) => new Set(normName(s).split(' ').filter(w => w.length >= 3 && !/\d/.test(w) && !GENERIC.has(w) && !own.has(w)));
 
 // Correcciones: un movimiento anulado (Reversed, o a mano con el mismo importe en positivo y en negativo contra la
@@ -841,7 +843,9 @@ function fromHistory(m: Movement, books: Booking[], own: Set<string>) {
     // Palabras en común, también pegadas: la de la cuenta dentro del texto del movimiento ("zoll" en "zollaufschub")
     // o la del movimiento dentro de la de la cuenta ("gewerbesteuer" en "gewerbesteuerruckstellung")
     const shared = [...ws].filter(w => mw.has(w) || (w.length >= 4 && compact.includes(w)) || [...mw].some(x => x.length >= 6 && w.includes(x)));
-    if (!shared.some(w => w.length >= 4)) return;
+    // Solo una ciudad en común no basta ("MERCADONA CONSELL DE CENT-BARCELONA" salía como "FGC- Barcelona", feedback
+    // 11.12.2026); con otra palabra sí ("FGC-BARCELONA")
+    if (!shared.some(w => w.length >= 4) || shared.every(w => PLACES.has(w))) return;
     const score = shared.reduce((t, w) => t + idf(w), 0) / Math.min([...ws].reduce((t, w) => t + idf(w), 0), mWeight);
     if (score < 0.3) return;
     const key = `${b.balType}|${b.balNo}`;
