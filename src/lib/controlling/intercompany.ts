@@ -109,7 +109,7 @@ export async function intercompanyReport(source: string, from: string, requested
   const to = open ? today() : requestedTo;
   const old = to < shift(today(), -60);
   const maxAge = old ? 30 * 24 * HOUR : open ? HOUR : 12 * HOUR;
-  return cached(`intercompany15:${source}:${from}:${open ? 'hoy' : to}`, maxAge, async () => {
+  return cached(`intercompany16:${source}:${from}:${open ? 'hoy' : to}`, maxAge, async () => {
     const ctx = await getBcContext(source);
     const sales = (await bcFetchAll(odataUrl(`${ctx.apiBase}/salesInvoices`, {
       $filter: `postingDate ge ${from} and postingDate le ${to}`,
@@ -468,6 +468,7 @@ async function proposeSolutions(source: string, target: string, rows: IcRow[], p
   const entertainment = target === 'Craze Entertainment';
   let history: { doc: string; lines: any[] } | null = null;
   const existingProjects = new Set<string>();
+  const projectTasks = new Map<string, { no: string; description: string }[]>();
   const vendorNo = s(Array.from(purchases.values()).find((p: any) => s(p.vendorNumber))?.vendorNumber) || s(poHeads[0]?.buyFromVendorNo);
   if (entertainment) {
     const last = Array.from(purchases.values()).sort((a: any, b: any) => s(b.postingDate).localeCompare(s(a.postingDate))).slice(0, 6).map((p: any) => s(p.number));
@@ -481,7 +482,12 @@ async function proposeSolutions(source: string, target: string, rows: IcRow[], p
     }
     const projects = Array.from(new Set(rows.map(r => magazineProject(r.externalDocNo)).filter(Boolean)));
     if (projects.length) for (const p of await get(odataUrl(`${tctx.odataCompanyBase}/Project_Card_CRZ`, { $filter: projects.map(p => `No eq '${q(p)}'`).join(' or '), $select: 'No' }))) existingProjects.add(s(p.No));
+    // Tareas de los proyectos (Gadget / Foilbag por su descripción: el modelo puede llevar otra tarea por excepción)
+    if (existingProjects.size) for (const tk of await get(odataUrl(`${tctx.customApiBase}/jobTasks`, { $filter: Array.from(existingProjects).map(p => `jobNo eq '${q(p)}'`).join(' or '), $select: 'jobNo,jobTaskNo,description' }))) {
+      projectTasks.set(s(tk.jobNo), [...(projectTasks.get(s(tk.jobNo)) || []), { no: s(tk.jobTaskNo), description: s(tk.description) }]);
+    }
   }
+  const taskOf = (project: string, re: RegExp, fallback: string) => projectTasks.get(project)?.find(tk => re.test(tk.description))?.no || fallback;
 
   // Cantidad y importe por artículo de unas líneas
   const byItem = (lines: { no: string; qty: number; amount: number }[]) => lines.reduce((m, l) => {
@@ -574,8 +580,8 @@ async function proposeSolutions(source: string, target: string, rows: IcRow[], p
           const foil = history?.lines.find((l: any) => s(l.no) === FOILBAG_ITEM);
           const vat = s(gadget?.vatProdPostingGroup || foil?.vatProdPostingGroup);
           sol.newLines = src.map(l => FOILBAG.test(l.description) && foil
-            ? { type: 'Item', no: FOILBAG_ITEM, description: s(foil.description), quantity: 1, unitCost: r2(l.amount), amount: r2(l.amount), location: s(foil.locationCode), project: proj, task: s(foil.jobTaskNo), vat: s(foil.vatProdPostingGroup) || vat }
-            : { type: 'Item', no: l.no, description: l.description, quantity: l.quantity, unitCost: l.unitPrice || (l.quantity ? l.amount / l.quantity : 0), amount: r2(l.amount), location: s(gadget?.locationCode), project: proj, task: s(gadget?.jobTaskNo), vat });
+            ? { type: 'Item', no: FOILBAG_ITEM, description: s(foil.description), quantity: 1, unitCost: r2(l.amount), amount: r2(l.amount), location: s(foil.locationCode), project: proj, task: taskOf(proj, /foil/i, s(foil.jobTaskNo)), vat: s(foil.vatProdPostingGroup) || vat }
+            : { type: 'Item', no: l.no, description: l.description, quantity: l.quantity, unitCost: l.unitPrice || (l.quantity ? l.amount / l.quantity : 0), amount: r2(l.amount), location: s(gadget?.locationCode), project: proj, task: taskOf(proj, /gadget/i, s(gadget?.jobTaskNo)), vat });
           found(!!history, history ? 'Purchases from {source} in {target} are direct purchase invoices without order (model: {model}); the proposal follows it' : 'No earlier purchase from {source} in {target} to use as model', { source, target, model: history?.doc || '' });
           if (src.some(l => FOILBAG.test(l.description)) && foil) found(true, 'Foilbag entered as {item} quantity 1 for the amount of the line, as in {model}', { item: FOILBAG_ITEM, model: history!.doc });
           if (!proj) block('The magazine project cannot be deduced from the External Document No. {ext}: enter it by hand', { ext: r.externalDocNo || '–' });
