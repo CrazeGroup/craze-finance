@@ -788,8 +788,11 @@ export function propose(text: string, history: HistoryInvoice[], examples: Examp
   const scored = examples
     .filter(e => !noAgreements || !ownItem(history.find(h => h.number === e.number), flat(e.text)))
     .map(e => ({ e, s: similarity(t, e.text) }));
-  const best = byItem ? scored.find(x => x.e.number === byItem.number) ?? null
+  // Un PDF casi sin palabras en común (< 10 %) no es modelo: la más reciente (tickets de Iberia: con 0–2 % salía una
+  // factura con IVA 21 SERVICIOS en vez de las de IVA TICKET, feedback 15.12.2026)
+  const closest = byItem ? scored.find(x => x.e.number === byItem.number) ?? null
     : scored.reduce<{ e: Example; s: number } | null>((a, b) => (!a || b.s > a.s + 0.02 ? b : a), null);
+  const best = closest && (byItem || closest.s >= 0.1) ? closest : null;
   // Sin PDF parecido, la más reciente (sin facturas de acuerdo si noAgreements: las de un artículo de los ejemplos de acuerdo)
   const agreementItems = new Set(examples.map(e => ownItem(history.find(h => h.number === e.number), flat(e.text))).filter(Boolean));
   const newest = noAgreements ? history.find(h => !h.lines.some(l => agreementItems.has(l.number))) : history[0];
@@ -974,7 +977,10 @@ function ticketRules(s: OcrSuggestion, text: string, vendorName: string, h: { he
 function ticketTotalRule(s: OcrSuggestion, text: string, vendorName: string, history: HistoryInvoice[], rates: Record<string, number>, warnings: string[]) {
   if (!/\(tickets\)/i.test(vendorName)) return;
   const lab = labelledTotal(flat(text));
-  if (!lab || (s.total != null && s.total >= lab * 0.5)) return;
+  const first = s.lines.find(l => l.lineType !== 'Comment');
+  // (también si la línea lleva un grupo con IVA y el PDF no da IVA: BC sumaría el 21 % al total)
+  const vatless = !!first && (rates[first.taxCode] || 0) > 0 && !s.vat;
+  if (!lab || (s.total != null && s.total >= lab * 0.5 && !vatless)) return;
   const count = new Map<string, number>();
   for (const h of history) for (const l of h.lines) if (l.taxCode && rates[l.taxCode] === 0) count.set(l.taxCode, (count.get(l.taxCode) || 0) + 1);
   const code = [...count.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
