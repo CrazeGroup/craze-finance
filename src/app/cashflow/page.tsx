@@ -1,6 +1,6 @@
 'use client';
 import React, { useState, useEffect, useRef } from 'react';
-import { Plus, Edit2, Trash2, RefreshCw, AlertCircle, Save, X, ChevronRight, ChevronDown, Download, Upload, Archive, Send, Calendar, Search, MailCheck, AlertTriangle, MessageSquare, PhoneCall } from 'lucide-react';
+import { Plus, Edit2, Trash2, RefreshCw, AlertCircle, Save, X, ChevronRight, ChevronDown, Download, Upload, Archive, Send, Calendar, Search, MailCheck, AlertTriangle, MessageSquare, PhoneCall, CalendarCheck } from 'lucide-react';
 import ReminderDialog from '@/components/ReminderDialog';
 import MailConnectNotice from '@/components/MailConnectNotice';
 import { lineKey, matchComments } from '@/components/InvoiceComments';
@@ -428,6 +428,7 @@ export default function CashflowPage() {
     
     const confirmMsg = t('Move "{from}" to the date of "{to}" ({date})?', { from: tx(draggedItem.description), to: tx(targetEntry.description), date: new Date(targetEntry.date).toLocaleDateString(locale) });
     if (!confirm(confirmMsg)) return;
+    if (!draggedItem.isManual && !confirmDateMove(draggedItem.invoices ? draggedItem.invoices.map((i: any) => i.id) : [draggedItem.id])) return;
 
     try {
       const payload = {
@@ -517,7 +518,7 @@ export default function CashflowPage() {
       levels.push(0);
       for (const inv of invoices) {
         detail.push([
-          new Date(inv.cashflowDate || inv.confirmedPaymentDate || inv.dueDate), e.description, inv.bcId, inv.status,
+          new Date(inv.confirmedPaymentDate || inv.cashflowDate || inv.dueDate), e.description, inv.bcId, inv.status,
           inv.dueDate ? new Date(inv.dueDate) : null, inv.amount, null, claimText(inv),
           inv.lastReminderDate ? new Date(inv.lastReminderDate) : null, commentText(`invoice:${inv.id}`),
         ]);
@@ -611,6 +612,8 @@ export default function CashflowPage() {
       console.warn("Invalid math expression", err);
     }
 
+    if (isEditing && formData.type === 'invoice-date' && !confirmDateMove(formData.invoiceIds as number[])) return;
+
     try {
       const payload = { ...formData, amount: parsedAmount, currency: currentCurrency };
       if (isEditing) {
@@ -689,6 +692,22 @@ export default function CashflowPage() {
 
   // Facturas reclamadas al cliente: lastReminderDate (recordatorio enviado desde Cashflow o Recobros, o marca manual)
   const claimedInvoices = (entry: any) => (entry.invoices || []).filter((i: any) => i.lastReminderDate);
+  // Lo que sale del saldo con "Excluir reclamadas": las reclamadas sin Confirmed Payment Date
+  // (si el cliente ya ha confirmado cuándo paga, el cobro sigue contando en su fecha confirmada)
+  const excludableInvoices = (entry: any) => claimedInvoices(entry).filter((i: any) => !i.confirmedPaymentDate);
+  // Las facturas con Confirmed Payment Date en BC no se mueven a mano: esa fecha manda.
+  // Devuelve false si no hay nada que mover (todas confirmadas) o el usuario cancela.
+  const allInvoicesById = () => new Map<number, any>(entries.flatMap((e: any) => e.invoices || []).map((i: any) => [i.id, i]));
+  const confirmDateMove = (invoiceIds: number[]) => {
+    const byId = allInvoicesById();
+    const confirmed = invoiceIds.map(id => byId.get(id)).filter((i: any) => i?.confirmedPaymentDate);
+    if (!confirmed.length) return true;
+    if (confirmed.length === invoiceIds.length) {
+      alert(t('These invoices have a Confirmed Payment Date in BC, which always prevails in Cashflow. Change it in BC to move them.'));
+      return false;
+    }
+    return confirm(t('{n} of these invoices have a Confirmed Payment Date in BC and keep that date. Move the others?', { n: confirmed.length }));
+  };
   const daysSince = (date: string) => Math.max(0, Math.floor((Date.now() - new Date(date).getTime()) / 86400000));
   const claimLabel = (date: string) => {
     const d = daysSince(date);
@@ -759,7 +778,7 @@ export default function CashflowPage() {
   // Con "Excluir reclamadas" el importe de las facturas reclamadas no cuenta en el saldo acumulado
   let runningBalance = initialBalance;
   const balancedEntries = entries.map(e => {
-    const excluded = excludeClaimed ? claimedInvoices(e).reduce((acc: number, i: any) => acc + i.amount, 0) : 0;
+    const excluded = excludeClaimed ? excludableInvoices(e).reduce((acc: number, i: any) => acc + i.amount, 0) : 0;
     runningBalance += e.amount - excluded;
     return { ...e, excludedAmount: excluded, balance: runningBalance };
   });
@@ -772,7 +791,7 @@ export default function CashflowPage() {
     const t = new Date(date).getTime();
     return (otherEntries[curr] || []).reduce((acc: number, e: any) => {
       if (new Date(e.date).getTime() > t) return acc;
-      const excluded = excludeClaimed ? claimedInvoices(e).reduce((a: number, i: any) => a + i.amount, 0) : 0;
+      const excluded = excludeClaimed ? excludableInvoices(e).reduce((a: number, i: any) => a + i.amount, 0) : 0;
       return acc + e.amount - excluded;
     }, allBalances[curr] || 0);
   };
@@ -832,8 +851,8 @@ export default function CashflowPage() {
   const money = (v: number) => `${getCurrencySymbol(currentCurrency)}${v.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   const balanceClass = (v: number) => v <= -1000000 ? 'text-purple-600 font-black' : v < 0 ? 'text-red-600 font-bold' : 'text-emerald-600 font-bold';
 
-  // Total reclamado de las líneas visibles (lo que sale del saldo con "Excluir reclamadas")
-  const claimedTotal = visibleEntries.reduce((acc, e) => acc + claimedInvoices(e).reduce((a: number, i: any) => a + i.amount, 0), 0);
+  // Total reclamado de las líneas visibles; con "Excluir reclamadas", lo que sale del saldo (sin las de Confirmed Payment Date)
+  const claimedTotal = visibleEntries.reduce((acc, e) => acc + (excludeClaimed ? excludableInvoices(e) : claimedInvoices(e)).reduce((a: number, i: any) => a + i.amount, 0), 0);
 
   // Subtotal de lo marcado: líneas seleccionadas + facturas sueltas marcadas dentro de grupos no seleccionados
   const selectedIds = new Set(selectedEntries.map(e => e.id));
@@ -1331,10 +1350,15 @@ export default function CashflowPage() {
                               />
                             </td>
                             <td className="p-3 pl-4 text-sm text-gray-700 font-semibold border-l-2 border-l-teal-500/30">
-                              {new Date(inv.cashflowDate || inv.confirmedPaymentDate || inv.dueDate).toLocaleDateString(locale)}
+                              {new Date(inv.confirmedPaymentDate || inv.cashflowDate || inv.dueDate).toLocaleDateString(locale)}
                             </td>
                             <td className="p-3 text-sm text-gray-600">
                               {inv.bcId} <span className="text-slate-500 text-xs ml-2">({inv.status})</span>
+                              {inv.confirmedPaymentDate && (
+                                <span className="inline-flex items-center gap-1 ml-2 bg-emerald-500/15 text-emerald-800 font-bold px-1.5 py-0.5 rounded text-[10px] uppercase border border-emerald-500/30" title={t('Confirmed Payment Date in BC: the invoice stays on this date and counts in the balance even when claimed')}>
+                                  <CalendarCheck size={11} /> {t('Payment confirmed')} {new Date(inv.confirmedPaymentDate).toLocaleDateString(locale)}
+                                </span>
+                              )}
                               {inv.lastReminderDate && (
                                 <span className="inline-flex items-center gap-1 ml-2 bg-amber-500/15 text-amber-800 font-bold px-1.5 py-0.5 rounded text-[10px] uppercase border border-amber-500/30">
                                   <MailCheck size={11} /> {claimCountOf(inv) > 1 ? t('Claim no. {n}', { n: claimCountOf(inv) }) : t('Claimed')} {claimLabel(inv.lastReminderDate)}
@@ -1367,7 +1391,7 @@ export default function CashflowPage() {
                                 <button onClick={(e) => openComments(e, `invoice:${inv.id}`, inv.bcId)} className={`p-1 rounded transition-colors hover:bg-sky-400/20 ${commentsFor(`invoice:${inv.id}`).length ? 'text-sky-700' : 'text-black/70 hover:text-black'}`} title={t('Invoice comments')}>
                                   <MessageSquare size={12} />
                                 </button>
-                                <button onClick={(e) => { e.stopPropagation(); openEditModal({ isManual: false, id: inv.id, date: inv.cashflowDate || inv.confirmedPaymentDate || inv.dueDate, description: inv.bcId, amount: inv.amount }); }} className="p-1 text-black/70 hover:text-black hover:bg-blue-400/20 rounded transition-colors" title={t('Edit individual date')}>
+                                <button onClick={(e) => { e.stopPropagation(); openEditModal({ isManual: false, id: inv.id, date: inv.confirmedPaymentDate || inv.cashflowDate || inv.dueDate, description: inv.bcId, amount: inv.amount }); }} className="p-1 text-black/70 hover:text-black hover:bg-blue-400/20 rounded transition-colors" title={t('Edit individual date')}>
                                   <Edit2 size={12} />
                                 </button>
                                 <button onClick={(e) => { e.stopPropagation(); handleArchive({ isManual: false, id: inv.id, isArchived: inv.isArchived, invoices: [inv] }); }} className="p-1 text-black/70 hover:text-black hover:bg-purple-400/20 rounded transition-colors" title={inv.isArchived ? t('Restore individually') : t('Archive individually')}>

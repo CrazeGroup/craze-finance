@@ -216,5 +216,9 @@ const es: Record<string, string> = {
   '{n} line selected': '{n} línea seleccionada',
   '{n} lines selected': '{n} líneas seleccionadas',
   'Clear selection': 'Quitar selección',
+  'Confirmed Payment Date in BC: the invoice stays on this date and counts in the balance even when claimed': 'Confirmed Payment Date en BC: la factura se queda en esta fecha y cuenta en el saldo aunque esté reclamada',
+  'Payment confirmed': 'Pago confirmado',
+  'These invoices have a Confirmed Payment Date in BC, which always prevails in Cashflow. Change it in BC to move them.': 'Estas facturas tienen Confirmed Payment Date en BC, que siempre manda en Cashflow. Cámbiala en BC para moverlas.',
+  '{n} of these invoices have a Confirmed Payment Date in BC and keep that date. Move the others?': '{n} de estas facturas tienen Confirmed Payment Date en BC y mantienen esa fecha. ¿Mover las demás?',
 };
 export default es;

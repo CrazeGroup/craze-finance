@@ -12,6 +12,7 @@ export async function getCashflow(companyId: string, currency: string, showArchi
   const INITIAL_BALANCE = config ? config.initialBalance : 0;
   const INITIAL_BALANCE_DATE = config ? config.updatedAt : new Date('2026-07-29T00:00:00Z');
 
+  // Fecha de cada factura: la Confirmed Payment Date de BC gana a la fecha movida a mano en Cashflow (cashflowDate), y esta al vencimiento
   // 2. Fetch Markant invoices (Grouped by confirmedPaymentDate)
   const markantInvoices = await prisma.invoice.findMany({
     where: {
@@ -26,7 +27,7 @@ export async function getCashflow(companyId: string, currency: string, showArchi
   });
 
   const markantGroups = markantInvoices.reduce((acc: any, inv) => {
-    const activeDate = inv.cashflowDate || inv.confirmedPaymentDate || inv.dueDate;
+    const activeDate = inv.confirmedPaymentDate || inv.cashflowDate || inv.dueDate;
     const dateStr = activeDate.toISOString().split('T')[0];
 
     if (!acc[dateStr]) acc[dateStr] = { amount: 0, invoices: [] };
@@ -65,7 +66,7 @@ export async function getCashflow(companyId: string, currency: string, showArchi
   });
 
   const transferGroups = validTransferInvoices.reduce((acc: any, inv) => {
-    const activeDate = inv.cashflowDate || inv.confirmedPaymentDate || inv.dueDate;
+    const activeDate = inv.confirmedPaymentDate || inv.cashflowDate || inv.dueDate;
     const dateStr = activeDate.toISOString().split('T')[0];
     const customerName = inv.customer.name;
     const key = `${customerName}|${dateStr}`;
