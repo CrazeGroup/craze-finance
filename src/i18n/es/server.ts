@@ -632,5 +632,8 @@ const es: Record<string, string> = {
   'Email «{subject}»: e-invoice XML used, PDF copy skipped ({files})': 'Correo «{subject}»: se usa el XML de la factura electrónica, se omite la copia en PDF ({files})',
   '{file}: the XML is not an e-invoice (XRechnung / ZUGFeRD), skipped': '{file}: el XML no es una factura electrónica (XRechnung / ZUGFeRD), omitido',
   '{file}: not a PDF, an e-invoice XML or an email, skipped': '{file}: no es un PDF, un XML de factura electrónica ni un correo, omitido',
+  '{company} has no Amazon Vendor marketplace.': '{company} no tiene marketplace de Amazon Vendor.',
+  '{company} does not sell to Amazon Vendor.': '{company} no vende a Amazon Vendor.',
+  'These lines are not active Amazon lines of {company} ({currency}): {ids}': 'Estas líneas no son líneas de Amazon activas de {company} ({currency}): {ids}',
 };
 export default es;

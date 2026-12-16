@@ -6,7 +6,7 @@
 
 const ENDPOINT = 'https://sellingpartnerapi-eu.amazon.com';
 const BASE = '/finances/remittances/2026-03-17/remittances';
-const MARKETPLACES: Record<string, string> = {
+export const MARKETPLACES: Record<string, string> = {
   DE: 'A1PA6795UKMFR9', FR: 'A13V1IB3VIYZZH', IT: 'APJ6JRA9NG5V4', ES: 'A1RKKUPIHCS9HS', UK: 'A1F83G8C2ARO7P',
   NL: 'A1805IZSGTT6HS', SE: 'A2NODRKZP88ZB9', PL: 'A1C3SOZRARQ6R3', BE: 'AMEN7PMS3EDWL',
 };
@@ -50,15 +50,18 @@ async function accessToken(mk: string) {
 }
 
 const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
-let lastCall = 0;
-// Una llamada cada 2,1 s como mínimo (0,5 rps); con 429 o 5xx, reintenta hasta 4 veces
-async function spGet(mk: string, path: string): Promise<any> {
+const lastCall = new Map<string, number>();
+// GET a la SP-API respetando el límite de Amazon: una llamada cada gapMs como mínimo por cola (key); remesas: 2,1 s
+// (0,5 rps) en una sola cola; facturas: 4,1 s (0,25 rps) por marketplace. Con 429 o 5xx, reintenta hasta 4 veces.
+export async function spGet(mk: string, path: string, opts: { gapMs?: number; key?: string } = {}): Promise<any> {
+  const gapMs = opts.gapMs ?? 2100, key = opts.key ?? 'remittances';
   for (let attempt = 0; ; attempt++) {
-    const gap = lastCall + 2100 - Date.now();
-    if (gap > 0) await wait(gap);
-    lastCall = Date.now();
+    // reserva el turno antes de esperar, para que las llamadas en paralelo de la misma cola no coincidan
+    const slot = Math.max(Date.now(), (lastCall.get(key) || 0) + gapMs);
+    lastCall.set(key, slot);
+    if (slot > Date.now()) await wait(slot - Date.now());
     const res = await fetch(ENDPOINT + path, { headers: { 'x-amz-access-token': await accessToken(mk), Accept: 'application/json' } });
-    if ((res.status === 429 || res.status >= 500) && attempt < 4) { await wait(3000 * (attempt + 1)); continue; }
+    if ((res.status === 429 || res.status >= 500) && attempt < 4) { await wait(Math.max(3000, gapMs) * (attempt + 1)); continue; }
     const j: any = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(`Amazon (${res.status}): ${j.errors?.[0]?.message || ''} ${j.errors?.[0]?.details || ''}`.trim());
     return j;

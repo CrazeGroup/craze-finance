@@ -1,6 +1,7 @@
 'use client';
 import React, { useState, useEffect, useRef } from 'react';
 import { Plus, Edit2, Trash2, RefreshCw, AlertCircle, Save, X, ChevronRight, ChevronDown, Download, Upload, Archive, Send, Calendar, Search, MailCheck, AlertTriangle, MessageSquare, PhoneCall, CalendarCheck } from 'lucide-react';
+import AmazonForecastDialog from './AmazonForecastDialog';
 import ReminderDialog from '@/components/ReminderDialog';
 import MailConnectNotice from '@/components/MailConnectNotice';
 import { lineKey, matchComments } from '@/components/InvoiceComments';
@@ -92,6 +93,7 @@ export default function CashflowPage() {
   const [exchangeRates, setExchangeRates] = useState<Record<string, number>>({ EUR: 1 });
   // Movimientos de las otras cuentas, para el saldo consolidado proyectado (aviso de mínimo)
   const [otherEntries, setOtherEntries] = useState<Record<string, any[]>>({});
+  const [showAmazon, setShowAmazon] = useState(false);
   const [showConsWeeks, setShowConsWeeks] = useState(false);
   const consWeeksRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -1020,6 +1022,12 @@ export default function CashflowPage() {
             >
               <Calendar size={16} /> {t('Configure Recurring')}
             </button>
+            {(selectedCompany === 'CRAZE' || selectedCompany === 'Craze UK') && (
+              <button onClick={() => setShowAmazon(true)} title={t('Forecast of Amazon Vendor receipts and update of the Amazon lines')}
+                className="flex items-center gap-2 whitespace-nowrap px-4 py-2 bg-amber-400 hover:bg-amber-500 text-black rounded-lg shadow-lg font-medium transition-all text-sm">
+                <RefreshCw size={16} /> {t('Update Amazon lines')}
+              </button>
+            )}
           </div>
         </div>
 
@@ -1816,6 +1824,8 @@ export default function CashflowPage() {
             </button>
           </div>
         )}
-      </div>
+          <AmazonForecastDialog open={showAmazon} onClose={() => setShowAmazon(false)} company={selectedCompany} currency={currentCurrency}
+          rates={exchangeRates} onApplied={fetchCashflow} />
+    </div>
   );
 }
