@@ -92,6 +92,15 @@ export default function CashflowPage() {
   const [exchangeRates, setExchangeRates] = useState<Record<string, number>>({ EUR: 1 });
   // Movimientos de las otras cuentas, para el saldo consolidado proyectado (aviso de mínimo)
   const [otherEntries, setOtherEntries] = useState<Record<string, any[]>>({});
+  const [showConsWeeks, setShowConsWeeks] = useState(false);
+  const consWeeksRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!showConsWeeks) return;
+    const onDown = (e: MouseEvent) => { if (consWeeksRef.current && !consWeeksRef.current.contains(e.target as Node)) setShowConsWeeks(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setShowConsWeeks(false); };
+    document.addEventListener('mousedown', onDown); document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
+  }, [showConsWeeks]);
 
   
   // Email states
@@ -804,6 +813,36 @@ export default function CashflowPage() {
   const consolidatedBelowMin = consolidatedInMin !== null && minBalance !== null && consolidatedInMin < minBalance.amount;
   const firstBelowMin = minBalance ? balancedEntries.find(e => belowMin(e)) : undefined;
   const belowMinCount = minBalance ? balancedEntries.filter(e => belowMin(e)).length : 0;
+
+  // Saldo consolidado de las próximas 8 semanas (lunes–domingo, la actual incluida): saldo de cada cuenta al cierre del
+  // domingo (saldo actual + sus movimientos hasta ese día, también los de fecha pasada, como en la tabla; con "Excluir
+  // reclamadas" sin las reclamadas) pasado a la divisa del consolidado con los tipos del día.
+  const toCurrency = (value: number, from: string, to: string) => (value / (exchangeRates[from] || 1)) * (exchangeRates[to] || 1);
+  const ownBalanceAt = (date: Date) => {
+    const limit = date.getTime();
+    let bal = initialBalance;
+    for (const e of balancedEntries) { if (new Date(e.date).getTime() <= limit) bal = e.balance; }
+    return bal;
+  };
+  const consolidatedWeeks = (() => {
+    const accounts = Array.from(new Set([currentCurrency, ...Object.keys(allBalances)]));
+    const now = new Date();
+    const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7));
+    const rows: { week: number; from: Date; to: Date; byAccount: Record<string, number>; total: number }[] = [];
+    for (let w = 0; w < 8; w++) {
+      const from = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 7 * w);
+      const to = new Date(from.getFullYear(), from.getMonth(), from.getDate() + 6, 23, 59, 59);
+      const byAccount: Record<string, number> = {};
+      for (const c of accounts) byAccount[c] = c === currentCurrency ? ownBalanceAt(to) : otherBalanceAt(c, to.toISOString());
+      const total = accounts.reduce((acc, c) => acc + toCurrency(byAccount[c], c, consolidatedCurrency), 0);
+      // Semana ISO: la del jueves de esa semana
+      const thu = new Date(Date.UTC(from.getFullYear(), from.getMonth(), from.getDate() + 3));
+      const week = Math.ceil(((thu.getTime() - Date.UTC(thu.getUTCFullYear(), 0, 1)) / 86400000 + 1) / 7);
+      rows.push({ week, from, to, byAccount, total });
+    }
+    return { accounts, rows };
+  })();
+  const minInConsolidated = minBalance ? toCurrency(minBalance.amount, minBalance.currency, consolidatedCurrency) : null;
   const fmtMoney = (v: number, curr: string) => `${getCurrencySymbol(curr)}${v.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
   // Líneas visibles: filtro de tipo + buscador de texto (descripción, cliente y nº de las facturas agrupadas)
@@ -1029,10 +1068,61 @@ export default function CashflowPage() {
                 <option value="CHF">CHF</option>
                 <option value="GBP">GBP</option>
               </select>
-              <span className="text-emerald-700 font-black text-lg">
-                {getCurrencySymbol(consolidatedCurrency)}
-                {(totalEurSum * (exchangeRates[consolidatedCurrency] || 1)).toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-              </span>
+              <div className="relative" ref={consWeeksRef}>
+                <button type="button" onClick={() => setShowConsWeeks(v => !v)} title={t('Consolidated balance in the next 8 weeks')}
+                  className="text-emerald-700 font-black text-lg inline-flex items-center gap-1 rounded px-1 -mx-1 hover:bg-emerald-500/15 transition-colors">
+                  {getCurrencySymbol(consolidatedCurrency)}
+                  {(totalEurSum * (exchangeRates[consolidatedCurrency] || 1)).toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  <ChevronDown size={16} className={`transition-transform ${showConsWeeks ? 'rotate-180' : ''}`} />
+                </button>
+                {showConsWeeks && (
+                  <div className="absolute right-0 top-full mt-2 z-30 bg-white border border-gray-200 rounded-xl shadow-xl p-4 w-max max-w-[90vw]">
+                    <div className="flex items-center justify-between gap-6 mb-1">
+                      <h3 className="font-black text-gray-900 text-sm">{t('Consolidated balance in the next 8 weeks')}</h3>
+                      <button onClick={() => setShowConsWeeks(false)} className="p-1 text-gray-500 hover:text-black hover:bg-gray-100 rounded"><X size={14} /></button>
+                    </div>
+                    <p className="text-[11px] text-gray-500 mb-3 max-w-xl">
+                      {t('Balance of each account at the end of each week (Sunday), converted to {currency} with today\'s rates.', { currency: consolidatedCurrency })}
+                      {excludeClaimed ? ' ' + t('Claimed invoices are excluded, as in the table.') : ''}
+                    </p>
+                    <table className="text-sm">
+                      <thead>
+                        <tr className="text-[11px] uppercase tracking-wider text-gray-500 border-b border-gray-200">
+                          <th className="text-left font-bold py-1.5 pr-4">{t('Week')}</th>
+                          {consolidatedWeeks.accounts.map(c => <th key={c} className="text-right font-bold py-1.5 px-3">{t('Account {currency}', { currency: c })}</th>)}
+                          <th className="text-right font-bold py-1.5 px-3">{t('Consolidated')} ({consolidatedCurrency})</th>
+                          <th className="text-right font-bold py-1.5 pl-3">{t('Change vs previous week')}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-100">
+                        {consolidatedWeeks.rows.map((r, i) => {
+                          const prev = i === 0 ? totalEurSum * (exchangeRates[consolidatedCurrency] || 1) : consolidatedWeeks.rows[i - 1].total;
+                          const diff = r.total - prev;
+                          const low = minInConsolidated !== null && r.total < minInConsolidated;
+                          const fmt = (v: number, c: string) => `${getCurrencySymbol(c)}${v.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+                          return (
+                            <tr key={r.week + '-' + i} className={low ? 'bg-red-50' : ''}>
+                              <td className="py-1.5 pr-4 whitespace-nowrap">
+                                <span className="font-bold text-gray-900">{t('W{n}', { n: r.week })}</span>
+                                <span className="text-gray-500 text-xs ml-2">{r.from.toLocaleDateString(locale, { day: '2-digit', month: '2-digit' })} – {r.to.toLocaleDateString(locale, { day: '2-digit', month: '2-digit' })}</span>
+                                {low && <span className="ml-2 text-[10px] font-bold uppercase text-red-700">{t('Below minimum')}</span>}
+                              </td>
+                              {consolidatedWeeks.accounts.map(c => (
+                                <td key={c} className={`py-1.5 px-3 text-right whitespace-nowrap ${r.byAccount[c] < 0 ? 'text-red-600' : 'text-gray-700'}`}>{fmt(r.byAccount[c], c)}</td>
+                              ))}
+                              <td className={`py-1.5 px-3 text-right whitespace-nowrap font-black ${r.total < 0 ? 'text-red-600' : 'text-emerald-700'}`}>{fmt(r.total, consolidatedCurrency)}</td>
+                              <td className={`py-1.5 pl-3 text-right whitespace-nowrap text-xs font-semibold ${diff < 0 ? 'text-red-600' : 'text-emerald-600'}`}>{diff >= 0 ? '+' : ''}{fmt(diff, consolidatedCurrency)}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                    {minInConsolidated !== null && (
+                      <p className="text-[11px] text-gray-500 mt-2">{t('Minimum: {amount}', { amount: `${getCurrencySymbol(consolidatedCurrency)}${minInConsolidated.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` })}</p>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           )}
           <div className={`px-4 py-2 rounded-lg border flex items-center gap-3 ${consolidatedBelowMin ? 'bg-red-500/10 border-red-500/40' : 'bg-white border-gray-200'}`}>
