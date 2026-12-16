@@ -30,7 +30,7 @@ export type JournalLine = {
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
 
-// "05995_2606" → "GAL06/26"; "05994_2601_SPECIAL" → "GALSP01/26"
+// "05995_2606" → "GAL06/26"; "05994_2601" → "GALSP01/26"
 export function magazineCode(item: string) {
   const [base, yymm] = item.split('_');
   const code = MAGAZINE_CODE[base];

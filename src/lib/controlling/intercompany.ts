@@ -404,8 +404,7 @@ function magazineProject(ext: string) {
   const m = ext.match(/(\d{1,2})\s*\/\s*(\d{2}|\d{4})\b/);
   const code = MAGAZINES.find(([re]) => re.test(ext))?.[1];
   if (!m || !code) return '';
-  const special = code === '05994';
-  return `${special ? '35420' : code}_${m[2].slice(-2)}${m[1].padStart(2, '0')}${special ? '_SPECIAL' : ''}`;
+  return `${code}_${m[2].slice(-2)}${m[1].padStart(2, '0')}`;
 }
 
 async function proposeSolutions(source: string, target: string, rows: IcRow[], purchases: Map<string, any>, salesLines: Map<string, Line[]>, dueOf: Map<string, string>) {

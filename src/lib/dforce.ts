@@ -19,11 +19,13 @@ export const PURCHASE_VAT = '7% SERVICE';
 const NON_REC = 'NON-REC';
 const RETURN_TASK2 = '004.001';
 
-// Revistas de D-FORCE (Objekt / TitelNr) → artículo y proyecto de BC (sufijo _AAMM del número)
-export const TITLES: Record<string, { name: string; item: string; project: string; special?: boolean }> = {
-  '4191': { name: 'Galupy Magazin', item: '05995', project: '35420' },
-  '4192': { name: 'INKEE Magazin', item: '05993', project: '38791' },
-  '4193': { name: 'Galupy Special', item: '05994', project: '35420', special: true },
+// Revistas de D-FORCE (Objekt / TitelNr) → artículo de BC (sufijo _AAMM del número). El proyecto tiene el mismo número
+// que el artículo (05995_2608, 05993_2608, 05994_2601: los antiguos 35420_/38791_ ya no existen en BC; Galupy Special
+// es 05994_AAMM sin sufijo _SPECIAL).
+export const TITLES: Record<string, { name: string; item: string }> = {
+  '4191': { name: 'Galupy Magazin', item: '05995' },
+  '4192': { name: 'INKEE Magazin', item: '05993' },
+  '4193': { name: 'Galupy Special', item: '05994' },
 };
 
 // Conceptos de la factura de compra: Vorgang del Excel → artículo de servicio y tarea del proyecto
@@ -80,8 +82,8 @@ const yymm = (issue: string) => { const [m, y] = issue.split('/'); return `${y.p
 function itemFor(title: string, issue: string) {
   const t = TITLES[title];
   if (!t) return null;
-  const suffix = `${yymm(issue)}${t.special ? '_SPECIAL' : ''}`;
-  return { item: `${t.item}_${suffix}`, project: `${t.project}_${suffix}` };
+  const no = `${t.item}_${yymm(issue)}`;
+  return { item: no, project: no };
 }
 
 // ---------- PDF ----------

@@ -120,7 +120,7 @@ The page has two tabs: Importador (everything above) and Histórico: `GET /api/c
 - Sales Invoice: one line per Lieferungen/Lieferdifferenzen row, with Description 2 = Sparte (channel).
 - Sales Credit Memo: RI/RA with positive quantities. Bahnhofsbuchhandel and all RA lines get Return Reason `NON-REC`. BC generates their negative reversal lines itself, so the app doesn't output them. Project Task No.2 is `004.001` on returns without a reason code and empty on NON-REC lines.
 - Purchase Invoice: vendor `VE-00111`, from Excel Vorgang 220/230/240/250 grouped by title and issue, mapped to service items AA-00005/06/10 with project tasks 002.00x. Rows without a magazine (TitelNr 0, e.g. Vorgang 250 "OHL Transport Galupy und Inkee Mailfinish" 2.173,10) become one line of their concept with no project or task, at the end, as in CEN-PI26-00030 / 00066.
-- Item and project come from the TitelNr (`TITLES`: 4191 → 05995/35420, 4192 → 05993/38791, 4193 → 05994 …_SPECIAL) plus the issue suffix `_YYMM`.
+- Item and project come from the TitelNr (`TITLES`: 4191 → 05995, 4192 → 05993, 4193 → 05994 Galupy Special) plus the issue suffix `_YYMM`; the project has the same number as the item (05994_2601, no `_SPECIAL`; the old 35420_/38791_ projects no longer exist in BC, and setting them made every project/task PATCH fail, 16/12/2026).
 - Item description and unit cost are read from BC standard API `items` of Craze Entertainment.
 - Check: invoice − returns − purchase = the PDF's "Summe Netto".
 - Return provisions (`src/lib/dforceProvisions.ts`, computed client-side so unit costs can be edited), all against 3071 00 as in August 2026:
