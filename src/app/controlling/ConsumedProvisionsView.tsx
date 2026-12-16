@@ -16,9 +16,9 @@ type Concept = { key: string; label: string; account: string; provision: number;
 type GroupDoc = { concept: string; documentNo: string; type: string; date: string; vendorNo: string; vendorName: string; externalDocNo: string; amount: number };
 type LmGroup = {
   code: string; name: string; conditions: number; markant: number; skonto: number; kam: number; royalties: number; marketing: number; amazon: number; total: number;
-  consumed: Record<string, number>; consumedTotal: number; cancelledPairs: number; docs: GroupDoc[];
+  consumed: Record<string, number>; skontoNotTaken?: number; consumedTotal: number; cancelledPairs: number; docs: GroupDoc[];
 };
-type Data = { concepts: Concept[]; byMonth: any[]; lmByGroup: LmGroup[]; skontoUnassigned?: number; lmLines: number; excludedJournal: number; glEntries: number };
+type Data = { concepts: Concept[]; byMonth: any[]; lmByGroup: LmGroup[]; lmLines: number; excludedJournal: number; glEntries: number };
 
 const iso = (d: Date) => d.toISOString().substring(0, 10);
 // Solo las facturas y abonos de compra tienen PDF adjunto que abrir
@@ -63,7 +63,7 @@ const td = 'py-1.5 px-2 whitespace-nowrap';
 export default function ConsumedProvisionsView({ fmt, company }: { fmt: Fmt; company: string }) {
   const { t, tx } = useT();
   const { num, pct, date, monthName } = fmt;
-  const typeLabel = (type: string) => (type === 'Invoice' ? t('Invoice') : type === 'Credit Memo' ? t('Credit memo') : type === 'Payment discount' || type === 'Markant settlement' ? t(type) : type);
+  const typeLabel = (type: string) => (type === 'Invoice' ? t('Invoice') : type === 'Credit Memo' ? t('Credit memo') : type === 'Payment discount' || type === 'Markant settlement' || type === 'Credit Memo (Skonto)' ? t(type) : type);
   // Por defecto: del 1 de enero al último día del mes anterior (en enero, el año anterior completo)
   const [to, setTo] = useState(() => { const d = new Date(); return iso(new Date(Date.UTC(d.getFullYear(), d.getMonth(), 0))); });
   const [from, setFrom] = useState(() => `${to.substring(0, 4)}-01-01`);
@@ -364,7 +364,7 @@ export default function ConsumedProvisionsView({ fmt, company }: { fmt: Fmt; com
               </table>
             </div>
 
-            <Card title={t('LM calculation and consumption by Customer Group')} sub={t('Calculated: Documents LM Components (60000, without Main Item); Conditions includes Markant (Provision Accounting Partner); Skonto = Provision Skonto. Consumed: purchase invoices and credit memos of vendors that are customers of the group (by VAT no. or name) on the PROV-* accounts; Markant invoices are spread in proportion to the calculated Markant of each group. Skonto consumed = cash discount taken by the group\'s customers when paying (account 4201 00) plus the deductions of the Markant settlements booked on PROV-KONDITIONS, spread over the customers paid in each settlement. Click a group to see its documents.')}>
+            <Card title={t('LM calculation and consumption by Customer Group')} sub={t('Calculated: Documents LM Components (60000, without Main Item); Conditions includes Markant (Provision Accounting Partner); Skonto = Provision Skonto. Consumed: purchase invoices and credit memos of vendors that are customers of the group (by VAT no. or name) on the PROV-* accounts; Markant invoices are spread in proportion to the calculated Markant of each group. Skonto consumed, invoice by invoice: the cash discount taken when the invoice was paid (net of VAT), or its calculated Skonto when Markant paid it in a settlement (Markant deducts 3 % Skonto + its fee there). Click a group to see its documents.')}>
               <div className="table-scroll">
                 <table className="w-full text-[12px]">
                   <thead>
@@ -471,7 +471,7 @@ export default function ConsumedProvisionsView({ fmt, company }: { fmt: Fmt; com
                   </tbody>
                 </table>
               </div>
-              <p className="text-xs text-gray-500 mt-2">{t('Only invoices and credit memos of vendors that could be matched with a Customer Group count, plus the Skonto taken in payments; other journal entries (transfers…) and vendors without an equivalent customer are not shown here.')}{d.skontoUnassigned ? ` ${t('Skonto without a Customer Group: {v}.', { v: num(d.skontoUnassigned, 2) })}` : ''}</p>
+              <p className="text-xs text-gray-500 mt-2">{t('Only invoices and credit memos of vendors that could be matched with a Customer Group count, plus the Skonto taken in payments; other journal entries (transfers…) and vendors without an equivalent customer are not shown here.')}{(() => { const v = d.lmByGroup.reduce((t, g) => t + (g.skontoNotTaken || 0), 0); return Math.abs(v) >= 0.5 ? ` ${t('Skonto of invoices paid without discount (paid late, not taken; still in pending): {v}.', { v: num(v, 2) })}` : ''; })()}</p>
             </Card>
 
             <Card title={t('By month')} sub={t('Provisioned (G/L), consumed on the PROV-* accounts and pending (provisioned − consumed) by posting date')}>
