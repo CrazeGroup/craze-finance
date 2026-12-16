@@ -4,7 +4,7 @@ import React, { useEffect, useState, useMemo } from 'react';
 import { tabCompany, useCompany } from '@/contexts/CompanyContext';
 import { useComments, CommentBadge, CommentsDialog } from '@/components/InvoiceComments';
 import { syncFromBc } from '@/lib/syncClient';
-import { RefreshCcw, Send, CheckCircle, ChevronDown, ChevronRight, Filter, Briefcase, MessageSquare, PhoneCall } from 'lucide-react';
+import { RefreshCcw, Send, CheckCircle, ChevronDown, ChevronRight, Filter, Briefcase, MessageSquare, PhoneCall, CalendarCheck } from 'lucide-react';
 import ReminderDialog from '@/components/ReminderDialog';
 import MailConnectNotice from '@/components/MailConnectNotice';
 import { useT } from '@/contexts/LanguageContext';
@@ -503,7 +503,14 @@ export default function RecobrosPage() {
                                   disabled={!inv.isOverdue || !!inv.confirmedPaymentDate} 
                                 />
                               </td>
-                              <td className="py-2 font-bold text-slate-900">{inv.bcId}</td>
+                              <td className="py-2 font-bold text-slate-900">
+                                {inv.bcId}
+                                {inv.confirmedPaymentDate && (
+                                  <span className="inline-flex items-center gap-1 ml-2 bg-emerald-500/15 text-emerald-800 font-bold px-1.5 py-0.5 rounded text-[10px] uppercase border border-emerald-500/30 whitespace-nowrap" title={t('Confirmed Payment Date in BC: the invoice stays on this date and counts in the balance even when claimed')}>
+                                    <CalendarCheck size={11} /> {t('Payment confirmed')} {new Date(inv.confirmedPaymentDate).toLocaleDateString(locale)}
+                                  </span>
+                                )}
+                              </td>
                               <td className="py-2">
                                 <span className={inv.type === 'Credit Memo' || inv.type === 'credit memo' ? 'text-gray-900 font-bold font-medium' : 'text-gray-600'}>{inv.type}</span>
                               </td>
@@ -539,7 +546,7 @@ export default function RecobrosPage() {
                               <td className="py-2 text-gray-700 font-semibold">
                                 {inv.lastReminderSentAt ? new Date(inv.lastReminderSentAt).toLocaleDateString(locale) : '-'}
                               </td>
-                              <td className="py-2 font-medium text-gray-900 font-bold">
+                              <td className={`py-2 font-bold ${inv.confirmedPaymentDate ? 'text-emerald-700' : 'text-gray-900'}`}>
                                 {inv.confirmedPaymentDate ? new Date(inv.confirmedPaymentDate).toLocaleDateString(locale) : '-'}
                               </td>
                               <td className="py-2">
