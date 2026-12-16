@@ -72,15 +72,16 @@ async function generated(ctx: BcContext, from: string, to: string) {
     date: k('Posting_date'), main: k('Main_Item_CRZ') || k('Main_Item'), sales: k('Total_Provision_Sales'), kam: k('Total_Provision_Bonus'),
     royalties: k('Total_Provision_Royalties'), marketing: k('Provision_Marketing'), sell: k('Sell_to_Customer_Name'), bill: k('Bill_to_Customer_Name'),
     group: k('Customer_Group_Code'), vat: k('VAT_Registration_No'), billVat: k('Bill_to_VAT_Registration_No'), dim: k('Customer_Dimension_Name'),
-    partner: k('Provision_Accounting_Partner'),
+    partner: k('Provision_Accounting_Partner'), skonto: k('Provision_Skonto'),
+    sellNo: k('Sell_to_Customer_No'), billNo: k('Bill_to_Customer_No'),
   };
-  const missing = Object.entries(F).filter(([n, v]) => !v && !['vat', 'billVat', 'dim', 'partner'].includes(n)).map(([n]) => n);
+  const missing = Object.entries(F).filter(([n, v]) => !v && !['vat', 'billVat', 'dim', 'partner', 'skonto', 'sellNo', 'billNo'].includes(n)).map(([n]) => n);
   if (sample.length && missing.length) throw new Error(`The service "${service.name}" does not have the fields ${missing.join(', ')}.`);
-  if (!sample.length) return { conditions: 0, kam: 0, royalties: 0, marketing: 0, amazon: 0, lines: 0, byMonth: {} as Record<string, Record<Key, number>>, byGroup: {} as Record<string, Record<Key, number>>, groupIds: {} as Record<string, { vats: Set<string>; names: Set<string> }>, markantByGroup: {} as Record<string, number> };
+  if (!sample.length) return { conditions: 0, kam: 0, royalties: 0, marketing: 0, amazon: 0, lines: 0, byMonth: {} as Record<string, Record<Key, number>>, byGroup: {} as Record<string, Record<Key, number>>, groupIds: {} as Record<string, { vats: Set<string>; names: Set<string> }>, markantByGroup: {} as Record<string, number>, skontoByGroup: {} as Record<string, number>, customerGroups: {} as Record<string, Record<string, number>>, customerNames: {} as Record<string, string> };
   const rows = await bcFetchAll(odataUrl(service.url, {
     $filter: `${F.date} ge ${from} and ${F.date} le ${to}`, $select: Object.values(F).filter(Boolean).join(','),
   }), ctx.token);
-  const out = { conditions: 0, kam: 0, royalties: 0, marketing: 0, amazon: 0, lines: 0, byMonth: {} as Record<string, Record<Key, number>>, byGroup: {} as Record<string, Record<Key, number>>, groupIds: {} as Record<string, { vats: Set<string>; names: Set<string> }>, markantByGroup: {} as Record<string, number> };
+  const out = { conditions: 0, kam: 0, royalties: 0, marketing: 0, amazon: 0, lines: 0, byMonth: {} as Record<string, Record<Key, number>>, byGroup: {} as Record<string, Record<Key, number>>, groupIds: {} as Record<string, { vats: Set<string>; names: Set<string> }>, markantByGroup: {} as Record<string, number>, skontoByGroup: {} as Record<string, number>, customerGroups: {} as Record<string, Record<string, number>>, customerNames: {} as Record<string, string> };
   for (const r0 of rows) {
     const r = { ...r0, Sell_to_Customer_Name: r0[F.sell!], Bill_to_Customer_Name: r0[F.bill!] };
     if (r0[F.main!] === true) continue;
@@ -98,13 +99,77 @@ async function generated(ctx: BcContext, from: string, to: string) {
     for (const key of Object.keys(v) as Key[]) { out[key] += v[key]; bm[key] += v[key]; bg[key] += v[key]; }
     // Parte de Markant (Provision Accounting Partner), incluida en Total Provision Sales
     if (F.partner) out.markantByGroup[str(r0[F.group!])] = (out.markantByGroup[str(r0[F.group!])] || 0) + num(r0[F.partner]);
+    // Parte de Skonto, también incluida en Total Provision Sales; se consume al cobrar (descuento por pronto pago)
+    if (F.skonto) out.skontoByGroup[str(r0[F.group!])] = (out.skontoByGroup[str(r0[F.group!])] || 0) + num(r0[F.skonto]);
+    // Cliente (sell-to y bill-to) → Customer Group, para asignar el Skonto tomado en los cobros
+    for (const [fNo, fName] of [[F.billNo, F.bill], [F.sellNo, F.sell]] as const) {
+      const c = fNo ? str(r0[fNo]) : '';
+      if (!c) continue;
+      const cg = (out.customerGroups[c] ||= {});
+      cg[str(r0[F.group!])] = (cg[str(r0[F.group!])] || 0) + 1 + Math.abs(num(r0[F.sales!]));
+      if (!out.customerNames[c]) out.customerNames[c] = str(r0[fName!]);
+    }
     out.lines++;
   }
   return out;
 }
 
+// Skonto consumido por cliente, en dos sitios (CRAZE GmbH, comprobado 16/12/2026):
+// - descuento por pronto pago que el cliente toma al pagar: cuenta de Skonti (SKONTO_ACCOUNTS, 4201 00) con origen el
+//   cliente, neto de IVA (las desaplicaciones lo restan). El diario mensual "Skonto Reclassification" (4201 00 → PROV-KONDITIONS,
+//   sin origen) no cuenta aquí: es ese mismo Skonto, ya contado cliente a cliente.
+// - liquidaciones de Markant (dm, Müller, Rossmann…): Markant paga las facturas completas y lo que descuenta se registra
+//   directamente en PROV-KONDITIONS con origen la cuenta bancaria (descripción "Provision Konditions Sales"); se reparte entre
+//   los clientes cobrados en esa liquidación en proporción a lo cobrado de cada uno (sin los que ya llevan su propio Skonto).
+const SKONTO_ACCOUNTS = ['4201 00'];
+type SkontoDoc = { customerNo: string; documentNo: string; date: string; amount: number; kind: 'discount' | 'settlement' };
+async function skontoConsumed(ctx: BcContext, from: string, to: string, entries: any[]): Promise<SkontoDoc[]> {
+  const out: SkontoDoc[] = [];
+  const disc = await bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/General_Ledger_Entries_Excel`, {
+    $filter: `Posting_Date ge ${from} and Posting_Date le ${to} and (${SKONTO_ACCOUNTS.map(a => `G_L_Account_No eq '${a}'`).join(' or ')})`,
+    $select: 'Posting_Date,Document_No,Amount,Source_Type,Source_No',
+  }), ctx.token);
+  const discByDoc = new Map<string, SkontoDoc>();
+  const withDiscount = new Set<string>();   // documento|cliente con Skonto propio
+  for (const e of disc) {
+    if (str(e.Source_Type) !== 'Customer' || !str(e.Source_No)) continue;
+    const key = `${str(e.Document_No)}|${str(e.Source_No)}`;
+    withDiscount.add(key);
+    const d = discByDoc.get(key) || { customerNo: str(e.Source_No), documentNo: str(e.Document_No), date: str(e.Posting_Date).substring(0, 10), amount: 0, kind: 'discount' as const };
+    d.amount += num(e.Amount);
+    discByDoc.set(key, d);
+  }
+  out.push(...Array.from(discByDoc.values()));
+  // Deducciones de las liquidaciones (PROV-KONDITIONS con origen banco)
+  const settle = new Map<string, { date: string; amount: number }>();
+  for (const e of entries) {
+    if (str(e.G_L_Account_No) !== 'PROV-KONDITIONS' || str(e.Source_Type) !== 'Bank Account' || PURCHASE_CODES.test(str(e.Source_Code))) continue;
+    const s = settle.get(str(e.Document_No)) || { date: str(e.Posting_Date).substring(0, 10), amount: 0 };
+    s.amount += num(e.Amount);
+    settle.set(str(e.Document_No), s);
+  }
+  const docs = Array.from(settle.keys());
+  const paid: any[] = [];
+  for (let i = 0; i < docs.length; i += 15) {
+    paid.push(...await bcFetchAll(odataUrl(`${ctx.customApiBase}/custLedgerEntries`, {
+      $filter: docs.slice(i, i + 15).map(d => `documentNo eq '${q(d)}'`).join(' or '), $select: 'documentNo,customerNo,amountLCY',
+    }), ctx.token));
+  }
+  for (const [doc, s] of settle) {
+    const byCust = new Map<string, number>();
+    for (const p of paid) {
+      if (str(p.documentNo) !== doc || withDiscount.has(`${doc}|${str(p.customerNo)}`)) continue;
+      byCust.set(str(p.customerNo), (byCust.get(str(p.customerNo)) || 0) - num(p.amountLCY));
+    }
+    const total = Array.from(byCust.values()).filter(v => v > 0).reduce((t, v) => t + v, 0);
+    if (!total) { out.push({ customerNo: '', documentNo: doc, date: s.date, amount: s.amount, kind: 'settlement' }); continue; }
+    for (const [c, v] of byCust) if (v > 0) out.push({ customerNo: c, documentNo: doc, date: s.date, amount: s.amount * v / total, kind: 'settlement' });
+  }
+  return out.map(x => ({ ...x, amount: r2(x.amount) })).filter(x => Math.abs(x.amount) >= 0.005);
+}
+
 export async function consumedProvisionsReport(ctx: BcContext, company: string, from: string, to: string, force = false) {
-  return cached(`ctrl:consumedProv16:${company}:${from}:${to}`, to < today() ? 6 * HOUR : 1 * HOUR, async () => {
+  return cached(`ctrl:consumedProv17:${company}:${from}:${to}`, to < today() ? 6 * HOUR : 1 * HOUR, async () => {
     const [gen, entries, vendors, provEntries, customerGroups, cancelPairs] = await Promise.all([
       generated(ctx, from, to),
       bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/General_Ledger_Entries_Excel`, {
@@ -246,13 +311,14 @@ export async function consumedProvisionsReport(ctx: BcContext, company: string, 
     // Conditions sin la parte de Markant (Provision Accounting Partner), que va en su propia columna
     const lmByGroup = Object.entries(gen.byGroup).map(([code, v]) => {
       const markant = gen.markantByGroup[code] || 0;
+      const skonto = gen.skontoByGroup[code] || 0;
       return {
         code: code || '(no group)', name: groupName.get(code) || '',
         ...Object.fromEntries(Object.entries(v).map(([k, x]) => [k, r2(x)])) as Record<Key, number>,
-        conditions: r2(v.conditions - markant), markant: r2(markant),
+        conditions: r2(v.conditions - markant - skonto), markant: r2(markant), skonto: r2(skonto),
         total: r2(Object.values(v).reduce((t, x) => t + x, 0)),
       };
-    }).filter(g => Math.abs(g.markant) >= 0.005 || CONCEPTS.some(c => Math.abs(g[c.key]) >= 0.005))
+    }).filter(g => Math.abs(g.markant) >= 0.005 || Math.abs(g.skonto) >= 0.005 || CONCEPTS.some(c => Math.abs(g[c.key]) >= 0.005))
       .sort((a, b) => b.total - a.total);
     // Facturas y abonos de compra de cada Customer Group: proveedor emparejado con los clientes del grupo en la LM,
     // por CIF y, si no, por nombre (exacto o primera palabra, cuando solo encaja en un grupo)
@@ -302,7 +368,7 @@ export async function consumedProvisionsReport(ctx: BcContext, company: string, 
       groupOfVendor.set(vendorNo, g);
       return g;
     };
-    type GroupDoc = { concept: Key | 'markant'; documentNo: string; type: string; date: string; vendorNo: string; vendorName: string; externalDocNo: string; amount: number };
+    type GroupDoc = { concept: Key | 'markant' | 'skonto'; documentNo: string; type: string; date: string; vendorNo: string; vendorName: string; externalDocNo: string; amount: number };
     const groupDocs = new Map<string, GroupDoc[]>();
     const markantDocs: { amount: number; documentNo: string; firstDate: string }[] = [];
     for (const c of concepts) {
@@ -316,6 +382,18 @@ export async function consumedProvisionsReport(ctx: BcContext, company: string, 
         }]);
       }
     }
+    // Skonto tomado en los cobros: el cliente da el grupo (el de más ventas en la LM si tiene varios)
+    const skontoDocs = await skontoConsumed(ctx, from, to, entries);
+    const groupOfCustomer = (c: string) => Object.entries(gen.customerGroups[c] || {}).sort((a, b) => b[1] - a[1])[0]?.[0];
+    for (const x of skontoDocs) {
+      const g = x.customerNo ? groupOfCustomer(x.customerNo) : undefined;
+      if (g === undefined) continue;
+      groupDocs.set(g, [...(groupDocs.get(g) || []), {
+        concept: 'skonto', documentNo: x.documentNo, type: x.kind === 'discount' ? 'Payment discount' : 'Markant settlement', date: x.date,
+        vendorNo: x.customerNo, vendorName: gen.customerNames[x.customerNo] || '', externalDocNo: '', amount: x.amount,
+      }]);
+    }
+    const skontoUnassigned = r2(skontoDocs.filter(x => !x.customerNo || groupOfCustomer(x.customerNo) === undefined).reduce((t, x) => t + x.amount, 0));
     // Facturas de Markant: no indican el grupo; se reparten en proporción al Markant calculado de cada grupo
     const markantConsumed = markantDocs.reduce((t, x) => t + x.amount, 0);
     const markantCalc = lmByGroup.reduce((t, g) => t + g.markant, 0);
@@ -326,7 +404,7 @@ export async function consumedProvisionsReport(ctx: BcContext, company: string, 
         concept: 'markant', documentNo: `Markant invoices (${markantDocs.length})`, type: 'Allocation', date: markantDocs.map(x => x.firstDate).sort().pop() || '',
         vendorNo: '', vendorName: `Markant · ${(share * 100).toFixed(1)} % of total`, externalDocNo: '', amount: r2(markantConsumed * share),
       });
-      const consumed = Object.fromEntries([...CONCEPTS.map(c => c.key), 'markant'].map(k => [k, r2(docs.filter(x => x.concept === k).reduce((t, x) => t + x.amount, 0))])) as Record<Key | 'markant', number>;
+      const consumed = Object.fromEntries([...CONCEPTS.map(c => c.key), 'markant', 'skonto'].map(k => [k, r2(docs.filter(x => x.concept === k).reduce((t, x) => t + x.amount, 0))])) as Record<Key | 'markant' | 'skonto', number>;
       // Factura y abono que se anulan (mismo proveedor, fecha, concepto e importe contrario): no se listan (suman 0)
       const pairKey = (x: GroupDoc) => `${x.vendorNo}|${x.date}|${x.concept}|${Math.abs(x.amount).toFixed(2)}`;
       const memos = new Map<string, GroupDoc[]>();
@@ -351,6 +429,6 @@ export async function consumedProvisionsReport(ctx: BcContext, company: string, 
       return { ...g, consumed, consumedTotal: r2(Object.values(consumed).reduce((t, x) => t + x, 0)), cancelledPairs: cancelled, docs: shown.sort((a, b) => a.date.localeCompare(b.date)) };
     });
 
-    return { company, from, to, lmLines: gen.lines, concepts, byMonth, lmByGroup: withConsumed, excludedJournal, glEntries: entries.length };
+    return { company, from, to, lmLines: gen.lines, concepts, byMonth, lmByGroup: withConsumed, skontoUnassigned, excludedJournal, glEntries: entries.length };
   }, force);
 }

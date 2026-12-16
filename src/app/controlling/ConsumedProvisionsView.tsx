@@ -15,20 +15,22 @@ type Doc = { documentNo: string; type: string; vendorNo: string; vendorName: str
 type Concept = { key: string; label: string; account: string; provision: number; lm: number; consumed: number | null; pending: number | null; docs: Doc[] };
 type GroupDoc = { concept: string; documentNo: string; type: string; date: string; vendorNo: string; vendorName: string; externalDocNo: string; amount: number };
 type LmGroup = {
-  code: string; name: string; conditions: number; markant: number; kam: number; royalties: number; marketing: number; amazon: number; total: number;
+  code: string; name: string; conditions: number; markant: number; skonto: number; kam: number; royalties: number; marketing: number; amazon: number; total: number;
   consumed: Record<string, number>; consumedTotal: number; cancelledPairs: number; docs: GroupDoc[];
 };
-type Data = { concepts: Concept[]; byMonth: any[]; lmByGroup: LmGroup[]; lmLines: number; excludedJournal: number; glEntries: number };
+type Data = { concepts: Concept[]; byMonth: any[]; lmByGroup: LmGroup[]; skontoUnassigned?: number; lmLines: number; excludedJournal: number; glEntries: number };
 
 const iso = (d: Date) => d.toISOString().substring(0, 10);
 // Solo las facturas y abonos de compra tienen PDF adjunto que abrir
 const pdfKind = (type: string) => (type === 'Invoice' ? 'purchInv' : type === 'Credit Memo' ? 'purchCrMemo' : null);
-const LM_COLS: ['conditions' | 'kam' | 'royalties' | 'marketing' | 'amazon', string][] = [
-  ['conditions', 'Conditions (incl. Markant)'], ['marketing', 'Marketing (excl. Amazon)'], ['amazon', 'Amazon Promotion'], ['royalties', 'Royalties'], ['kam', 'KAM'],
+const LM_COLS: ['conditions' | 'skonto' | 'kam' | 'royalties' | 'marketing' | 'amazon', string][] = [
+  ['conditions', 'Conditions (incl. Markant)'], ['skonto', 'Skonto'], ['marketing', 'Marketing (excl. Amazon)'], ['amazon', 'Amazon Promotion'], ['royalties', 'Royalties'], ['kam', 'KAM'],
 ];
-// Los Customer Groups solo nos facturan Conditions (incl. Markant) y Marketing (incl. Amazon Promotion): el total
-// calculado / consumido / pendiente de la tabla por grupo solo suma esos; Royalties y KAM van aparte, después del total.
-const BILLED_KEYS = ['conditions', 'marketing', 'amazon'] as const;
+// Los Customer Groups solo nos facturan (o descuentan al pagar) Conditions (incl. Markant), Skonto y Marketing (incl. Amazon
+// Promotion): el total calculado / consumido / pendiente de la tabla por grupo solo suma esos; Royalties y KAM van aparte.
+// Skonto va en su propia columna (petición del usuario 16/12/2026): el calculado es Provision Skonto de la LM (antes dentro
+// de Conditions) y el consumido el Skonto tomado en los cobros (descuento por pronto pago y deducciones de Markant).
+const BILLED_KEYS = ['conditions', 'skonto', 'marketing', 'amazon'] as const;
 // En la tabla por Customer Group, Markant (Accounting Partner) va dentro de Conditions (petición del usuario 16/12/2026)
 const mergeMarkant = (g: LmGroup): LmGroup => ({
   ...g, conditions: g.conditions + g.markant, markant: 0,
@@ -61,7 +63,7 @@ const td = 'py-1.5 px-2 whitespace-nowrap';
 export default function ConsumedProvisionsView({ fmt, company }: { fmt: Fmt; company: string }) {
   const { t, tx } = useT();
   const { num, pct, date, monthName } = fmt;
-  const typeLabel = (type: string) => (type === 'Invoice' ? t('Invoice') : type === 'Credit Memo' ? t('Credit memo') : type);
+  const typeLabel = (type: string) => (type === 'Invoice' ? t('Invoice') : type === 'Credit Memo' ? t('Credit memo') : type === 'Payment discount' || type === 'Markant settlement' ? t(type) : type);
   // Por defecto: del 1 de enero al último día del mes anterior (en enero, el año anterior completo)
   const [to, setTo] = useState(() => { const d = new Date(); return iso(new Date(Date.UTC(d.getFullYear(), d.getMonth(), 0))); });
   const [from, setFrom] = useState(() => `${to.substring(0, 4)}-01-01`);
@@ -362,7 +364,7 @@ export default function ConsumedProvisionsView({ fmt, company }: { fmt: Fmt; com
               </table>
             </div>
 
-            <Card title={t('LM calculation and consumption by Customer Group')} sub={t('Calculated: Documents LM Components (60000, without Main Item); Conditions includes Markant (Provision Accounting Partner). Consumed: purchase invoices and credit memos of vendors that are customers of the group (by VAT no. or name) on the PROV-* accounts; Markant invoices are spread in proportion to the calculated Markant of each group. Click a group to see its documents.')}>
+            <Card title={t('LM calculation and consumption by Customer Group')} sub={t('Calculated: Documents LM Components (60000, without Main Item); Conditions includes Markant (Provision Accounting Partner); Skonto = Provision Skonto. Consumed: purchase invoices and credit memos of vendors that are customers of the group (by VAT no. or name) on the PROV-* accounts; Markant invoices are spread in proportion to the calculated Markant of each group. Skonto consumed = cash discount taken by the group\'s customers when paying (account 4201 00) plus the deductions of the Markant settlements booked on PROV-KONDITIONS, spread over the customers paid in each settlement. Click a group to see its documents.')}>
               <div className="table-scroll">
                 <table className="w-full text-[12px]">
                   <thead>
@@ -376,7 +378,7 @@ export default function ConsumedProvisionsView({ fmt, company }: { fmt: Fmt; com
                         </Fragment>
                       )) : (
                         <Fragment key={i}>
-                          <th className={`${th} text-right bg-gray-50`} title={t('Conditions + Marketing + Amazon Promotion: what the Customer Groups invoice us')}>{t('Total calc. (Conditions + Marketing)')}</th>
+                          <th className={`${th} text-right bg-gray-50`} title={t('Conditions + Skonto + Marketing + Amazon Promotion: what the Customer Groups invoice or deduct')}>{t('Total calc. (Conditions + Marketing)')}</th>
                           <th className={`${th} text-right bg-gray-50`}>{t('Total cons.')}</th><th className={`${th} text-right bg-gray-50`}>{t('Pending')}</th>
                         </Fragment>
                       ))}
@@ -428,7 +430,7 @@ export default function ConsumedProvisionsView({ fmt, company }: { fmt: Fmt; com
                                             <tr>
                                               <td />
                                               <td colSpan={3} className="py-2 pr-2">
-                                                <Table cols={[{ label: 'Document No.', mono: true }, { label: t('Type') }, { label: t('Date'), mono: true }, { label: t('Vendor'), wide: true }, { label: t('Vendor doc. no.') }, { label: t('Amount'), align: 'right', mono: true }]}
+                                                <Table cols={[{ label: 'Document No.', mono: true }, { label: t('Type') }, { label: t('Date'), mono: true }, { label: k === 'skonto' ? t('Customer') : t('Vendor'), wide: true }, { label: t('Vendor doc. no.') }, { label: t('Amount'), align: 'right', mono: true }]}
                                                   rows={docs.map(x => [<>{x.documentNo}{pdfKind(x.type) && <DocPdfLink company={company} documentNo={x.documentNo} kind={pdfKind(x.type)!} />}</>, typeLabel(x.type), date(x.date), `${x.vendorName || ''} ${x.vendorNo}`.trim(), x.externalDocNo || '–', num(x.amount, 2)])}
                                                   total={[t('Total'), '', '', '', '', num(docs.reduce((t, x) => t + x.amount, 0), 2)]} />
                                               </td>
@@ -469,7 +471,7 @@ export default function ConsumedProvisionsView({ fmt, company }: { fmt: Fmt; com
                   </tbody>
                 </table>
               </div>
-              <p className="text-xs text-gray-500 mt-2">{t('Only invoices and credit memos of vendors that could be matched with a Customer Group count; journal entries (Skonto, transfers…) and vendors without an equivalent customer are not shown here.')}</p>
+              <p className="text-xs text-gray-500 mt-2">{t('Only invoices and credit memos of vendors that could be matched with a Customer Group count, plus the Skonto taken in payments; other journal entries (transfers…) and vendors without an equivalent customer are not shown here.')}{d.skontoUnassigned ? ` ${t('Skonto without a Customer Group: {v}.', { v: num(d.skontoUnassigned, 2) })}` : ''}</p>
             </Card>
 
             <Card title={t('By month')} sub={t('Provisioned (G/L), consumed on the PROV-* accounts and pending (provisioned − consumed) by posting date')}>
