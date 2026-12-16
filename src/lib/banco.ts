@@ -36,6 +36,8 @@ export type MovementResult = Movement & {
   doubtful?: boolean;
   // Sin movimiento de banco que cuadre, pero BC tiene el mismo saldo que el extracto en una fecha posterior o igual
   byBalance?: boolean;
+  // Cuadrado con BC por contrapartida con otra fecha, otro importe o agrupado con otros movimientos (matchLoose)
+  loose?: LooseNote;
 };
 export type OpenEntry = { side: 'Customer' | 'Vendor'; no: string; name: string; docType: string; docNo: string; extDocNo: string; remaining: number };
 export type Party = { side: 'Customer' | 'Vendor'; no: string; name: string };
@@ -578,6 +580,49 @@ export function matchMovements(movements: Movement[], entries: LedgerEntry[]) {
     }
   }
   return result;
+}
+
+// Cuadre flexible, después del exacto: movimientos de la misma contrapartida (una palabra de ≥ 4 letras del nombre en la
+// descripción de BC) que BC tiene registrados con otra fecha, con céntimos de diferencia o agrupados. Acrevis CHF de
+// CRAZE Group AG (16.12.2026): 16 de 18 "para registrar" estaban en BC (Westhive 7.398,36 vs 7.398,37, Aschenbrenner
+// 3.841,00 vs 3.841,40, Salt 2 × 38,15 = 76,30, Thouvenin 4.335,75 + 1.999,85 = 6.335,60, Salt 253,80 + 363,80 + 43,20
+// = 660,80, Handelsregisteramt 29 días antes…). Rellena `result` y devuelve, por movimiento, en qué difiere de BC.
+const LOOSE_DAYS = 31;
+export type LooseNote = { kind: 'date' | 'amount' | 'group'; bcAmount: number; bcDate: string; diff: number; others: number };
+export function matchLoose(movements: Movement[], entries: LedgerEntry[], result: Map<number, LedgerEntry[]>) {
+  const notes = new Map<number, LooseNote>();
+  const used = new Set(Array.from(result.values()).flat().map(e => e.entryNo));
+  const words = (m: Movement) => normName(m.name || m.purpose.substring(0, 60)).split(' ').filter(w => w.length >= 4 && !GENERIC.has(w) && !PLACES.has(w));
+  const ofParty = (m: Movement, e: LedgerEntry) => { const d = normName(e.description); return words(m).some(w => d.includes(w)); };
+  // (el detalle de un colectivo cuyo total ya cuadra no cuenta)
+  const pending = () => movements.filter(m => !result.has(m.idx) && (m.group == null || !result.has(m.group)));
+  const free = () => entries.filter(e => !used.has(e.entryNo));
+  const take = (m: Movement, e: LedgerEntry, note: LooseNote) => { result.set(m.idx, [e]); used.add(e.entryNo); notes.set(m.idx, note); };
+
+  // 1. Mismo importe y contrapartida, otra fecha (hasta un mes): el más cercano
+  const exact = pending().flatMap(m => free().filter(e => cents(e.amount) === cents(m.amount) && days(m.date, e.date) <= LOOSE_DAYS && ofParty(m, e)).map(e => ({ m, e, d: days(m.date, e.date) })));
+  exact.sort((a, b) => a.d - b.d);
+  for (const { m, e } of exact) if (!result.has(m.idx) && !used.has(e.entryNo)) take(m, e, { kind: 'date', bcAmount: e.amount, bcDate: e.date, diff: 0, others: 0 });
+
+  // 2. Varios movimientos registrados juntos en BC (un apunte por la suma)
+  for (const e of free()) {
+    const cands = pending().filter(m => Math.sign(m.amount) === Math.sign(e.amount) && days(m.date, e.date) <= LOOSE_DAYS && ofParty(m, e))
+      .sort((a, b) => days(a.date, e.date) - days(b.date, e.date)).slice(0, 14);
+    if (cands.length < 2) continue;
+    const pick = subsetIndexes(cands.map(m => cents(m.amount)), cents(e.amount));
+    if (!pick || pick.length < 2) continue;
+    used.add(e.entryNo);
+    for (const i of pick) { result.set(cands[i].idx, [e]); notes.set(cands[i].idx, { kind: 'group', bcAmount: e.amount, bcDate: e.date, diff: 0, others: pick.length - 1 }); }
+  }
+
+  // 3. Mismo movimiento con otro importe en BC (diferencia ≤ 1,00 y ≤ 1 %), misma contrapartida, hasta un mes (Coin Finance 1.731,40 el 13.01 = 1.731,38 el 28.01)
+  const near = pending().flatMap(m => free().filter(e => {
+    const diff = Math.abs(cents(e.amount) - cents(m.amount));
+    return Math.sign(e.amount) === Math.sign(m.amount) && diff <= 100 && diff <= Math.abs(cents(m.amount)) / 100 && days(m.date, e.date) <= LOOSE_DAYS && ofParty(m, e);
+  }).map(e => ({ m, e, d: Math.abs(cents(e.amount) - cents(m.amount)) * 1000 + days(m.date, e.date) })));
+  near.sort((a, b) => a.d - b.d);
+  for (const { m, e } of near) if (!result.has(m.idx) && !used.has(e.entryNo)) take(m, e, { kind: 'amount', bcAmount: e.amount, bcDate: e.date, diff: r2(e.amount - m.amount), others: 0 });
+  return notes;
 }
 
 // Primera palabra del nombre normalizado ("dm drogerie markt GmbH AT" → "dm")

@@ -326,6 +326,9 @@ export default function BancoPage() {
                 {info?.cutoff && info.cutoff.last.date !== info.cutoff.until && (
                   <span className="text-amber-700"> {t('On {date}: statement {bank}, BC {bc} (diff. {diff}).', { date: fdate(info.cutoff.last.date), bank: fmt(info.cutoff.last.bank), bc: fmt(info.cutoff.last.bc), diff: fmt(info.cutoff.last.bank - info.cutoff.last.bc) })}</span>
                 )}
+                {rows.some(r => r.loose?.kind === 'amount') && (
+                  <span className="text-gray-600"> {t('Movements posted in BC with another amount: {diff} difference in total.', { diff: fmt(rows.reduce((t2, r) => t2 + (r.loose?.kind === 'amount' ? r.loose.diff : 0), 0)) })}</span>
+                )}
               </p>
               {filter === 'new' && counts.new > 0 && (
                 <button onClick={() => setRows(rs => { const all = rs.filter(r => r.status === 'new').every(r => r.selected); return rs.map(r => (r.status === 'new' ? { ...r, selected: !all } : r)); })}
@@ -364,6 +367,13 @@ export default function BancoPage() {
                           <div className="space-y-0.5 text-xs text-gray-600">
                             {r.status === 'batch' && <p className="font-semibold text-sky-700">{t('In batch {code}, not posted', { code: journalCode })}</p>}
                             {r.byBalance && <p className="text-emerald-700">{t('Matched by balance: BC has the same balance as the bank on {date} (posted with another date, amount or grouped)', { date: info?.cutoff ? fdate(info.cutoff.until) : '' })}</p>}
+                            {r.loose && (
+                              <p className="text-emerald-700">{r.loose.kind === 'group'
+                                ? t('Posted in BC together with {n} other movement(s): {amount} on {date}', { n: r.loose.others, amount: fmt(r.loose.bcAmount), date: fdate(r.loose.bcDate) })
+                                : r.loose.kind === 'amount'
+                                  ? t('Posted in BC with {amount} on {date} (difference {diff})', { amount: fmt(r.loose.bcAmount), date: fdate(r.loose.bcDate), diff: fmt(r.loose.diff) })
+                                  : t('Posted in BC on {date}', { date: fdate(r.loose.bcDate) })}</p>
+                            )}
                             {r.matched.map((e, i) => (
                               <p key={i}>{e.docNo} · {fdate(e.date)} · {e.balType ? `${e.balType} ${e.balNo} · ` : ''}{e.description}{r.matched.length > 1 ? ` · ${fmt(e.amount)}` : ''}</p>
                             ))}

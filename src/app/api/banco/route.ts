@@ -3,7 +3,7 @@ import { cookies } from 'next/headers';
 import prisma from '@/lib/prisma';
 import { bcFetchAll, getBcContext, odataUrl } from '@/lib/bcClient';
 import {
-  bankBalanceBefore, balanceCutoff, bankLedgerEntries, glLedgerEntries, cardCatchAll, normName, batchLines, journalByCode, matchBatch, matchMovements, openEntries, parseBankFile, collapseGroups, suggest,
+  bankBalanceBefore, balanceCutoff, bankLedgerEntries, glLedgerEntries, cardCatchAll, normName, batchLines, journalByCode, matchBatch, matchLoose, matchMovements, openEntries, parseBankFile, collapseGroups, suggest,
   type MovementResult, type Party,
 } from '@/lib/banco';
 
@@ -113,6 +113,8 @@ export async function POST(req: Request) {
 
     const entries = history.filter(e => !e.reversed && e.date >= from);
     const matched = matchMovements(parsed, entries);
+    // Lo que BC tiene con otra fecha, céntimos de diferencia o agrupado (misma contrapartida)
+    const loose = matchLoose(parsed, entries, matched);
     const movements = collapseGroups(parsed, matched);
     const unposted = movements.filter(m => !matched.has(m.idx));
     const batched = matchBatch(unposted, inBatch);
@@ -202,7 +204,7 @@ export async function POST(req: Request) {
 
     const results: MovementResult[] = movements.map(m => {
       const es = matched.get(m.idx);
-      if (es) return { ...m, status: 'posted', matched: es.map(e => ({ docNo: e.docNo, date: e.date, description: e.description, balType: e.balType, balNo: e.balNo, amount: e.amount })), suggestion: null };
+      if (es) return { ...m, status: 'posted', matched: es.map(e => ({ docNo: e.docNo, date: e.date, description: e.description, balType: e.balType, balNo: e.balNo, amount: e.amount })), suggestion: null, ...(loose.has(m.idx) ? { loose: loose.get(m.idx) } : {}) };
       const b = batched.get(m.idx);
       if (b) return { ...m, status: 'batch', matched: [{ docNo: b.docNo, date: b.date, description: b.description, balType: '', balNo: '', amount: b.bankAmount }], suggestion: null };
       if (cutoff?.until && m.date <= cutoff.until) return { ...m, status: 'posted', matched: [], suggestion: null, byBalance: true };
