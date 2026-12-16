@@ -23,12 +23,18 @@ type Data = { concepts: Concept[]; byMonth: any[]; lmByGroup: LmGroup[]; lmLines
 const iso = (d: Date) => d.toISOString().substring(0, 10);
 // Solo las facturas y abonos de compra tienen PDF adjunto que abrir
 const pdfKind = (type: string) => (type === 'Invoice' ? 'purchInv' : type === 'Credit Memo' ? 'purchCrMemo' : null);
-const LM_COLS: ['conditions' | 'markant' | 'kam' | 'royalties' | 'marketing' | 'amazon', string][] = [
-  ['conditions', 'Conditions (excl. Markant)'], ['markant', 'Markant (Accounting Partner)'], ['marketing', 'Marketing (excl. Amazon)'], ['amazon', 'Amazon Promotion'], ['royalties', 'Royalties'], ['kam', 'KAM'],
+const LM_COLS: ['conditions' | 'kam' | 'royalties' | 'marketing' | 'amazon', string][] = [
+  ['conditions', 'Conditions (incl. Markant)'], ['marketing', 'Marketing (excl. Amazon)'], ['amazon', 'Amazon Promotion'], ['royalties', 'Royalties'], ['kam', 'KAM'],
 ];
 // Los Customer Groups solo nos facturan Conditions (incl. Markant) y Marketing (incl. Amazon Promotion): el total
 // calculado / consumido / pendiente de la tabla por grupo solo suma esos; Royalties y KAM van aparte, después del total.
-const BILLED_KEYS = ['conditions', 'markant', 'marketing', 'amazon'] as const;
+const BILLED_KEYS = ['conditions', 'marketing', 'amazon'] as const;
+// En la tabla por Customer Group, Markant (Accounting Partner) va dentro de Conditions (petición del usuario 16/12/2026)
+const mergeMarkant = (g: LmGroup): LmGroup => ({
+  ...g, conditions: g.conditions + g.markant, markant: 0,
+  consumed: { ...g.consumed, conditions: (g.consumed.conditions || 0) + (g.consumed.markant || 0), markant: 0 },
+  docs: g.docs.map(x => (x.concept === 'markant' ? { ...x, concept: 'conditions' } : x)),
+});
 const BILLED_COLS = LM_COLS.filter(([k]) => (BILLED_KEYS as readonly string[]).includes(k));
 const OTHER_COLS = LM_COLS.filter(([k]) => !(BILLED_KEYS as readonly string[]).includes(k));
 const billedCalc = (g: LmGroup) => BILLED_KEYS.reduce((s, k) => s + g[k], 0);
@@ -215,7 +221,7 @@ export default function ConsumedProvisionsView({ fmt, company }: { fmt: Fmt; com
       .then(async res => {
         const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
         if (cancelled) return;
-        setState(res.ok && !data.error ? { data, loading: false, error: null } : { data: null, loading: false, error: data.error || `HTTP ${res.status}` });
+        setState(res.ok && !data.error ? { data: { ...data, lmByGroup: (data.lmByGroup || []).map(mergeMarkant) }, loading: false, error: null } : { data: null, loading: false, error: data.error || `HTTP ${res.status}` });
       })
       .catch(err => !cancelled && setState({ data: null, loading: false, error: err.message }));
     return () => { cancelled = true; };
@@ -356,7 +362,7 @@ export default function ConsumedProvisionsView({ fmt, company }: { fmt: Fmt; com
               </table>
             </div>
 
-            <Card title={t('LM calculation and consumption by Customer Group')} sub={t('Calculated: Documents LM Components (60000, without Main Item); Markant = Provision Accounting Partner (part of Conditions). Consumed: purchase invoices and credit memos of vendors that are customers of the group (by VAT no. or name) on the PROV-* accounts; Markant invoices are spread in proportion to the calculated Markant of each group. Click a group to see its documents.')}>
+            <Card title={t('LM calculation and consumption by Customer Group')} sub={t('Calculated: Documents LM Components (60000, without Main Item); Conditions includes Markant (Provision Accounting Partner). Consumed: purchase invoices and credit memos of vendors that are customers of the group (by VAT no. or name) on the PROV-* accounts; Markant invoices are spread in proportion to the calculated Markant of each group. Click a group to see its documents.')}>
               <div className="table-scroll">
                 <table className="w-full text-[12px]">
                   <thead>
@@ -370,7 +376,7 @@ export default function ConsumedProvisionsView({ fmt, company }: { fmt: Fmt; com
                         </Fragment>
                       )) : (
                         <Fragment key={i}>
-                          <th className={`${th} text-right bg-gray-50`} title={t('Conditions + Markant + Marketing + Amazon Promotion: what the Customer Groups invoice us')}>{t('Total calc. (Conditions + Marketing)')}</th>
+                          <th className={`${th} text-right bg-gray-50`} title={t('Conditions + Marketing + Amazon Promotion: what the Customer Groups invoice us')}>{t('Total calc. (Conditions + Marketing)')}</th>
                           <th className={`${th} text-right bg-gray-50`}>{t('Total cons.')}</th><th className={`${th} text-right bg-gray-50`}>{t('Pending')}</th>
                         </Fragment>
                       ))}
