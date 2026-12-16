@@ -330,6 +330,7 @@ const es: Record<string, string> = {
   'no page is published': 'no hay ninguna página publicada',
   'Could not enable "Ignore Custom Qty. Fields" on {no} ({tried}). Publish page {page} under "Web Services" (name {name}).': 'no se ha podido activar "Ignore Custom Qty. Fields" en {no} ({tried}). Publica en "Servicios web" la página {page} (nombre {name}).',
   'Location {location} does not exist in BC: the lines are created without Location Code.': 'No existe el almacén {location} en BC: las líneas van sin Location Code.',
+  '{doc}: could not set the Posting Date {date} ({error}); set it in BC.': '{doc}: no se ha podido poner la Posting Date {date} ({error}); ponla en BC.',
   '{doc}: could not set project and task on the lines ({error}); complete them in BC.': '{doc}: no se han podido poner proyecto y tarea en las líneas ({error}); complétalos en BC.',
   '{doc}: could not attach {file} ({error}); attach it in BC.': '{doc}: no se ha podido adjuntar {file} ({error}); adjúntalo en BC.',
   'General Journal Batch {batch} does not exist in the general journal template of the BC API. Create it in BC.': 'No existe el General Journal Batch {batch} en la plantilla de diario general de la API de BC. Créalo en BC.',

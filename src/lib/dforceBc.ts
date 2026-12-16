@@ -201,6 +201,11 @@ export async function createDocument(ctx: BcContext, input: DocInput, files: Att
     : { vendorNumber: VENDOR_NO, vendorInvoiceNumber: input.ref, invoiceDate: input.date, postingDate: input.date });
   const id: string = head.id, no: string = head.number;
   const headUrl = `${ctx.apiBase}/${d.entity}(${id})`;
+  // En compras BC ignora el postingDate del POST (la factura 1334 quedó con Posting Date vacía): se fija después
+  if (!sales && head.postingDate !== input.date) {
+    try { await bcRequest('PATCH', headUrl, ctx.token, { postingDate: input.date }); }
+    catch (e) { warnings.push(`${no}: could not set the Posting Date ${input.date} (${short(e)}); set it in BC.`); }
+  }
   const extras = new Map<number, Extras>();
   try {
     // Antes de las líneas: sin "Ignore Custom Qty. Fields" BC exige el múltiplo de venta de cada revista
