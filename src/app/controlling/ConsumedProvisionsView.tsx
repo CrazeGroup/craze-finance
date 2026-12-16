@@ -24,8 +24,15 @@ const iso = (d: Date) => d.toISOString().substring(0, 10);
 // Solo las facturas y abonos de compra tienen PDF adjunto que abrir
 const pdfKind = (type: string) => (type === 'Invoice' ? 'purchInv' : type === 'Credit Memo' ? 'purchCrMemo' : null);
 const LM_COLS: ['conditions' | 'markant' | 'kam' | 'royalties' | 'marketing' | 'amazon', string][] = [
-  ['conditions', 'Conditions (excl. Markant)'], ['markant', 'Markant (Accounting Partner)'], ['kam', 'KAM'], ['royalties', 'Royalties'], ['marketing', 'Marketing (excl. Amazon)'], ['amazon', 'Amazon Promotion'],
+  ['conditions', 'Conditions (excl. Markant)'], ['markant', 'Markant (Accounting Partner)'], ['marketing', 'Marketing (excl. Amazon)'], ['amazon', 'Amazon Promotion'], ['royalties', 'Royalties'], ['kam', 'KAM'],
 ];
+// Los Customer Groups solo nos facturan Conditions (incl. Markant) y Marketing (incl. Amazon Promotion): el total
+// calculado / consumido / pendiente de la tabla por grupo solo suma esos; Royalties y KAM van aparte, después del total.
+const BILLED_KEYS = ['conditions', 'markant', 'marketing', 'amazon'] as const;
+const BILLED_COLS = LM_COLS.filter(([k]) => (BILLED_KEYS as readonly string[]).includes(k));
+const OTHER_COLS = LM_COLS.filter(([k]) => !(BILLED_KEYS as readonly string[]).includes(k));
+const billedCalc = (g: LmGroup) => BILLED_KEYS.reduce((s, k) => s + g[k], 0);
+const billedCons = (g: LmGroup) => BILLED_KEYS.reduce((s, k) => s + (g.consumed[k] || 0), 0);
 // Pendiente (provisionado − consumido), en rojo si se ha consumido más de lo provisionado
 const Pending = ({ v }: { v: number }) => {
   const { locale } = useT();
@@ -81,8 +88,9 @@ export default function ConsumedProvisionsView({ fmt, company }: { fmt: Fmt; com
     }))), t('Summary'));
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(d.lmByGroup.map(g => ({
       'Customer Group': g.code, 'Customer Group Name': g.name,
-      ...Object.fromEntries(LM_COLS.flatMap(([k, label]) => [[`${t(label)} ${t('calc.')}`, g[k]], ...(k !== 'kam' ? [[`${t(label)} ${t('cons.')}`, g.consumed[k] || 0]] : []), [`${t(label)} ${t('pend.')}`, g[k] - (g.consumed[k] || 0)]])),
-      [t('Total calc.')]: g.total, [t('Total cons.')]: g.consumedTotal, [t('Pending')]: g.total - g.consumedTotal,
+      ...Object.fromEntries(BILLED_COLS.flatMap(([k, label]) => [[`${t(label)} ${t('calc.')}`, g[k]], [`${t(label)} ${t('cons.')}`, g.consumed[k] || 0], [`${t(label)} ${t('pend.')}`, g[k] - (g.consumed[k] || 0)]])),
+      [t('Total calc. (Conditions + Marketing)')]: billedCalc(g), [t('Total cons. (Conditions + Marketing)')]: billedCons(g), [t('Total pend. (Conditions + Marketing)')]: billedCalc(g) - billedCons(g),
+      ...Object.fromEntries(OTHER_COLS.flatMap(([k, label]) => [[`${t(label)} ${t('calc.')}`, g[k]], ...(k !== 'kam' ? [[`${t(label)} ${t('cons.')}`, g.consumed[k] || 0]] : []), [`${t(label)} ${t('pend.')}`, g[k] - (g.consumed[k] || 0)]])),
     }))), t('LM by Customer Group'));
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(d.lmByGroup.flatMap(g => g.docs.map(x => ({
       'Customer Group': g.code, 'Customer Group Name': g.name, [t('Concept')]: t(LM_COLS.find(([k]) => k === x.concept)?.[1] || x.concept),
@@ -354,14 +362,18 @@ export default function ConsumedProvisionsView({ fmt, company }: { fmt: Fmt; com
                   <thead>
                     <tr className="border-b border-gray-200 text-left">
                       <th className={th} /><th className={th}>Customer Group</th><th className={th}>Customer Group Name</th>
-                      {LM_COLS.map(([k, label]) => (
+                      {[BILLED_COLS, null, OTHER_COLS].map((cols, i) => cols ? cols.map(([k, label]) => (
                         <Fragment key={k}>
                           <th className={`${th} text-right`}>{t(label)} {t('calc.')}</th>
                           {k !== 'kam' && <th className={`${th} text-right`}>{t('cons.')}</th>}
                           <th className={`${th} text-right`}>{t('pend.')}</th>
                         </Fragment>
+                      )) : (
+                        <Fragment key={i}>
+                          <th className={`${th} text-right bg-gray-50`} title={t('Conditions + Markant + Marketing + Amazon Promotion: what the Customer Groups invoice us')}>{t('Total calc. (Conditions + Marketing)')}</th>
+                          <th className={`${th} text-right bg-gray-50`}>{t('Total cons.')}</th><th className={`${th} text-right bg-gray-50`}>{t('Pending')}</th>
+                        </Fragment>
                       ))}
-                      <th className={`${th} text-right`}>{t('Total calc.')}</th><th className={`${th} text-right`}>{t('Total cons.')}</th><th className={`${th} text-right`}>{t('Pending')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -373,16 +385,19 @@ export default function ConsumedProvisionsView({ fmt, company }: { fmt: Fmt; com
                             <td className={td}>{g.docs.length ? (open[gk] ? <ChevronDown size={13} /> : <ChevronRight size={13} />) : null}</td>
                             <td className={`${td} font-mono`}>{g.code}</td>
                             <td className="py-1.5 px-2 min-w-[160px] font-medium text-gray-900">{g.name || '–'}</td>
-                            {LM_COLS.map(([k]) => (
+                            {[BILLED_COLS, null, OTHER_COLS].map((cols, i) => cols ? cols.map(([k]) => (
                               <Fragment key={k}>
                                 <td className={`${td} text-right font-mono`}>{num(g[k], 2)}</td>
                                 {k !== 'kam' && <td className={`${td} text-right font-mono text-gray-600`}>{g.consumed[k] ? num(g.consumed[k], 2) : '–'}</td>}
                                 <td className={`${td} text-right font-mono`}><Pending v={g[k] - (g.consumed[k] || 0)} /></td>
                               </Fragment>
+                            )) : (
+                              <Fragment key={i}>
+                                <td className={`${td} text-right font-mono font-semibold bg-gray-50`}>{num(billedCalc(g), 2)}</td>
+                                <td className={`${td} text-right font-mono font-semibold bg-gray-50`}>{num(billedCons(g), 2)}</td>
+                                <td className={`${td} text-right font-mono font-semibold bg-gray-50`}><Pending v={billedCalc(g) - billedCons(g)} /></td>
+                              </Fragment>
                             ))}
-                            <td className={`${td} text-right font-mono font-semibold`}>{num(g.total, 2)}</td>
-                            <td className={`${td} text-right font-mono font-semibold`}>{num(g.consumedTotal, 2)}</td>
-                            <td className={`${td} text-right font-mono font-semibold`}><Pending v={g.total - g.consumedTotal} /></td>
                           </tr>
                           {open[gk] && (
                             <tr className="bg-gray-50/70">
@@ -431,16 +446,19 @@ export default function ConsumedProvisionsView({ fmt, company }: { fmt: Fmt; com
                     })}
                     <tr className="border-t border-gray-300 font-semibold">
                       <td /><td className={td}>{t('Total')}</td><td />
-                      {LM_COLS.map(([k]) => (
+                      {[BILLED_COLS, null, OTHER_COLS].map((cols, i) => cols ? cols.map(([k]) => (
                         <Fragment key={k}>
                           <td className={`${td} text-right font-mono`}>{num(d.lmByGroup.reduce((t, g) => t + g[k], 0), 2)}</td>
                           {k !== 'kam' && <td className={`${td} text-right font-mono`}>{num(d.lmByGroup.reduce((t, g) => t + (g.consumed[k] || 0), 0), 2)}</td>}
                           <td className={`${td} text-right font-mono`}><Pending v={d.lmByGroup.reduce((t, g) => t + g[k] - (g.consumed[k] || 0), 0)} /></td>
                         </Fragment>
+                      )) : (
+                        <Fragment key={i}>
+                          <td className={`${td} text-right font-mono bg-gray-50`}>{num(d.lmByGroup.reduce((t, g) => t + billedCalc(g), 0), 2)}</td>
+                          <td className={`${td} text-right font-mono bg-gray-50`}>{num(d.lmByGroup.reduce((t, g) => t + billedCons(g), 0), 2)}</td>
+                          <td className={`${td} text-right font-mono bg-gray-50`}><Pending v={d.lmByGroup.reduce((t, g) => t + billedCalc(g) - billedCons(g), 0)} /></td>
+                        </Fragment>
                       ))}
-                      <td className={`${td} text-right font-mono`}>{num(d.lmByGroup.reduce((t, g) => t + g.total, 0), 2)}</td>
-                      <td className={`${td} text-right font-mono`}>{num(d.lmByGroup.reduce((t, g) => t + g.consumedTotal, 0), 2)}</td>
-                      <td className={`${td} text-right font-mono`}><Pending v={d.lmByGroup.reduce((t, g) => t + g.total - g.consumedTotal, 0)} /></td>
                     </tr>
                   </tbody>
                 </table>
