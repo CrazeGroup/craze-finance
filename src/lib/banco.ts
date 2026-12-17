@@ -431,6 +431,42 @@ export async function bankBalanceBefore(ctx: BcContext, bankNo: string, date: st
   return rows.reduce((t: number, r: any) => t + (Number(r.Amount) || 0), 0);
 }
 
+// Dueños de cada IBAN (17.12.2026): las cuentas bancarias de los proveedores (página 426 publicada como
+// Vendor_Bank_Account_Card) y de los clientes (página 423 Customer_Bank_Account_Card, en cuanto esté publicada: hasta
+// entonces da 404 y no cuenta). Sirve para saber a qué proveedor o cliente va un movimiento por su IBAN, aunque en BC la
+// descripción sea otra. Caché de 1 h por empresa.
+export type IbanOwners = Map<string, { side: 'Customer' | 'Vendor'; no: string }[]>;
+const ownersCache = new Map<string, { at: number; owners: IbanOwners }>();
+export async function ibanOwners(ctx: BcContext, company: string): Promise<IbanOwners> {
+  const hit = ownersCache.get(company);
+  if (hit && Date.now() - hit.at < 3600000) return hit.owners;
+  const read = (service: string, noField: string, side: 'Customer' | 'Vendor') =>
+    bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/${service}`, { $select: `${noField},IBAN` }), ctx.token)
+      .then(rows => rows.map((r: any) => ({ side, no: String(r[noField] || ''), iban: String(r.IBAN || '').replace(/\s/g, '').toUpperCase() })))
+      .catch(() => [] as { side: 'Customer' | 'Vendor'; no: string; iban: string }[]);
+  const rows = (await Promise.all([read('Vendor_Bank_Account_Card', 'Vendor_No', 'Vendor'), read('Customer_Bank_Account_Card', 'Customer_No', 'Customer')])).flat();
+  const owners: IbanOwners = new Map();
+  for (const r of rows) {
+    if (!r.no || r.iban.length < 15) continue;
+    const list = owners.get(r.iban) || [];
+    if (!list.some(x => x.side === r.side && x.no === r.no)) list.push({ side: r.side, no: r.no });
+    owners.set(r.iban, list);
+  }
+  ownersCache.set(company, { at: Date.now(), owners });
+  return owners;
+}
+
+// El dueño del IBAN del movimiento, solo del lado que toca: un pago va a la ficha de un proveedor y un cobro a la de un
+// cliente (VEDES, dm, REWE, Galeria tienen ficha de proveedor y sus cobros van a su cliente); uno solo
+export function ibanOwners2(m: Movement, owners?: IbanOwners) {
+  const list = m.iban && owners?.get(m.iban);
+  return (list || []).filter(o => o.side === (m.amount > 0 ? 'Customer' : 'Vendor'));
+}
+export function ibanOwner(m: Movement, owners?: IbanOwners) {
+  const side = ibanOwners2(m, owners);
+  return side.length === 1 ? side[0] : null;
+}
+
 // Cuadre por saldo: la última fecha del extracto en la que el saldo del banco (al cierre del día) es igual al de BC.
 // Hasta esa fecha todo está registrado en BC, aunque sea con otra fecha, otro importe o agrupado.
 // history: todos los movimientos de BC desde start (incluidos los anulados, que se compensan con su anulación)
@@ -509,8 +545,12 @@ const namedIn = (m: Movement, description: string) => { const d = normName(descr
 
 // Cuentas de cada contrapartida (IBAN o nombre del extracto), aprendidas de los movimientos del extracto ya cuadrados con
 // un apunte cuyo texto lleva su nombre (un primer cuadre sin comprobar contrapartida)
-export function partyChecker(movements: Movement[], matched: Map<number, LedgerEntry[]>): PartyCheck {
+export function partyChecker(movements: Movement[], matched: Map<number, LedgerEntry[]>, owners?: IbanOwners): PartyCheck {
   const accounts = new Map<string, Set<string>>();
+  // El IBAN del movimiento en la ficha bancaria de un proveedor/cliente: esa es su cuenta, desde el primer movimiento
+  for (const m of movements) {
+    for (const o of ibanOwners2(m, owners)) accounts.set(m.iban, (accounts.get(m.iban) || new Set()).add(o.no));
+  }
   for (const m of movements) {
     const es = matched.get(m.idx);
     const k = partyKey(m);
@@ -1077,7 +1117,7 @@ function matchParty(m: Movement, parties: Party[]) {
 // CRAZE IBERIA S.L." no es un cobro de CRAZE GmbH)
 export function suggest(
   movements: Movement[], matched: Map<number, LedgerEntry[]>, bankNo: string, open: OpenEntry[], parties: Party[],
-  history: LedgerEntry[] = [], ownName = '',
+  history: LedgerEntry[] = [], ownName = '', owners?: IbanOwners,
 ): Map<number, Suggestion> {
   const { byIban, byName } = learnRules(movements, matched, bankNo);
   const books = bookings(history, bankNo);
@@ -1170,6 +1210,19 @@ export function suggest(
 
     // Lo registrado antes en la cuenta con un texto parecido
     const hist = fromHistory(m, books, own);
+    // El IBAN es la cuenta bancaria de un proveedor (pago) o cliente (cobro) en su ficha de BC (17.12.2026): ese, salvo
+    // que el histórico encuentre la cuenta por una referencia o una palabra del concepto (Finanzamt: LOHNST → 3730 00 y
+    // no el proveedor 7300000; Bundeskasse: ZOLL 7300184 / EUST 7300185 con el mismo IBAN)
+    // (y salvo que haya histórico y el dueño no tenga ningún apunte en este banco en 12 meses: Finanzamt Karlsruhe-Stadt
+    // tiene el IBAN en la ficha del 7300000, pero sus pagos van al 7300447 o a 3730 00)
+    const owner = ownAccount(m) ? null : ibanOwner(m, owners);
+    const ownerUsed = !!owner && books.some(b => b.balNo === owner.no);
+    if (owner && !(hist && (hist.ref || hist.purposeHit || !ownerUsed))) {
+      const name = partyName.get(`${owner.side}|${owner.no}`) || m.name;
+      const applied = withApply({ ...line(owner.side, owner.no, name), accountName: name });
+      out.set(m.idx, { documentNo, source: 'IBAN', note: [`IBAN ${m.iban} is the bank account of ${owner.side.toLowerCase()} ${owner.no} ${name}`, applied.note].filter(Boolean).join(' · '), lines: applied.lines });
+      continue;
+    }
     if (hist) {
       const b = hist.best;
       const applied = withApply(line(b.balType, b.balNo, b.via || b.description));

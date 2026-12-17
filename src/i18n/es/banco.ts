@@ -44,6 +44,8 @@ const es: Record<string, string> = {
   'Posted in BC together with {n} other movement(s): {amount} on {date}': 'Registrado en BC junto con {n} movimiento(s) más: {amount} el {date}',
   'Posted in BC with {amount} on {date} (difference {diff})': 'Registrado en BC por {amount} el {date} (diferencia {diff})',
   'Posted in BC on {date}': 'Registrado en BC el {date}',
+  'IBAN {iban} is the bank account of vendor {no} {name}': 'El IBAN {iban} es la cuenta bancaria del proveedor {no} {name}',
+  'IBAN {iban} is the bank account of customer {no} {name}': 'El IBAN {iban} es la cuenta bancaria del cliente {no} {name}',
   'Check: what is to post and in the batch explains the whole difference with BC since {date}.': 'Comprobación: lo que hay para registrar y en el lote explica toda la diferencia con BC desde el {date}.',
   'Check: {amount} of the difference with BC since {date} is not explained by the movements to post. Something is missing or matched wrongly: review the doubtful rows.': 'Comprobación: {amount} de la diferencia con BC desde el {date} no lo explican los movimientos para registrar. Falta algo o hay algo mal cuadrado: revisa las filas dudosas.',
   'Doubtful: it could also be {docs}': 'Dudoso: también podría ser {docs}',

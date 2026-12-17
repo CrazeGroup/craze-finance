@@ -3,7 +3,7 @@ import { cookies } from 'next/headers';
 import prisma from '@/lib/prisma';
 import { bcFetchAll, getBcContext, odataUrl } from '@/lib/bcClient';
 import {
-  bankBalanceBefore, balanceCutoff, bankLedgerEntries, glLedgerEntries, cardCatchAll, normName, batchLines, journalByCode, matchBatch, matchLoose, matchMovements, openEntries, partyChecker, parseBankFile, collapseGroups, suggest,
+  bankBalanceBefore, balanceCutoff, bankLedgerEntries, glLedgerEntries, cardCatchAll, normName, batchLines, journalByCode, matchBatch, matchLoose, matchMovements, openEntries, partyChecker, ibanOwners, parseBankFile, collapseGroups, suggest,
   type MovementResult, type Party,
 } from '@/lib/banco';
 
@@ -96,13 +96,15 @@ export async function POST(req: Request) {
     // Para cuadrar, desde 10 días antes del extracto; para sugerir, los últimos 12 meses (o desde el extracto si es anterior)
     const yearAgo = new Date(Date.now() - 365 * 86400000).toISOString().slice(0, 10);
     const start = from < yearAgo ? from : yearAgo;
-    const [history, open, inBatch, customers, vendors, opening] = await Promise.all([
+    const [history, open, inBatch, customers, vendors, opening, owners] = await Promise.all([
       isBank ? bankLedgerEntries(ctx, bankNo, start) : glLedgerEntries(ctx, bankNo, start),
       openEntries(ctx).catch(() => []),
       journal ? batchLines(ctx, journal.id, bankNo, bankType) : Promise.resolve([]),
       prisma.customer.findMany({ where: { companyId }, select: { bcId: true, name: true } }),
       prisma.vendor.findMany({ where: { companyId }, select: { bcId: true, name: true } }),
       isBank ? bankBalanceBefore(ctx, bankNo, start).catch(() => null) : Promise.resolve(null),
+      // IBAN → proveedor/cliente de sus fichas bancarias en BC
+      ibanOwners(ctx, companyId).catch(() => undefined),
     ]);
     const parties: Party[] = [
       ...customers.filter(c => c.bcId).map(c => ({ side: 'Customer' as const, no: c.bcId!, name: c.name })),
@@ -113,7 +115,7 @@ export async function POST(req: Request) {
     // Criterios de "ya está en BC" (17.12.2026, P1–P5): 1º un cuadre sin comprobar contrapartida, solo para aprender a qué
     // cuenta va cada contrapartida (IBAN / nombre); 2º el cuadre de verdad con esa contrapartida (P3) y los candidatos
     // ambiguos apuntados (P4), en orden de confianza (P5): exacto → otra fecha / agrupado → otro importe
-    const party = partyChecker(parsed, matchMovements(parsed, entries));
+    const party = partyChecker(parsed, matchMovements(parsed, entries), owners);
     const info = { weak: new Set<number>(), alternatives: new Map<number, typeof entries>() };
     const matched = matchMovements(parsed, entries, party, info);
     // Lo que BC tiene con otra fecha, céntimos de diferencia o agrupado (misma contrapartida)
@@ -126,7 +128,7 @@ export async function POST(req: Request) {
     const diffs = Array.from(loose.entries()).filter(([, n]) => n.kind === 'amount')
       .map(([i, n]) => ({ date: [parsed[i].date, n.bcDate].sort()[1], diff: n.diff }));
     const cutoff = opening == null ? null : balanceCutoff(parsed, history, opening, start, diffs);
-    const suggestions = suggest(movements, matched, bankNo, open, parties, history, companyId);
+    const suggestions = suggest(movements, matched, bankNo, open, parties, history, companyId, owners);
     const cardDoubt = new Set<number>();
     // Tarjeta: la descripción de cada línea es el texto del extracto ("FREENOW*ED52KT-2 FREE-NOW.COM"), para que el
     // siguiente extracto lo encuentre en el historial (las de antes llevaban "MyTaxi Iberia S.L." o "C.C. Aschen")
