@@ -218,6 +218,7 @@ const es: Record<string, string> = {
   'Clear selection': 'Quitar selección',
   'Confirmed Payment Date in BC: the invoice stays on this date and counts in the balance even when claimed': 'Confirmed Payment Date en BC: la factura se queda en esta fecha y cuenta en el saldo aunque esté reclamada',
   'Payment confirmed': 'Pago confirmado',
+  'Confirmed Payment Date in BC (the line uses it instead of the Due Date)': 'Confirmed Payment Date en BC (la línea la usa en vez del vencimiento)',
   'Consolidated balance in the next 8 weeks': 'Saldo consolidado en las próximas 8 semanas',
   'Balance of each account at the end of each week (Sunday), converted to {currency} with today\'s rates.': 'Saldo de cada cuenta al cierre de cada semana (domingo), pasado a {currency} con los tipos del día.',
   'Claimed invoices are excluded, as in the table.': 'Sin las facturas reclamadas, como en la tabla.',

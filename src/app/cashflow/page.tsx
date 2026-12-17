@@ -1343,6 +1343,15 @@ export default function CashflowPage() {
                               <span className="text-gray-900">{tx(entry.description)}</span>
                               {entry.isGroup && <span className="text-xs text-slate-500">({t('{n} invoices', { n: entry.invoices?.length })})</span>}
                               {entry.isChina && <span className="text-xs text-slate-500" title={(entry.chinaDocs || []).join(', ')}>({t('{n} invoices', { n: entry.chinaDocs?.length || 0 })})</span>}
+                              {!entry.isManual && (entry.invoices || []).some((i: any) => i.confirmedPaymentDate) && (() => {
+                                const confirmed = entry.invoices.filter((i: any) => i.confirmedPaymentDate);
+                                const tip = confirmed.map((i: any) => `${i.bcId}: ${new Date(i.confirmedPaymentDate).toLocaleDateString(locale)}`).join('\n');
+                                return (
+                                  <span className="flex items-center gap-1 bg-green-500/15 text-green-800 font-bold px-1.5 py-0.5 rounded text-[10px] uppercase border border-green-500/30" title={`${t('Confirmed Payment Date in BC (the line uses it instead of the Due Date)')}\n${tip}`}>
+                                    <CalendarCheck size={11} /> {t('Payment confirmed')}{entry.invoices.length > 1 ? ` ${confirmed.length}/${entry.invoices.length}` : ''}
+                                  </span>
+                                );
+                              })()}
                               {claimedInvoices(entry).length > 0 && (() => {
                                 const claimed = claimedInvoices(entry);
                                 const last = claimed.map((i: any) => i.lastReminderDate).sort().pop();
