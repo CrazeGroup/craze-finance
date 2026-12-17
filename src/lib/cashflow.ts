@@ -62,6 +62,8 @@ export async function getCashflow(companyId: string, currency: string, showArchi
   const groupCompanyNames = ['craze group', 'craze toys', 'craze iberia'];
   const validTransferInvoices = transferInvoices.filter(inv => {
     const name = (inv.customer?.name || '').toLowerCase();
+    // Amazon fuera de las líneas automáticas: sus cobros van en las líneas "Amazon" de la API (Update Amazon lines)
+    if (name.includes('amazon')) return false;
     return !groupCompanyNames.some(gc => name.includes(gc));
   });
 
