@@ -38,10 +38,12 @@ export type MovementResult = Movement & {
   byBalance?: boolean;
   // Cuadrado con BC por contrapartida con otra fecha, otro importe o agrupado con otros movimientos (matchLoose)
   loose?: LooseNote;
+  // Cuadrado con un apunte de BC, pero había otros igual de buenos (P4, 17.12.2026): se enseñan para revisarlo
+  alternatives?: { docNo: string; date: string; description: string; balNo: string; amount: number }[];
 };
 export type OpenEntry = { side: 'Customer' | 'Vendor'; no: string; name: string; docType: string; docNo: string; extDocNo: string; remaining: number };
 export type Party = { side: 'Customer' | 'Vendor'; no: string; name: string };
-export type BatchLine = { date: string; bankAmount: number; docNo: string; description: string };
+export type BatchLine = { date: string; bankAmount: number; docNo: string; description: string; account?: string };
 
 const WINDOW_DAYS = 7;
 const cents = (v: number) => Math.round(v * 100);
@@ -432,7 +434,10 @@ export async function bankBalanceBefore(ctx: BcContext, bankNo: string, date: st
 // Cuadre por saldo: la última fecha del extracto en la que el saldo del banco (al cierre del día) es igual al de BC.
 // Hasta esa fecha todo está registrado en BC, aunque sea con otra fecha, otro importe o agrupado.
 // history: todos los movimientos de BC desde start (incluidos los anulados, que se compensan con su anulación)
-export function balanceCutoff(movements: Movement[], history: LedgerEntry[], opening: number, start: string) {
+// diffs (P1, 17.12.2026): diferencias de importe de movimientos ya cuadrados con BC (Westhive 7.398,36 en BC vs 7.398,37
+// en el banco): se suman al saldo de BC desde su fecha, así unos céntimos no dejan sin corte meses de extracto (con
+// Acrevis CHF, 0,02 de bexio el 24.06.2025 dejó el corte ahí 18 meses).
+export function balanceCutoff(movements: Movement[], history: LedgerEntry[], opening: number, start: string, diffs: { date: string; diff: number }[] = []) {
   const withBal = movements.filter(m => m.balance != null && !m.pending);
   if (!withBal.length) return null;
   // Orden cronológico (los extractos suelen venir del más nuevo al más antiguo)
@@ -441,11 +446,24 @@ export function balanceCutoff(movements: Movement[], history: LedgerEntry[], ope
   for (const m of chrono) eod.set(m.date, m.balance!);
   const sorted = [...history].sort((a, b) => a.date.localeCompare(b.date));
   const bcAt = (d: string) => r2(opening + sorted.filter(e => e.date <= d).reduce((t, e) => t + e.amount, 0));
+  const diffAt = (d: string) => r2(diffs.filter(x => x.date <= d).reduce((t, x) => t + x.diff, 0));
   const dates = Array.from(eod.keys()).filter(d => d >= start).sort().reverse();
   if (!dates.length) return null;
-  const last = { date: dates[0], bank: r2(eod.get(dates[0])!), bc: bcAt(dates[0]) };
-  const until = dates.find(d => cents(eod.get(d)!) === cents(bcAt(d)));
-  return { until: until || '', balance: until ? r2(eod.get(until)!) : 0, last };
+  const last = { date: dates[0], bank: r2(eod.get(dates[0])!), bc: bcAt(dates[0]), diffs: diffAt(dates[0]) };
+  // Diferencia ajustada = extracto − BC + diferencias de importe ya conocidas (diff = BC − banco de cada una)
+  // Vale el saldo directo o el ajustado: un cuadre por importe aproximado puede ser una casualidad (B080 EUR: 0,02 que en
+  // realidad no era diferencia, y el saldo directo sí cuadraba el 12.11.2026)
+  const rawAt = (d: string) => r2(eod.get(d)! - bcAt(d));
+  const until = dates.find(d => cents(rawAt(d)) === 0 || cents(rawAt(d) + diffAt(d)) === 0);
+  const adjusted = !!until && cents(rawAt(until)) !== 0;
+  const gapAt = (d: string) => r2(rawAt(d) + (adjusted || !until ? diffAt(d) : 0));
+  // Punto de partida de la comprobación final (P2): el corte, o el día anterior al primer movimiento del extracto
+  const first = chrono.find(m => m.date >= start);
+  const before = first ? new Date(Date.parse(first.date) - 86400000).toISOString().slice(0, 10) : '';
+  const base = until
+    ? { date: until, gap: 0 }
+    : first ? { date: before, gap: r2(first.balance! - first.amount - bcAt(before) + diffAt(before)) } : null;
+  return { until: until || '', balance: until ? r2(eod.get(until)!) : 0, last, base, lastGap: gapAt(dates[0]) };
 }
 
 export async function openEntries(ctx: BcContext): Promise<OpenEntry[]> {
@@ -472,25 +490,75 @@ export async function batchLines(ctx: BcContext, journalId: string, bankNo: stri
   return rows.map((r: any) => {
     const amount = Number(r.amount) || 0;
     const isBankAccount = (r.accountType === bankType || (bankType === 'G/L Account' && r.accountType === 'G_L_Account')) && r.accountNumber === bankNo;
-    return { date: r.postingDate, bankAmount: isBankAccount ? amount : -amount, docNo: String(r.documentNumber || ''), description: String(r.description || '') };
+    // La contrapartida de la línea (proveedor, cliente o cuenta): la otra cuenta de la línea
+    const account = String((isBankAccount ? r.balancingAccountNumber : r.accountNumber) || '');
+    return { date: r.postingDate, bankAmount: isBankAccount ? amount : -amount, docNo: String(r.documentNumber || ''), description: String(r.description || ''), account };
   });
 }
 
 // ---------- Cuadre ----------
 
-// Devuelve, por movimiento, los movimientos de banco con los que cuadra
-export function matchMovements(movements: Movement[], entries: LedgerEntry[]) {
+// ---------- Contrapartida (P3, 17.12.2026) ----------
+// ¿Es este apunte de BC de la contrapartida del movimiento? 'yes' = su nombre está en la descripción de BC o el apunte
+// va a una cuenta a la que ya se registró esa contrapartida; 'no' = sabemos a qué cuenta(s) va y este apunte va a otra;
+// 'unknown' = no se sabe. Ordena los candidatos (yes → unknown → no); no excluye ninguno.
+export type PartyCheck = { entry: (m: Movement, e: LedgerEntry) => 'yes' | 'no' | 'unknown'; account: (m: Movement, account: string) => 'yes' | 'no' | 'unknown' };
+const partyKey = (m: Movement) => m.iban || (m.name ? `n:${normName(m.name)}` : '');
+const nameWords = (m: Movement) => normName(m.name || m.purpose.substring(0, 60)).split(' ').filter(w => w.length >= 4 && !GENERIC.has(w) && !PLACES.has(w));
+const namedIn = (m: Movement, description: string) => { const d = normName(description); return nameWords(m).some(w => d.includes(w)); };
+
+// Cuentas de cada contrapartida (IBAN o nombre del extracto), aprendidas de los movimientos del extracto ya cuadrados con
+// un apunte cuyo texto lleva su nombre (un primer cuadre sin comprobar contrapartida)
+export function partyChecker(movements: Movement[], matched: Map<number, LedgerEntry[]>): PartyCheck {
+  const accounts = new Map<string, Set<string>>();
+  for (const m of movements) {
+    const es = matched.get(m.idx);
+    const k = partyKey(m);
+    if (!k || !es || es.length !== 1 || !es[0].balNo || !namedIn(m, es[0].description)) continue;
+    accounts.set(k, (accounts.get(k) || new Set()).add(es[0].balNo));
+  }
+  const account = (m: Movement, acc: string) => {
+    const known = accounts.get(partyKey(m));
+    if (!known || !acc) return 'unknown' as const;
+    return known.has(acc) ? 'yes' as const : 'no' as const;
+  };
+  return {
+    account,
+    entry: (m, e) => (namedIn(m, e.description) ? 'yes' : account(m, e.balNo)),
+  };
+}
+
+export type MatchInfo = { weak: Set<number>; alternatives: Map<number, LedgerEntry[]> };
+
+// Devuelve, por movimiento, los movimientos de banco con los que cuadra. Con party (P3): un apunte de otra contrapartida
+// no vale y, si alguno es de la contrapartida, solo esos; con varios candidatos igual de buenos sin saber la
+// contrapartida se apunta en info.alternatives (P4) y el cuadre queda como débil (info.weak)
+export function matchMovements(movements: Movement[], entries: LedgerEntry[], party?: PartyCheck, info?: MatchInfo) {
   const used = new Set<number>();
   const result = new Map<number, LedgerEntry[]>();
   const dist = (m: Movement, d: string) => Math.min(days(m.date, d), m.valueDate ? days(m.valueDate, d) : Infinity);
 
-  // Asigna a cada movimiento el candidato más cercano en fecha que siga libre
+  // Asigna a cada movimiento el candidato más cercano en fecha que siga libre. Con party: fuera los de otra contrapartida,
+  // los de la contrapartida primero, y si hay otro candidato sin contrapartida conocida a la misma distancia, ambiguo
   const assign = (candidates: { m: Movement; es: LedgerEntry[]; d: number }[]) => {
-    candidates.sort((a, b) => a.d - b.d || a.es[0].entryNo - b.es[0].entryNo);
-    for (const { m, es } of candidates) {
+    const check = (m: Movement, es: LedgerEntry[]) => (party && es.length === 1 ? party.entry(m, es[0]) : 'unknown');
+    // P3 como preferencia, no como requisito (17.12.2026): una misma contrapartida va de verdad a varias cuentas (ALDI y
+    // REWE con un cliente por sociedad, Finanzamt a varias cuentas, las comisiones de −59,50 de las transferencias a Magic
+    // Rainbow registradas al 7300277 Sparkasse Karlsruhe), así que primero los apuntes de la contrapartida, luego los de
+    // contrapartida desconocida y al final los de otra cuenta
+    const rank = { yes: 0, unknown: 1, no: 2 } as const;
+    const list = candidates.map(c => ({ ...c, p: check(c.m, c.es) }));
+    list.sort((a, b) => rank[a.p] - rank[b.p] || a.d - b.d || a.es[0].entryNo - b.es[0].entryNo);
+    for (const { m, es, d, p } of list) {
       if (result.has(m.idx) || es.some(e => used.has(e.entryNo))) continue;
       result.set(m.idx, es);
       es.forEach(e => used.add(e.entryNo));
+      if (p === 'no') { info?.weak.add(m.idx); continue; }
+      if (p !== 'yes' && info) {
+        info.weak.add(m.idx);
+        const others = list.filter(o => o.m.idx === m.idx && o.es !== es && o.p === p && o.d === d && !o.es.some(e => used.has(e.entryNo))).flatMap(o => o.es);
+        if (others.length) info.alternatives.set(m.idx, others);
+      }
     }
   };
   const docs = new Map<string, LedgerEntry[]>();
@@ -553,6 +621,7 @@ export function matchMovements(movements: Movement[], entries: LedgerEntry[]) {
       if (found) {
         result.set(m.idx, found);
         found.forEach(e => used.add(e.entryNo));
+        info?.weak.add(m.idx);
         break;
       }
     }
@@ -589,11 +658,11 @@ export function matchMovements(movements: Movement[], entries: LedgerEntry[]) {
 // = 660,80, Handelsregisteramt 29 días antes…). Rellena `result` y devuelve, por movimiento, en qué difiere de BC.
 const LOOSE_DAYS = 31;
 export type LooseNote = { kind: 'date' | 'amount' | 'group'; bcAmount: number; bcDate: string; diff: number; others: number };
-export function matchLoose(movements: Movement[], entries: LedgerEntry[], result: Map<number, LedgerEntry[]>) {
+export function matchLoose(movements: Movement[], entries: LedgerEntry[], result: Map<number, LedgerEntry[]>, party?: PartyCheck) {
   const notes = new Map<number, LooseNote>();
   const used = new Set(Array.from(result.values()).flat().map(e => e.entryNo));
-  const words = (m: Movement) => normName(m.name || m.purpose.substring(0, 60)).split(' ').filter(w => w.length >= 4 && !GENERIC.has(w) && !PLACES.has(w));
-  const ofParty = (m: Movement, e: LedgerEntry) => { const d = normName(e.description); return words(m).some(w => d.includes(w)); };
+  // Misma contrapartida: el nombre en la descripción de BC o la cuenta a la que ya se le registra (P3)
+  const ofParty = (m: Movement, e: LedgerEntry) => (party ? party.entry(m, e) === 'yes' : namedIn(m, e.description));
   // (el detalle de un colectivo cuyo total ya cuadra no cuenta)
   const pending = () => movements.filter(m => !result.has(m.idx) && (m.group == null || !result.has(m.group)));
   const free = () => entries.filter(e => !used.has(e.entryNo));
@@ -695,12 +764,16 @@ function subsetWithSum(group: LedgerEntry[], target: number): LedgerEntry[] | nu
 }
 
 // Movimientos sin registrar que ya están en el lote (mismo importe, ±7 días)
-export function matchBatch(movements: Movement[], lines: BatchLine[]) {
+export function matchBatch(movements: Movement[], lines: BatchLine[], party?: PartyCheck) {
   const used = new Set<number>();
   const result = new Map<number, BatchLine>();
   for (const m of movements) {
-    const i = lines.findIndex((l, j) => !used.has(j) && cents(l.bankAmount) === cents(m.amount) && days(l.date, m.date) <= WINDOW_DAYS);
-    if (i >= 0) { used.add(i); result.set(m.idx, lines[i]); }
+    // Con party (P3): primero la línea de la contrapartida, luego las desconocidas, al final las de otra cuenta
+    const rank = { yes: 0, unknown: 1, no: 2 } as const;
+    const cands = lines.map((l, j) => ({ l, j, p: party && l.account ? party.account(m, l.account) : 'unknown' as const }))
+      .filter(c => !used.has(c.j) && cents(c.l.bankAmount) === cents(m.amount) && days(c.l.date, m.date) <= WINDOW_DAYS)
+      .sort((a, b) => rank[a.p] - rank[b.p] || days(a.l.date, m.date) - days(b.l.date, m.date));
+    if (cands.length) { used.add(cands[0].j); result.set(m.idx, cands[0].l); }
   }
   return result;
 }

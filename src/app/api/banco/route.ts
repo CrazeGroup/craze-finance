@@ -3,7 +3,7 @@ import { cookies } from 'next/headers';
 import prisma from '@/lib/prisma';
 import { bcFetchAll, getBcContext, odataUrl } from '@/lib/bcClient';
 import {
-  bankBalanceBefore, balanceCutoff, bankLedgerEntries, glLedgerEntries, cardCatchAll, normName, batchLines, journalByCode, matchBatch, matchLoose, matchMovements, openEntries, parseBankFile, collapseGroups, suggest,
+  bankBalanceBefore, balanceCutoff, bankLedgerEntries, glLedgerEntries, cardCatchAll, normName, batchLines, journalByCode, matchBatch, matchLoose, matchMovements, openEntries, partyChecker, parseBankFile, collapseGroups, suggest,
   type MovementResult, type Party,
 } from '@/lib/banco';
 
@@ -104,20 +104,28 @@ export async function POST(req: Request) {
       prisma.vendor.findMany({ where: { companyId }, select: { bcId: true, name: true } }),
       isBank ? bankBalanceBefore(ctx, bankNo, start).catch(() => null) : Promise.resolve(null),
     ]);
-    // Si el extracto trae saldo: hasta la última fecha en que el saldo de BC es igual, no hay nada que registrar
-    const cutoff = opening == null ? null : balanceCutoff(parsed, history, opening, start);
     const parties: Party[] = [
       ...customers.filter(c => c.bcId).map(c => ({ side: 'Customer' as const, no: c.bcId!, name: c.name })),
       ...vendors.filter(v => v.bcId).map(v => ({ side: 'Vendor' as const, no: v.bcId!, name: v.name })),
     ];
 
     const entries = history.filter(e => !e.reversed && e.date >= from);
-    const matched = matchMovements(parsed, entries);
+    // Criterios de "ya está en BC" (17.12.2026, P1–P5): 1º un cuadre sin comprobar contrapartida, solo para aprender a qué
+    // cuenta va cada contrapartida (IBAN / nombre); 2º el cuadre de verdad con esa contrapartida (P3) y los candidatos
+    // ambiguos apuntados (P4), en orden de confianza (P5): exacto → otra fecha / agrupado → otro importe
+    const party = partyChecker(parsed, matchMovements(parsed, entries));
+    const info = { weak: new Set<number>(), alternatives: new Map<number, typeof entries>() };
+    const matched = matchMovements(parsed, entries, party, info);
     // Lo que BC tiene con otra fecha, céntimos de diferencia o agrupado (misma contrapartida)
-    const loose = matchLoose(parsed, entries, matched);
+    const loose = matchLoose(parsed, entries, matched, party);
     const movements = collapseGroups(parsed, matched);
     const unposted = movements.filter(m => !matched.has(m.idx));
-    const batched = matchBatch(unposted, inBatch);
+    const batched = matchBatch(unposted, inBatch, party);
+    // P1: con saldo en el extracto, hasta la última fecha en que el saldo de BC (más las diferencias de importe ya
+    // conocidas) es igual, no hay nada que registrar
+    const diffs = Array.from(loose.entries()).filter(([, n]) => n.kind === 'amount')
+      .map(([i, n]) => ({ date: [parsed[i].date, n.bcDate].sort()[1], diff: n.diff }));
+    const cutoff = opening == null ? null : balanceCutoff(parsed, history, opening, start, diffs);
     const suggestions = suggest(movements, matched, bankNo, open, parties, history, companyId);
     const cardDoubt = new Set<number>();
     // Tarjeta: la descripción de cada línea es el texto del extracto ("FREENOW*ED52KT-2 FREE-NOW.COM"), para que el
@@ -204,7 +212,13 @@ export async function POST(req: Request) {
 
     const results: MovementResult[] = movements.map(m => {
       const es = matched.get(m.idx);
-      if (es) return { ...m, status: 'posted', matched: es.map(e => ({ docNo: e.docNo, date: e.date, description: e.description, balType: e.balType, balNo: e.balNo, amount: e.amount })), suggestion: null, ...(loose.has(m.idx) ? { loose: loose.get(m.idx) } : {}) };
+      const alt = info.alternatives.get(m.idx);
+      if (es) return {
+        ...m, status: 'posted', matched: es.map(e => ({ docNo: e.docNo, date: e.date, description: e.description, balType: e.balType, balNo: e.balNo, amount: e.amount })), suggestion: null,
+        ...(loose.has(m.idx) ? { loose: loose.get(m.idx) } : {}),
+        // P4: otro apunte igual de bueno y sin saber la contrapartida. Si el saldo cuadra después, da igual cuál sea
+        ...(alt && !(cutoff?.until && m.date <= cutoff.until) ? { alternatives: alt.map(e => ({ docNo: e.docNo, date: e.date, description: e.description, balNo: e.balNo, amount: e.amount })), doubtful: true } : {}),
+      };
       const b = batched.get(m.idx);
       if (b) return { ...m, status: 'batch', matched: [{ docNo: b.docNo, date: b.date, description: b.description, balType: '', balNo: '', amount: b.bankAmount }], suggestion: null };
       if (cutoff?.until && m.date <= cutoff.until) return { ...m, status: 'posted', matched: [], suggestion: null, byBalance: true };
@@ -231,8 +245,20 @@ export async function POST(req: Request) {
       else if (words.length && !words.some(w => String(acc).toLowerCase().includes(w))) warning = `The card statement is for ${holder} (card …${fileAccount.slice(5)}), but ${bankNo} is ${acc}.`;
     }
 
+    // P2: lo que queda para registrar (+ lo que está en el lote, − los apuntes de BC sin movimiento) desde el corte tiene que
+    // explicar la diferencia de saldo entre el extracto y BC; si no, se avisa de cuánto falta por explicar
+    let check: { from: string; gap: number; explained: number; residual: number } | null = null;
+    if (cutoff?.base) {
+      const after = (d: string) => d > cutoff.base!.date && d <= cutoff.last.date;
+      const used2 = new Set(Array.from(matched.values()).flat().map(e => e.entryNo));
+      const explained = results.filter(r => r.status !== 'posted' && after(r.date)).reduce((t, r) => t + r.amount, 0)
+        - history.filter(e => !e.reversed && !used2.has(e.entryNo) && after(e.date)).reduce((t, e) => t + e.amount, 0);
+      const gap = cutoff.lastGap - cutoff.base.gap;
+      check = { from: cutoff.base.date, gap: Math.round(gap * 100) / 100, explained: Math.round(explained * 100) / 100, residual: Math.round((gap - explained) * 100) / 100 };
+    }
+
     return NextResponse.json({
-      bankNo, resolvedFrom, bankType, card: movements[0].account.startsWith('CARD:') ? movements[0].account.slice(5) : '', journalCode: journal?.code || '', from, warning, cutoff, entries: entries.length, movements: results,
+      bankNo, resolvedFrom, check, bankType, card: movements[0].account.startsWith('CARD:') ? movements[0].account.slice(5) : '', journalCode: journal?.code || '', from, warning, cutoff, entries: entries.length, movements: results,
       held: held.map(m => ({ date: m.date, valueDate: m.valueDate, name: m.name, purpose: m.purpose, amount: m.amount })),
     });
   } catch (error: any) {

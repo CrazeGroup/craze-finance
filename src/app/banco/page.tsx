@@ -82,7 +82,7 @@ export default function BancoPage() {
   const [journalCode, setJournalCode] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [rows, setRows] = useState<Row[]>([]);
-  const [info, setInfo] = useState<{ warning: string; entries: number; from: string; cutoff: { until: string; balance: number; last: { date: string; bank: number; bc: number } } | null; held: { date: string; valueDate: string; name: string; purpose: string; amount: number }[] } | null>(null);
+  const [info, setInfo] = useState<{ warning: string; entries: number; from: string; cutoff: { until: string; balance: number; last: { date: string; bank: number; bc: number } } | null; check: { from: string; gap: number; explained: number; residual: number } | null; held: { date: string; valueDate: string; name: string; purpose: string; amount: number }[] } | null>(null);
   const [filter, setFilter] = useState<Filter>('new');
   const [loading, setLoading] = useState('');
   const [error, setError] = useState('');
@@ -158,7 +158,7 @@ export default function BancoPage() {
       if (!res.ok) throw new Error(d.error || t('Error analysing the statement'));
       // Extracto de tarjeta con el banco elegido: el servidor usa la cuenta y el lote de la tarjeta
       if (d.resolvedFrom && d.bankNo) { setBankNo(d.bankNo); if (d.journalCode) setJournalCode(d.journalCode); }
-      setInfo({ warning: d.resolvedFrom ? t('Card statement: analysed against the card account {acc} (batch {batch}) instead of {bank}.', { acc: d.bankNo, batch: d.journalCode, bank: d.resolvedFrom }) : d.warning, entries: d.entries, from: d.from, cutoff: d.cutoff || null, held: d.held || [] });
+      setInfo({ warning: d.resolvedFrom ? t('Card statement: analysed against the card account {acc} (batch {batch}) instead of {bank}.', { acc: d.bankNo, batch: d.journalCode, bank: d.resolvedFrom }) : d.warning, entries: d.entries, from: d.from, cutoff: d.cutoff || null, check: d.check || null, held: d.held || [] });
       setAmazonInfo(d.amazon || null);
       // Oldest first, as in BC, so the batch's Document Nos. follow the dates (feedback 11.12.2026).
       // Statements listed newest first (Sparkasse CSV) are reversed first, so the order within a day stays chronological too.
@@ -326,6 +326,9 @@ export default function BancoPage() {
                 {info?.cutoff && info.cutoff.last.date !== info.cutoff.until && (
                   <span className="text-amber-700"> {t('On {date}: statement {bank}, BC {bc} (diff. {diff}).', { date: fdate(info.cutoff.last.date), bank: fmt(info.cutoff.last.bank), bc: fmt(info.cutoff.last.bc), diff: fmt(info.cutoff.last.bank - info.cutoff.last.bc) })}</span>
                 )}
+                {info?.check && (Math.abs(info.check.residual) < 0.005
+                  ? <span className="text-emerald-700"> {t('Check: what is to post and in the batch explains the whole difference with BC since {date}.', { date: fdate(info.check.from) })}</span>
+                  : <span className="font-semibold text-red-700"> {t('Check: {amount} of the difference with BC since {date} is not explained by the movements to post. Something is missing or matched wrongly: review the doubtful rows.', { amount: fmt(info.check.residual), date: fdate(info.check.from) })}</span>)}
                 {rows.some(r => r.loose?.kind === 'amount') && (
                   <span className="text-gray-600"> {t('Movements posted in BC with another amount: {diff} difference in total.', { diff: fmt(rows.reduce((t2, r) => t2 + (r.loose?.kind === 'amount' ? r.loose.diff : 0), 0)) })}</span>
                 )}
@@ -374,6 +377,9 @@ export default function BancoPage() {
                                   ? t('Posted in BC with {amount} on {date} (difference {diff})', { amount: fmt(r.loose.bcAmount), date: fdate(r.loose.bcDate), diff: fmt(r.loose.diff) })
                                   : t('Posted in BC on {date}', { date: fdate(r.loose.bcDate) })}</p>
                             )}
+                            {r.alternatives?.length ? (
+                              <p className="text-amber-700 font-semibold">{t('Doubtful: it could also be {docs}', { docs: r.alternatives.map(e => `${e.docNo} ${fdate(e.date)}${e.balNo ? ` ${e.balNo}` : ''} ${e.description.slice(0, 40)}`).join(' · ') })}</p>
+                            ) : null}
                             {r.matched.map((e, i) => (
                               <p key={i}>{e.docNo} · {fdate(e.date)} · {e.balType ? `${e.balType} ${e.balNo} · ` : ''}{e.description}{r.matched.length > 1 ? ` · ${fmt(e.amount)}` : ''}</p>
                             ))}
