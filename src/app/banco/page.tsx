@@ -424,6 +424,18 @@ export default function BancoPage() {
   );
 }
 
+// Cliente o proveedor elegido a mano: su nombre delante de la descripción, en lugar del de la cuenta anterior (en los
+// movimientos de banco solo se ve la descripción; feedback de Jordi Osorio, 21.12.2026)
+function withParty(l: SuggestedLine, no: string, names: Record<string, string>) {
+  if (l.accountType !== 'Customer' && l.accountType !== 'Vendor') return l.description;
+  const name = names[`${l.accountType}|${no.trim()}`];
+  if (!name) return l.description;
+  const old = names[`${l.accountType}|${l.accountNo.trim()}`] || l.accountName;
+  let rest = l.description.trim();
+  for (const n of [old, name]) if (n && rest.toLowerCase().startsWith(n.toLowerCase())) rest = rest.slice(n.length).trim();
+  return `${name} ${rest}`.trim().substring(0, 100);
+}
+
 function LinesEditor({ row, bankNo, file, input, names, lists, setLine, setDoc, addLine, removeLine, replaceLine }: {
   row: Row; bankNo: string; file: File | null; input: string; names: Record<string, string>; lists: Record<string, [string, string][]>; setLine: (i: number, patch: Partial<SuggestedLine>) => void; setDoc: (v: string) => void;
   addLine: () => void; removeLine: (i: number) => void; replaceLine: (i: number, lines: SuggestedLine[]) => void;
@@ -440,7 +452,7 @@ function LinesEditor({ row, bankNo, file, input, names, lists, setLine, setDoc, 
             <option value="">—</option>
             {TYPES.map(o => <option key={o.value} value={o.value}>{t(o.label)}</option>)}
           </select>
-          <AccountPicker value={l.accountNo} options={lists[l.accountType] || []} onChange={no => setLine(i, { accountNo: no, accountName: '' })}
+          <AccountPicker value={l.accountNo} options={lists[l.accountType] || []} onChange={no => setLine(i, { accountNo: no, accountName: '', description: withParty(l, no, names) })}
             className={`${input} w-32 ${!l.accountNo.trim() ? 'border-red-300' : ''}`} />
           {(() => {
             const key = `${l.accountType}|${l.accountNo.trim()}`;

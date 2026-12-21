@@ -1240,14 +1240,18 @@ export function suggest(
     }
     out.set(m.idx, { documentNo, source: '', note: 'No suggestion: enter the account', lines: [line('', '', `${m.name} ${m.purpose}`.trim())] });
   }
-  // En las líneas de cliente o proveedor el nombre ya está en la cuenta: la descripción no lo repite ("ALDI TURNHOUT N.V.
-  // CRZ-SI26-03349" → "CRZ-SI26-03349"); si no queda nada, la factura que liquida o el concepto del banco
+  // En las líneas de cliente o proveedor la descripción es el nombre de la cuenta (una vez, el de BC) y detrás la factura
+  // que liquida o el concepto del banco: "REWE - Zentral GmbH /Avis 0007571543 vom 14.12.2026". En los movimientos de
+  // banco solo se ve la descripción y sin el nombre no se encontraba buscando por cliente (feedback de Jordi Osorio,
+  // 21.12.2026; deshace el cambio del 04.11.2026 que lo quitaba)
   for (const [idx, sug] of out) {
     const m = movements.find(x => x.idx === idx)!;
     for (const l of sug.lines) {
       if (l.accountType !== 'Customer' && l.accountType !== 'Vendor') continue;
       const own = partyName.get(`${l.accountType}|${l.accountNo}`) || '';
-      l.description = (withoutName(l.description, [l.accountName, own, m.name]) || l.appliesToDocNo || m.purpose || l.description).substring(0, 100);
+      const rest = withoutName(l.description, [l.accountName, own, m.name]) || l.appliesToDocNo || m.purpose || '';
+      const name = (own || l.accountName).trim();
+      l.description = (name ? `${name} ${withoutName(rest, [name])}` : rest || l.description).trim().substring(0, 100);
     }
   }
   return out;
