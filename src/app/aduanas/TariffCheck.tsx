@@ -11,7 +11,7 @@ export type Position = {
 };
 export type Item = {
   no: string; description: string; qty: number; parent?: string; inInvoice: boolean; display: boolean;
-  bcTariff: string; bcRate: number | null; via: 'artikel' | 'unica' | 'descripcion' | ''; score?: number;
+  bcTariff: string; bcRate: number | null; via: 'artikel' | 'unica' | 'descripcion' | 'display' | ''; score?: number;
   status: 'ok' | 'ok8' | 'distinto' | 'sin_codigo' | 'sin_ficha';
   note?: string; accepted?: string;
 };
@@ -34,7 +34,7 @@ export const STATUS: Record<Item['status'], { label: string; cls: string }> = {
   sin_ficha: { label: 'Not in BC', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
 };
 // Etiquetas en inglés; se traducen al mostrarlas con t()
-const VIA: Record<Item['via'], string> = { artikel: 'Artikel Nr.', unica: 'only position', descripcion: 'description', '': '' };
+const VIA: Record<Item['via'], string> = { artikel: 'Artikel Nr.', unica: 'only position', descripcion: 'description', display: 'with its display', '': '' };
 
 // Códigos arancelarios de una declaración frente al Tariff No. de los artículos de su factura de China (N380)
 export default function TariffCheck({ orders, positions }: { orders: string[]; positions: Position[] }) {

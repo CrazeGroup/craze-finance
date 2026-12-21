@@ -356,7 +356,7 @@ export async function createInvoices(ctx: BcContext, input: CreateInput, cfg: Cu
 
 export type TariffItem = {
   no: string; description: string; qty: number; parent?: string; inInvoice: boolean; display: boolean;
-  bcTariff: string; bcRate: number | null; via: 'artikel' | 'unica' | 'descripcion' | ''; score?: number;
+  bcTariff: string; bcRate: number | null; via: 'artikel' | 'unica' | 'descripcion' | 'display' | ''; score?: number;
   status: 'ok' | 'ok8' | 'distinto' | 'sin_codigo' | 'sin_ficha';
   note?: string;
   // Diferencia aceptada automáticamente (p. ej. display declarado como packaging)
@@ -543,6 +543,18 @@ export async function checkTariffs(ctx: BcContext, orders: string[], positions: 
       if (score > best.score) best = { pos: p.pos, score };
     }
     if (best.score >= 0.5) assigned.set(c.no, { pos: best.pos, via: 'descripcion', score: Math.round(best.score * 100) / 100 });
+  }
+  // 4) El packaging de un display (el FSDU vacío, componente de su BOM) no tiene posición propia: aduanas lo declara con el
+  // display (el FSDU solo, código de packaging) y el contenido en sus posiciones. Va a la posición de su display cuando
+  // es packaging (descripción) o su Tariff No. es el de esa posición
+  for (const c of candidates.values()) {
+    if (assigned.has(c.no) || !c.parent) continue;
+    const pa = assigned.get(c.parent);
+    const p = pa && posBy.get(pa.pos);
+    if (!p) continue;
+    const bc = bcCode(cards.get(c.no)?.tariffNo).split('/')[0];
+    const packaging = cardTexts(c.no).some(x => /packaging|verpackung|empty display|leerdisplay|\bleer\b|embalaje/i.test(x));
+    if (packaging || (bc && (p.tariff === bc || p.tariff.startsWith(bc) || bc.startsWith(p.tariff)))) assigned.set(c.no, { pos: p.pos, via: 'display' });
   }
 
   const figures = figureTariffs(positions);
