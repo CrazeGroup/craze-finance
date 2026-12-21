@@ -573,3 +573,27 @@ export async function checkTariffs(ctx: BcContext, orders: string[], positions: 
   }
   return { invoices, positions: result, unassigned, warnings };
 }
+
+// Página (desde 1) donde empieza la posición N en el PDF, para abrirlo ahí (#page=N). Se busca en la parte "Beleg für
+// den Beteiligten" (descripción, Artikel Nr., Positionsbefund); sin Beleg, en el formato DHL, M+F o en el Bescheid.
+// null si no se encuentra (PDF sin texto, otro formato)
+export async function customsPositionPage(data: Uint8Array, pos: number): Promise<number | null> {
+  const pdf = await getDocumentProxy(data);
+  const { text } = await extractText(pdf, { mergePages: false });
+  const pages = (text as string[]).map(p => p.replace(/\s+/g, ' '));
+  const n = `${pos}(?!\\d)`;
+  const find = (from: number, res: RegExp[]) => {
+    for (const re of res) for (let i = from; i < pages.length; i++) if (re.test(pages[i])) return i + 1;
+    return null;
+  };
+  const beleg = pages.findIndex(p => p.includes('Beleg für den Beteiligten'));
+  if (beleg >= 0) {
+    const page = find(beleg, [new RegExp(`festgesetzt \\(.?\\) Position ${n}`), new RegExp(`(?<!zu )Position ${n}`)]);
+    if (page) return page;
+  }
+  return find(0, [
+    new RegExp(`Position ${n} von \\d+`),
+    new RegExp(`Position ${n} Erledigung`),
+    new RegExp(`Position ${n} Berechnungsgrundlage`),
+  ]);
+}

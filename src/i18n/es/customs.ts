@@ -155,5 +155,6 @@ const es: Record<string, string> = {
   "Cancel": "Cancelar",
   "Several separated by commas. Empty = what the PDF says is used. With the China invoice its items are compared even if the PDF has no positions.": "Varios separados por comas. Vacíos = se usa lo que trae el PDF. Con la factura de China se comparan sus artículos aunque el PDF no traiga las posiciones.",
   "No declarations.": "No hay declaraciones.",
+  "Open the PDF at position {n}": "Abrir el PDF en la posición {n}",
 };
 export default es;

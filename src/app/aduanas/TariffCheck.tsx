@@ -1,7 +1,7 @@
 'use client';
 
 import { Fragment, useEffect, useState } from 'react';
-import { AlertCircle, Ban, CheckCheck, ChevronDown, ChevronRight, MessageSquare, RefreshCw, Undo2 } from 'lucide-react';
+import { AlertCircle, Ban, CheckCheck, ChevronDown, ChevronRight, FileText, MessageSquare, RefreshCw, Undo2 } from 'lucide-react';
 import { useT } from '@/contexts/LanguageContext';
 
 export type Position = {
@@ -115,7 +115,8 @@ export type LineActions = {
 export const noteKey = (atc: string, pos: number | null, no: string) => `${atc}|${pos ?? 'u'}|${no}`;
 
 // Posiciones de una declaración con los artículos asignados y su Tariff No. en BC
-export function TariffTable({ data, actions }: { data: Check; actions?: LineActions }) {
+// pdfHref: enlace al PDF de la declaración abierto en la página de la posición (Histórico)
+export function TariffTable({ data, actions, pdfHref }: { data: Check; actions?: LineActions; pdfHref?: (pos: number) => string }) {
   const { t, tx, locale } = useT();
   const nf0 = fmt0(locale), nf2 = fmt2(locale);
   return (
@@ -135,6 +136,8 @@ export function TariffTable({ data, actions }: { data: Check; actions?: LineActi
             <Fragment key={p.pos}>
               <tr className="border-t border-gray-200 bg-gray-50/60">
                 <td className="p-2 font-bold whitespace-nowrap">{p.pos}
+                  {pdfHref && <a href={pdfHref(p.pos)} target="_blank" rel="noopener noreferrer" title={t('Open the PDF at position {n}', { n: p.pos })}
+                    className="inline-flex align-middle ml-1.5 text-gray-400 hover:text-[#C8186C]"><FileText size={13} /></a>}
                   {p.final != null && <span className={`block mt-0.5 w-fit border rounded px-1 py-px text-[10px] font-semibold ${p.final ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-800 border-amber-200'}`}
                     title={p.final ? 'Abschließend festgesetzt' : 'Nicht abschließend festgesetzt'}>{p.final ? t('Final') : t('Not final')}</span>}
                 </td>

@@ -1,6 +1,6 @@
 import prisma from '@/lib/prisma';
 import { BcContext, bcFetchAll, odataUrl } from '@/lib/bcClient';
-import { acceptDisplay, checkTariffs, customsConfig, figureTariffs, itemTariffCard, parseCustomsPdf, TariffCheck, tariffStatus } from '@/lib/customs';
+import { acceptDisplay, checkTariffs, customsConfig, customsPositionPage, figureTariffs, itemTariffCard, parseCustomsPdf, TariffCheck, tariffStatus } from '@/lib/customs';
 
 // Aduanas · Histórico: las facturas del proveedor Zoll (7300184, setting customsConfig) de un año, una por nº AT/C
 // (Vendor Invoice No.). De cada una se lee el Einfuhrabgabenbescheid adjunto (v2 documentAttachments), se sacan sus
@@ -264,4 +264,32 @@ export async function setHistoryNote(company: string, lineKey: string, note: { i
   const config = JSON.stringify(notes);
   await prisma.apiConfig.upsert({ where: { key: notesKey(company) }, update: { config }, create: { key: notesKey(company), url: '', config } });
   return notes;
+}
+
+// PDF de la declaración de una factura Zoll y página donde empieza la posición N (Beleg), para abrirlo ahí.
+// Con varios PDF adjuntos, el que trae ese AT/C (o el primero que sea una declaración)
+export async function positionPdf(ctx: BcContext, invoiceNo: string, atc: string, pos: number) {
+  const get = async (url: string) => {
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${ctx.token}`, Accept: 'application/json' }, cache: 'no-store' });
+    if (!res.ok) throw new Error(`BC ${res.status}: ${(await res.text()).substring(0, 200)}`);
+    return res;
+  };
+  const inv = ((await (await get(odataUrl(`${ctx.apiBase}/purchaseInvoices`, { $filter: `number eq '${q(invoiceNo)}'`, $select: 'id,number' }))).json()).value || [])[0];
+  if (!inv) throw new Error(`Cannot find the purchase invoice ${invoiceNo}`);
+  const atts: any[] = (await (await get(odataUrl(`${ctx.apiBase}/documentAttachments`, {
+    $filter: `parentType eq 'Purchase Invoice' and parentId eq ${inv.id}`, $select: 'id,fileName',
+  }))).json()).value || [];
+  const pdfs = atts.filter(a => /\.pdf$/i.test(a.fileName || ''));
+  if (!pdfs.length) throw new Error('No PDF attached in BC');
+  let first: { id: string; page: number | null } | null = null;
+  for (const a of pdfs) {
+    const data = new Uint8Array(await (await get(`${ctx.apiBase}/documentAttachments(${a.id})/attachmentContent`)).arrayBuffer());
+    if (pdfs.length === 1) return { id: a.id as string, page: await customsPositionPage(data, pos).catch(() => null) };
+    const d = await parseCustomsPdf(a.fileName, data.slice()).catch(() => null);
+    if (!d || d.kind) continue;
+    const page = await customsPositionPage(data, pos).catch(() => null);
+    if (sameAtc(d.atc, atc) || (d.nizza && sameAtc(d.nizza, atc))) return { id: a.id as string, page };
+    if (!first) first = { id: a.id, page };
+  }
+  return first || { id: pdfs[0].id as string, page: null };
 }

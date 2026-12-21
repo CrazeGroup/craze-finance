@@ -477,7 +477,8 @@ export default function HistoryView() {
                           </div>
                         )}
                         {e.warnings.map(w => <p key={w} className="px-3 pt-2 text-xs text-amber-800 flex items-center gap-1"><AlertCircle size={13} /> {tx(w)}</p>)}
-                        {e.check && <div className="border border-gray-200 rounded-lg overflow-x-auto"><TariffTable data={details[e.atc]?.check || rawCheck(e.atc) || e.check} actions={{ atc: e.atc, notes, busy, onRefresh: refreshItem, onNote: saveNote }} /></div>}
+                        {e.check && <div className="border border-gray-200 rounded-lg overflow-x-auto"><TariffTable data={details[e.atc]?.check || rawCheck(e.atc) || e.check} actions={{ atc: e.atc, notes, busy, onRefresh: refreshItem, onNote: saveNote }}
+                          pdfHref={e.invoiceNo ? pos => `/api/customs/history/pdf?${new URLSearchParams({ no: e.invoiceNo, atc: e.atc, pos: String(pos) })}` : undefined} /></div>}
                       </td></tr>
                     )}
                   </Fragment>
