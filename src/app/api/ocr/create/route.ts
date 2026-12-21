@@ -31,7 +31,9 @@ export async function POST(req: Request) {
     const invoiceNo = body.invoiceNo.trim();
     const credit = body.documentType === 'credit_note';
     const existing = await existingFor(ctx, body.vendor, invoiceNo, credit);
-    if (existing.length && !body.force) return NextResponse.json({ error: `Already exists in BC: ${existing.map(e => e.no).join(', ')}`, existing }, { status: 409 });
+    // Con estado y fecha: un borrador recién creado desde el OCR por otro usuario (Anne Tadsen 034-2026, borrador 1333 creado
+    // 7 minutos antes) parecía un aviso falso con solo el nº del borrador (feedback 17.12.2026)
+    if (existing.length && !body.force) return NextResponse.json({ error: `Already exists in BC: ${existing.map(e => `${e.no} (${e.status === 'Draft' ? 'draft' : 'posted'}, ${e.vendorNo}, ${e.date})`).join(', ')}`, existing }, { status: 409 });
 
     // Proveedor creado desde el OCR cuyo diálogo se cerró antes de que BC lo replicara: sus Approval Users de GmbH se
     // ponen ahora en esta empresa (antes de crear la factura, para que ya los tenga)

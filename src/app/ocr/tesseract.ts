@@ -11,7 +11,10 @@ const getWorker = () => (worker ??= import('tesseract.js').then(t => t.createWor
 
 async function pages(file: File) {
   const { getDocumentProxy } = await import('unpdf');
-  const pdf = await getDocumentProxy(new Uint8Array(await file.arrayBuffer()));
+  // Decodificadores de imagen de pdf.js (JBIG2 / CCITT y JPEG 2000) en public/pdfjs-wasm, de la misma versión que trae
+  // unpdf (pdfjs-dist 6.1.200): sin ellos los escaneos con el texto en máscaras JBIG2/CCITT salían en blanco y Tesseract
+  // no leía nada (M+F 88328383, feedback 16.12.2026)
+  const pdf = await getDocumentProxy(new Uint8Array(await file.arrayBuffer()), { wasmUrl: '/pdfjs-wasm/' } as any);
   const out: HTMLCanvasElement[] = [];
   for (let p = 1; p <= Math.min(pdf.numPages, MAX_PAGES); p++) {
     const page = await pdf.getPage(p);
@@ -29,9 +32,33 @@ async function pages(file: File) {
   return out;
 }
 
+// Página girada: el escáner de Iberia entrega tickets boca abajo y Tesseract lee basura con poca confianza (36–52 frente a
+// 55–85 derechos, feedback 17.12.2026). Con confianza baja se prueba la página girada 180° (y, si sigue baja, 90° y
+// 270°) y se queda la lectura más fiable
+const LOW_CONFIDENCE = 60;
+function rotated(src: HTMLCanvasElement, deg: 90 | 180 | 270) {
+  const c = document.createElement('canvas');
+  const side = deg !== 180;
+  c.width = side ? src.height : src.width;
+  c.height = side ? src.width : src.height;
+  const ctx = c.getContext('2d')!;
+  ctx.translate(c.width / 2, c.height / 2);
+  ctx.rotate(deg * Math.PI / 180);
+  ctx.drawImage(src, -src.width / 2, -src.height / 2);
+  return c;
+}
+
 export async function ocrPdf(file: File) {
   const w = await getWorker();
   const texts: string[] = [];
-  for (const canvas of await pages(file)) texts.push((await w.recognize(canvas)).data.text);
+  for (const canvas of await pages(file)) {
+    let best = (await w.recognize(canvas)).data;
+    for (const deg of [180, 90, 270] as const) {
+      if (best.confidence >= LOW_CONFIDENCE) break;
+      const r = (await w.recognize(rotated(canvas, deg))).data;
+      if (r.confidence > best.confidence) best = r;
+    }
+    texts.push(best.text);
+  }
   return texts.join('\n');
 }

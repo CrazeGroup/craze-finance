@@ -5,7 +5,7 @@ import { decrypt, encrypt, AUTH_ENABLED } from './lib/auth';
 const publicRoutes = ['/login', '/api/auth/login', '/api/auth/logout', '/api/auth/microsoft', '/api/auth/microsoft/callback', '/api/upload'];
 // Token de servicio para llamar a la API sin sesión (sincronización horaria de GitHub Actions, scripts de diagnóstico)
 const INTERNAL_API_TOKEN = process.env.INTERNAL_API_TOKEN;
-const staticAssetRegex = /\.(ico|png|jpg|jpeg|svg|css|js|webp|woff|woff2|ttf|eot)$/;
+const staticAssetRegex = /\.(ico|png|jpg|jpeg|svg|css|js|wasm|webp|woff|woff2|ttf|eot)$/;
 
 // Empresa de la pestaña que hace la llamada (cabecera x-craze-company, ver CompanyContext): sustituye en esta petición a
 // la cookie craze_selected_company, que es común a todas las pestañas, para que las rutas la lean como siempre
