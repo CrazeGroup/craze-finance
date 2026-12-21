@@ -85,11 +85,13 @@ export async function PATCH(req: Request) {
       else { f.resolvedBy = String(body.by || (await user()) || ''); f.resolvedAt = new Date().toISOString(); }
     }
     if (typeof body.resolution === 'string') f.resolution = body.resolution.slice(0, 4000);
-    // Al marcarlo como aplicado: correo a quien lo envió con la solución y su fichero (una vez; notify: false lo evita)
+    // Al marcarlo como aplicado: correo a quien lo envió con la solución y su fichero (una vez; notify: false lo evita).
+    // Solo el feedback escrito por alguien (manual); las correcciones al enviar (auto) se resuelven sin correo
+    // (regla del usuario 21.12.2026)
     let notifyError = '';
     // resend: true vuelve a enviar el correo de un caso ya aplicado (p. ej. por duplicado, a petición del usuario)
     const resend = body.resend === true && f.status === 'applied' && /@/.test(f.by);
-    if (resend || (f.status === 'applied' && !wasApplied && body.notify !== false && !f.notifiedAt && /@/.test(f.by))) {
+    if (f.kind === 'manual' && (resend || (f.status === 'applied' && !wasApplied && body.notify !== false && !f.notifiedAt && /@/.test(f.by)))) {
       try { await notifyResolved(f); f.notifiedAt = new Date().toISOString(); } catch (e: any) { notifyError = e.message; }
     }
     await saveFeedback(f);
