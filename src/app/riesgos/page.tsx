@@ -2,13 +2,15 @@
 
 import { useEffect, useState, useMemo } from 'react';
 import { CustomerCard } from '@/components/CustomerCard';
-import { RefreshCcw } from 'lucide-react';
+import { RefreshCcw, Download } from 'lucide-react';
 import { useT } from '@/contexts/LanguageContext';
+import { useCompany, companyLabel } from '@/contexts/CompanyContext';
 
 export default function Dashboard() {
   const [customers, setCustomers] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
-  const { t } = useT();
+  const { t, tx } = useT();
+  const { selectedCompany } = useCompany();
 
   // Filtros y ordenación
   const [showZeroBalance, setShowZeroBalance] = useState(true);
@@ -72,6 +74,35 @@ export default function Dashboard() {
     return result;
   }, [customers, showZeroBalance, sortMode, paymentFilters, statusFilters, searchQuery]);
 
+  // Exports the customers currently shown (search, filters and sort applied)
+  const exportExcel = async () => {
+    const XLSX = await import('xlsx');
+    const rows = filteredAndSortedCustomers.map(c => ({
+      'ID': c.bcId || '',
+      [t('Name')]: c.name || '',
+      [t('Method of Payment')]: c.paymentMethod || '',
+      [t('Open Balance')]: Number(c.balance) || 0,
+      [t('Overdue Balance')]: Number(c.overdueBalance) || 0,
+      [t('Risk Limit')]: Number(c.riskLimit) || 0,
+      [t('Status')]: c.calculatedRisk ? tx(c.calculatedRisk) : '',
+      [t('Suggested Action')]: c.suggestedAction ? tx(c.suggestedAction) : '',
+    }));
+    const sheet = XLSX.utils.json_to_sheet(rows);
+    const range = XLSX.utils.decode_range(sheet['!ref'] || 'A1');
+    for (let r = 1; r <= range.e.r; r++) {
+      for (const col of [3, 4, 5]) {
+        const cell = sheet[XLSX.utils.encode_cell({ r, c: col })];
+        if (cell) cell.z = '#,##0.00';
+      }
+    }
+    sheet['!cols'] = [{ wch: 10 }, { wch: 40 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 22 }, { wch: 50 }];
+    sheet['!autofilter'] = { ref: sheet['!ref'] || 'A1' };
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, sheet, 'Risk Analysis');
+    const company = companyLabel(selectedCompany).replace(/[^\w-]+/g, '_');
+    XLSX.writeFile(wb, `Risk_Analysis_${company}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 p-8 pb-32">
       <div className="w-full">
@@ -82,6 +113,15 @@ export default function Dashboard() {
             </h1>
             <p className="text-gray-700 font-semibold font-medium mt-2">{t('Financial Optimisation - Craze')}</p>
           </div>
+          <div className="flex items-center gap-2">
+          <button
+            onClick={exportExcel}
+            disabled={loading || filteredAndSortedCustomers.length === 0}
+            className="flex items-center gap-2 bg-white hover:bg-gray-200 text-gray-900 px-4 py-2 rounded-lg transition-all border border-gray-200 disabled:opacity-50"
+          >
+            <Download size={18} />
+            {t('Export Excel')}
+          </button>
           <button 
             onClick={fetchCustomers}
             className="flex items-center gap-2 bg-white/10 hover:bg-gray-200 text-gray-900 px-4 py-2 rounded-lg transition-all backdrop-blur-sm border border-gray-200"
@@ -89,6 +129,7 @@ export default function Dashboard() {
             <RefreshCcw size={18} className={loading ? 'animate-spin' : ''} />
             {t('Refresh Data')}
           </button>
+          </div>
         </header>
 
         {/* Controls */}
