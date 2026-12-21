@@ -6,7 +6,7 @@ import * as XLSX from 'xlsx';
 import DocPdfLink from '@/components/DocPdfLink';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useT } from '@/contexts/LanguageContext';
-import { Check, code, fmt0, fmt2, Item, LineNote, noteKey, STATUS, StatusBadges, TariffTable } from './TariffCheck';
+import { brokenDown, Check, code, fmt0, fmt2, Item, LineNote, noteKey, STATUS, StatusBadges, TariffTable } from './TariffCheck';
 
 // Aduanas · Histórico: facturas Zoll del año (/api/customs/history), vista por código arancelario declarado con los
 // artículos importados en cada uno, o por declaración (AT/C) con el detalle de cada una.
@@ -186,7 +186,7 @@ export default function HistoryView() {
         items: p.items.filter(i => !notes[noteKey(e.atc, p.pos, i.no)]?.ignored)
           .map(i => (notes[noteKey(e.atc, p.pos, i.no)]?.approved ? { ...i, status: 'ok' as const } : i)),
       })),
-      unassigned: e.check.unassigned.filter(i => { const n = notes[noteKey(e.atc, null, i.no)]; return !n?.ignored && !n?.approved; }),
+      unassigned: e.check.unassigned.filter(i => { const n = notes[noteKey(e.atc, null, i.no)]; return !n?.ignored && !n?.approved && !brokenDown(e.check!, i); }),
     },
   })), [data, notes]);
   const rawCheck = (atc: string) => data?.entries.find(x => x.atc === atc)?.check || null;
@@ -269,7 +269,7 @@ export default function HistoryView() {
       ...(e.check?.unassigned || []).map(i => ({
         'AT/C': e.atc, [H.inv]: e.invoiceNo, [H.date]: e.postingDate, [H.order]: e.orders.join(', '), [H.transport]: e.transport.join(', '),
         [H.china]: e.check?.invoices.map(x => `${x.vendorInvoiceNo} (${x.no})`).join(', ') || '', [H.pos]: null, [H.code]: '',
-        'Zoll %': null, 'Zollwert': null, 'Zoll': null, [H.item]: i.no, [H.desc]: i.description, [H.qty]: i.qty, 'Tariff No. BC': i.bcTariff, '% BC': i.bcRate, [H.status]: t('No position'),
+        'Zoll %': null, 'Zollwert': null, 'Zoll': null, [H.item]: i.no, [H.desc]: i.description, [H.qty]: i.qty, 'Tariff No. BC': i.bcTariff, '% BC': i.bcRate, [H.status]: e.check && brokenDown(e.check, i) ? t('Displays declared broken down') : t('No position'),
       })),
       ...(e.error ? [{ 'AT/C': e.atc, [H.inv]: e.invoiceNo, [H.date]: e.postingDate, [H.status]: tx(e.error) }] : []),
     ]);

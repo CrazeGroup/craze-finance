@@ -64,7 +64,7 @@ export default function TariffCheck({ orders, positions }: { orders: string[]; p
   const count = (s: Item['status']) => (data ? countStatus(data, s) : 0);
   const bad = count('distinto') + count('sin_codigo') + count('sin_ficha');
   // Abierto por defecto cuando hay algo que revisar
-  const expanded = open ?? (bad > 0 || (data?.unassigned.length || 0) > 0);
+  const expanded = open ?? (bad > 0 || (data ? pendingUnassigned(data).length : 0) > 0);
 
   return (
     <div className="border border-gray-200 rounded-lg">
@@ -100,7 +100,7 @@ export function StatusBadges({ data }: { data: Check }) {
       {(['ok', 'ok8', 'distinto', 'sin_codigo', 'sin_ficha'] as const).filter(s => countStatus(data, s)).map(s => (
         <span key={s} className={`border rounded px-2 py-0.5 text-xs font-semibold whitespace-nowrap ${STATUS[s].cls}`}>{countStatus(data, s)} {t(STATUS[s].label).toLowerCase()}</span>
       ))}
-      {data.unassigned.length > 0 && <span className="border rounded px-2 py-0.5 text-xs font-semibold whitespace-nowrap bg-gray-50 text-gray-700 border-gray-200">{t('{n} without position', { n: data.unassigned.length })}</span>}
+      {pendingUnassigned(data).length > 0 && <span className="border rounded px-2 py-0.5 text-xs font-semibold whitespace-nowrap bg-gray-50 text-gray-700 border-gray-200">{t('{n} without position', { n: pendingUnassigned(data).length })}</span>}
     </>
   );
 }
@@ -112,6 +112,10 @@ export type LineActions = {
   atc: string; notes: Record<string, LineNote>; busy?: string | null;
   onRefresh: (no: string) => void; onNote: (key: string, note: { ignored: boolean; approved?: boolean; comment: string }) => void;
 };
+// Display (FSDU) sin posición cuyo contenido (BOM) sí está en posiciones: aduanas declara el contenido desglosado y el
+// display no lleva posición propia, así que no es una incidencia
+export const brokenDown = (data: Pick<Check, 'positions'>, i: Item) => i.display && data.positions.some(p => p.items.some(x => x.parent === i.no));
+export const pendingUnassigned = (data: Pick<Check, 'positions' | 'unassigned'>) => data.unassigned.filter(i => !brokenDown(data, i));
 export const noteKey = (atc: string, pos: number | null, no: string) => `${atc}|${pos ?? 'u'}|${no}`;
 
 // Posiciones de una declaración con los artículos asignados y su Tariff No. en BC
@@ -155,12 +159,20 @@ export function TariffTable({ data, actions, pdfHref }: { data: Check; actions?:
               {p.items.map(i => <ItemRow key={i.no} i={i} rate={p.dutyRate} actions={actions} pos={p.pos} />)}
             </Fragment>
           ))}
-          {data.unassigned.length > 0 && (
+          {data.unassigned.some(i => brokenDown(data, i)) && (
+            <>
+              <tr className="border-t border-gray-200 bg-gray-50/60">
+                <td className="p-2 font-bold" colSpan={actions ? 11 : 10}>{t('Displays declared broken down')} <span className="font-normal text-xs text-gray-500">{t('(their contents are in the positions above; the display has no position of its own)')}</span></td>
+              </tr>
+              {data.unassigned.filter(i => brokenDown(data, i)).map(i => <ItemRow key={i.no} i={i} unassigned actions={actions} pos={null} />)}
+            </>
+          )}
+          {pendingUnassigned(data).length > 0 && (
             <>
               <tr className="border-t border-gray-200 bg-gray-50/60">
                 <td className="p-2 font-bold" colSpan={actions ? 11 : 10}>{t('Invoice items without position')} <span className="font-normal text-xs text-gray-500">{t('(could not be assigned by Artikel Nr. or by description)')}</span></td>
               </tr>
-              {data.unassigned.map(i => <ItemRow key={i.no} i={i} unassigned actions={actions} pos={null} />)}
+              {pendingUnassigned(data).map(i => <ItemRow key={i.no} i={i} unassigned actions={actions} pos={null} />)}
             </>
           )}
         </tbody>
