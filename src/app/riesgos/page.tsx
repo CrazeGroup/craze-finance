@@ -5,11 +5,12 @@ import { CustomerCard } from '@/components/CustomerCard';
 import { RefreshCcw, Download } from 'lucide-react';
 import { useT } from '@/contexts/LanguageContext';
 import { useCompany, companyLabel } from '@/contexts/CompanyContext';
+import { useSortable } from '@/components/useSortable';
 
 export default function Dashboard() {
   const [customers, setCustomers] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
-  const { t, tx } = useT();
+  const { t, tx, locale } = useT();
   const { selectedCompany } = useCompany();
 
   // Filtros y ordenación
@@ -74,10 +75,28 @@ export default function Dashboard() {
     return result;
   }, [customers, showZeroBalance, sortMode, paymentFilters, statusFilters, searchQuery]);
 
-  // Exports the customers currently shown (search, filters and sort applied)
+  // List view: table sortable by any column (on top of the filters and the "Sort by" select)
+  const { sorted: listRows, SortTh } = useSortable(filteredAndSortedCustomers, {
+    id: c => c.bcId || '',
+    name: c => c.name || '',
+    payment: c => c.paymentMethod || '',
+    balance: c => Number(c.balance) || 0,
+    overdue: c => Number(c.overdueBalance) || 0,
+    limit: c => Number(c.riskLimit) || 0,
+    status: c => (c.calculatedRisk ? tx(c.calculatedRisk) : ''),
+    action: c => (c.suggestedAction ? tx(c.suggestedAction) : ''),
+  });
+  const eur = (n: number) => `€${(Number(n) || 0).toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const statusClass = (s: string | null) =>
+    s === 'Alto Riesgo' ? 'bg-red-100 text-red-700'
+      : s === 'Riesgo No Utilizado' ? 'bg-amber-100 text-amber-700'
+      : s === 'Sin riesgo' ? 'bg-emerald-100 text-emerald-700'
+      : 'bg-gray-100 text-gray-700';
+
+  // Exports the customers currently shown (search, filters and sort applied; in List, the table's column order)
   const exportExcel = async () => {
     const XLSX = await import('xlsx');
-    const rows = filteredAndSortedCustomers.map(c => ({
+    const rows = (layoutMode === 'list' ? listRows : filteredAndSortedCustomers).map(c => ({
       'ID': c.bcId || '',
       [t('Name')]: c.name || '',
       [t('Method of Payment')]: c.paymentMethod || '',
@@ -221,11 +240,44 @@ export default function Dashboard() {
           <div className="text-center py-20 bg-gray-50 rounded-2xl border border-gray-200 backdrop-blur-sm">
             <p className="text-xl text-gray-800 font-medium">{t('No customer matches the applied filters.')}</p>
           </div>
-        ) : (
-          <div className={layoutMode === 'grid' ? "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6" : "flex flex-col gap-4"}>
+        ) : layoutMode === 'grid' ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {filteredAndSortedCustomers.map((customer) => (
               <CustomerCard key={customer.id} customer={customer} />
             ))}
+          </div>
+        ) : (
+          <div className="bg-white rounded-xl border border-gray-200 shadow-sm table-scroll">
+            <table className="w-full text-sm">
+              <thead className="text-xs uppercase tracking-wider text-gray-500">
+                <tr>
+                  <SortTh k="id" className="text-left px-3 py-2">ID</SortTh>
+                  <SortTh k="name" className="text-left px-3 py-2">{t('Name')}</SortTh>
+                  <SortTh k="payment" className="text-left px-3 py-2">{t('Method of Payment')}</SortTh>
+                  <SortTh k="balance" right className="text-right px-3 py-2">{t('Open Balance')}</SortTh>
+                  <SortTh k="overdue" right className="text-right px-3 py-2">{t('Overdue Balance')}</SortTh>
+                  <SortTh k="limit" right className="text-right px-3 py-2">{t('Risk Limit')}</SortTh>
+                  <SortTh k="status" className="text-left px-3 py-2">{t('Status')}</SortTh>
+                  <SortTh k="action" className="text-left px-3 py-2">{t('Suggested Action')}</SortTh>
+                </tr>
+              </thead>
+              <tbody>
+                {listRows.map(c => (
+                  <tr key={c.id} className="border-t border-gray-100 hover:bg-gray-50">
+                    <td className="px-3 py-2 text-gray-500 whitespace-nowrap">{c.bcId || 'N/A'}</td>
+                    <td className="px-3 py-2 font-semibold text-gray-900">{c.name}</td>
+                    <td className="px-3 py-2 text-gray-700 whitespace-nowrap">{c.paymentMethod}</td>
+                    <td className="px-3 py-2 text-right tabular-nums whitespace-nowrap">{eur(c.balance)}</td>
+                    <td className={`px-3 py-2 text-right tabular-nums whitespace-nowrap ${(c.overdueBalance || 0) > 0 ? 'text-red-600 font-semibold' : 'text-gray-400'}`}>{eur(c.overdueBalance || 0)}</td>
+                    <td className="px-3 py-2 text-right tabular-nums whitespace-nowrap">{eur(c.riskLimit)}</td>
+                    <td className="px-3 py-2 whitespace-nowrap">
+                      {c.calculatedRisk && <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${statusClass(c.calculatedRisk)}`}>{tx(c.calculatedRisk)}</span>}
+                    </td>
+                    <td className="px-3 py-2 text-gray-700 max-w-md">{c.suggestedAction ? tx(c.suggestedAction) : ''}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
       </div>
