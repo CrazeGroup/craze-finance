@@ -25,6 +25,7 @@ export default function CierreMensualPage() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [users, setUsers] = useState<string[]>([]);
   const [previousYearTasks, setPreviousYearTasks] = useState(0);
+  const [monthlyTasks, setMonthlyTasks] = useState(0);
   const [loading, setLoading] = useState('');
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -52,6 +53,7 @@ export default function CierreMensualPage() {
       setTasks(d.tasks);
       setUsers(d.users);
       setPreviousYearTasks(d.previousYearTasks);
+      setMonthlyTasks(d.monthlyTasks || 0);
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -104,9 +106,9 @@ export default function CierreMensualPage() {
     setTasks(ts => [...ts, d]);
     setNewTask(null);
   };
-  const copyPrevious = async () => {
+  const copyPrevious = async (fromMonthly = false) => {
     const res = await fetch(api(), {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ copyFrom: year - 1 }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(fromMonthly ? { copyFrom: year, fromList: 'monthly' } : { copyFrom: year - 1 }),
     });
     if (!res.ok) setError((await res.json()).error); else load();
   };
@@ -324,7 +326,10 @@ export default function CierreMensualPage() {
                   <tr><td colSpan={17} className="px-3 py-10 text-center text-gray-500">
                     {tr('There are no tasks for {company} in {year}.', { company: label(company), year })}
                     {previousYearTasks > 0 && !assigneeFilter && (
-                      <button onClick={copyPrevious} className="ml-3 inline-flex items-center gap-1 font-semibold text-gray-900 hover:underline"><Copy size={14} /> {tr('Copy the {n} tasks from {year}', { n: previousYearTasks, year: year - 1 })}</button>
+                      <button onClick={() => copyPrevious()} className="ml-3 inline-flex items-center gap-1 font-semibold text-gray-900 hover:underline"><Copy size={14} /> {tr('Copy the {n} tasks from {year}', { n: previousYearTasks, year: year - 1 })}</button>
+                    )}
+                    {audit && monthlyTasks > 0 && !assigneeFilter && (
+                      <button onClick={() => copyPrevious(true)} className="ml-3 inline-flex items-center gap-1 font-semibold text-gray-900 hover:underline"><Copy size={14} /> {tr('Copy the {n} tasks from Month-End Closing', { n: monthlyTasks })}</button>
                     )}
                   </td></tr>
                 )}

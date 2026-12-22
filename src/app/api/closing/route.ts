@@ -15,36 +15,39 @@ const params = (req: Request) => {
   // Audit Monthly Tasks (?kind=auditMonthly, solo CRAZE GmbH): segunda tabla mensual con companyId "auditmonthly:<empresa>"
   const kind = searchParams.get('kind');
   if (kind === 'auditMonthly' && company !== 'CRAZE') throw new Error('Audit Monthly Tasks are only for CRAZE GmbH.');
-  return { company: kind === 'audit' ? `audit:${company}` : kind === 'auditMonthly' ? `auditmonthly:${company}` : company, year };
+  return { base: company, kind, company: kind === 'audit' ? `audit:${company}` : kind === 'auditMonthly' ? `auditmonthly:${company}` : company, year };
 };
 
 // Tareas del cierre de una empresa y año (?company=&year=), con sus meses, y los usuarios de la web para asignarlas
 export async function GET(req: Request) {
   try {
-    const { company, year } = params(req);
-    const [tasks, users, previous] = await Promise.all([
+    const { company, year, base, kind } = params(req);
+    const [tasks, users, previous, monthly] = await Promise.all([
       prisma.closingTask.findMany({ where: { companyId: company, year }, include: { cells: true }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] }),
       prisma.user.findMany({ select: { username: true }, orderBy: { username: 'asc' } }),
       prisma.closingTask.count({ where: { companyId: company, year: year - 1 } }),
+      kind === 'auditMonthly' ? prisma.closingTask.count({ where: { companyId: base, year } }) : Promise.resolve(0),
     ]);
-    return NextResponse.json({ tasks, users: users.map(u => u.username).filter(u => u !== 'admin'), previousYearTasks: previous });
+    return NextResponse.json({ tasks, users: users.map(u => u.username).filter(u => u !== 'admin'), previousYearTasks: previous, monthlyTasks: monthly });
   } catch (error: any) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 }
 
-// Nueva tarea { description, assignee, notes, group } o, con { copyFrom: año }, las tareas de ese año (sin los meses)
+// Nueva tarea { description, assignee, notes, group } o, con { copyFrom: año }, las tareas de ese año (sin los meses);
+// con { copyFrom: año, fromList: 'monthly' } (Audit Monthly Closing) las del cierre mensual de la empresa de ese año
 export async function POST(req: Request) {
   try {
-    const { company, year } = params(req);
+    const { company, year, base } = params(req);
     const body = await req.json();
     const last = await prisma.closingTask.findFirst({ where: { companyId: company, year }, orderBy: [{ sortOrder: 'desc' }] });
     if (body.copyFrom) {
-      const from = await prisma.closingTask.findMany({ where: { companyId: company, year: Number(body.copyFrom) }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] });
+      const source = body.fromList === 'monthly' ? base : company;
+      const from = await prisma.closingTask.findMany({ where: { companyId: source, year: Number(body.copyFrom) }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] });
       await prisma.closingTask.createMany({
         data: from.map((t, i) => ({ companyId: company, year, group: t.group, number: t.number, sortOrder: (last?.sortOrder ?? -1) + 1 + i, description: t.description, assignee: t.assignee, notes: t.notes })),
       });
-      await logAction('Monthly closing: tasks copied', `${company}: tasks of ${body.copyFrom} copied to ${year} (${from.length})`, company);
+      await logAction('Monthly closing: tasks copied', `${company}: tasks of ${source} ${body.copyFrom} copied to ${year} (${from.length})`, company);
       return NextResponse.json({ copied: from.length });
     }
     const description = String(body.description || '').trim();

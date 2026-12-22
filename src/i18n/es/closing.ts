@@ -20,6 +20,7 @@ const es: Record<string, string> = {
   'Monthly Closing Tracking': 'Tracking Cierre Mensual',
   'Month-End Closing': 'Cierre mensual',
   'Audit Monthly Closing': 'Cierre mensual auditoría',
+  'Copy the {n} tasks from Month-End Closing': 'Copiar las {n} tareas del cierre mensual',
   'Year-End Audit Tracking': 'Tracking Cierre Anual / Auditoría',
   'Add the year-end tasks by hand · click the status: done → pending → empty · right-click: comment': 'Añade a mano las tareas del cierre anual · clic en el estado: hecha → pendiente → vacío · clic derecho: comentario',
   'Status': 'Estado',
