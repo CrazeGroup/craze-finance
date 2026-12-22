@@ -612,6 +612,19 @@ export function matchMovements(movements: Movement[], entries: LedgerEntry[], pa
   assign(movements.flatMap(m => (docsBySum.get(cents(m.amount)) || [])
     .map(es => ({ m, es, d: dist(m, es[0].date) })).filter(c => c.d <= WINDOW_DAYS)));
 
+  // 1b. Un documento entero con líneas en fechas distintas (hasta 7 días) que suma el importe: REWE CRZ-GJ26-03402 =
+  // cobro 43.267,92 del 20/11 menos dos refunds de 315,45, uno con fecha 19/11 por error; el extracto trae 42.637,02
+  // (feedback Jordi Osorio 22.12.2026: salía como pendiente de contabilizar)
+  const byDocNo = new Map<string, LedgerEntry[]>();
+  for (const e of entries) if (e.docNo) byDocNo.set(e.docNo, [...(byDocNo.get(e.docNo) || []), e]);
+  const spread = [...byDocNo.values()].filter(es => {
+    const ds = [...new Set(es.map(e => e.date))].sort();
+    return ds.length > 1 && days(ds[0], ds[ds.length - 1]) <= WINDOW_DAYS;
+  });
+  const main = (es: LedgerEntry[]) => es.reduce((a, e) => (Math.abs(e.amount) > Math.abs(a.amount) ? e : a), es[0]);
+  assign(pending().flatMap(m => spread.filter(es => sum(es) === cents(m.amount))
+    .map(es => ({ m, es, d: dist(m, main(es).date) })).filter(c => c.d <= WINDOW_DAYS)));
+
   // 2. Un movimiento de banco del mismo importe dentro de un documento con más líneas
   const byAmount = new Map<number, LedgerEntry[]>();
   for (const e of entries) byAmount.set(cents(e.amount), [...(byAmount.get(cents(e.amount)) || []), e]);
