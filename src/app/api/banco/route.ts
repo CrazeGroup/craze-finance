@@ -4,8 +4,9 @@ import prisma from '@/lib/prisma';
 import { bcFetchAll, getBcContext, odataUrl } from '@/lib/bcClient';
 import {
   bankBalanceBefore, balanceCutoff, bankLedgerEntries, glLedgerEntries, cardCatchAll, normName, batchLines, journalByCode, matchBatch, matchLoose, matchMovements, openEntries, partyChecker, ibanOwners, parseBankFile, collapseGroups, suggest,
-  type MovementResult, type Party,
+  type Movement, type MovementResult, type Party, type Suggestion,
 } from '@/lib/banco';
+import { amazonCompany, vendorRemittances, type Remittance } from '@/lib/amazonVendor';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -14,6 +15,58 @@ export const maxDuration = 120;
 // Clave del comercio de un cargo de tarjeta: el concepto sin referencias ("FREENOW*ED52KT-2" → "freenow", "PUR" → "pur")
 const CARD_SETTLEMENT = /\bTARJETA\s+(?:DE\s+)?CR[EÉ]DITO\s+([A-Za-zÁÉÍÓÚÑÜáéíóúñü][A-Za-zÁÉÍÓÚÑÜáéíóúñü .'-]+?)\s+\d/i;
 const cardKey = (purpose: string) => normName(purpose.split(/[*#]/)[0]).replace(/\b\w*\d\w*\b/g, '').replace(/\s+/g, ' ').trim();
+
+// Cobros de Amazon sin "PAYMENT-NUM" en el concepto (TLR004601501823…: pagos del marketplace de Francia y algunos de
+// Holanda/Bélgica): el nº de pago de Vendor Central (100000021231841) no viene en el extracto. Se busca en las remesas de
+// Amazon por importe y fecha (la fecha de pago de Amazon, hasta 5 días antes del cobro): primero las guardadas al leer
+// AMAVEN, y si no llegan a esas fechas, en la API. Uno a uno, el más cercano en fecha, sin los nº ya usados en el banco o
+// en otro movimiento del extracto. Es el Document No. con el que el cobro se lleva a AMAVEN, para que cada pago quede en 0
+// (feedback Jordi Osorio 22.12.2026)
+const AMAZON_TLR_DAYS = 5;
+async function amazonPaymentNumbers(
+  companyId: string, movements: Movement[], matched: Map<number, unknown>, suggestions: Map<number, Suggestion>, history: { docNo: string }[],
+) {
+  const pending = movements.filter(m => !matched.has(m.idx) && m.amount > 0 && /amazon/i.test(m.name) && !/PAYMENT-NUM/i.test(m.purpose) && suggestions.has(m.idx) && !suggestions.get(m.idx)!.documentNo);
+  if (!pending.length) return;
+  const day = 86400000;
+  const dates = pending.map(m => m.date).sort();
+  const from = new Date(Date.parse(dates[0]) - AMAZON_TLR_DAYS * day).toISOString().slice(0, 10);
+  const to = dates[dates.length - 1];
+  const stores = await prisma.apiConfig.findMany({ where: { key: { startsWith: `reporting:setting:amazon:remittances:${companyId}:` } }, select: { config: true } });
+  const byId = new Map<string, Remittance>();
+  let checkedUntil = '';
+  for (const s of stores) {
+    try {
+      const st = JSON.parse(s.config || '{}');
+      if (st.checkedUntil > checkedUntil) checkedUntil = st.checkedUntil;
+      for (const r of Object.values(st.payments || {}) as Remittance[]) byId.set(r.uniquePaymentId, r);
+    } catch { /* lectura guardada dañada: se ignora */ }
+  }
+  let apiError = '';
+  if (checkedUntil < to) {
+    const live = await vendorRemittances(from, to, companyId).catch((e: any) => { apiError = e.message; return [] as Remittance[]; });
+    for (const r of live) byId.set(r.uniquePaymentId, r);
+  }
+  const used = new Set([...history.map(e => e.docNo), ...movements.map(m => m.purpose.match(/PAYMENT-NUM\s+([\d ]{6,})/i)?.[1].replace(/\s/g, '')).filter(Boolean) as string[]]);
+  const cents = (v: number) => Math.round(v * 100);
+  const pairs = pending.flatMap(m => [...byId.values()]
+    .filter(r => r.paymentNumber && !used.has(r.paymentNumber) && cents(r.amount) === cents(m.amount) && r.date <= m.date && r.date >= new Date(Date.parse(m.date) - AMAZON_TLR_DAYS * day).toISOString().slice(0, 10))
+    .map(r => ({ m, r, gap: Date.parse(m.date) - Date.parse(r.date) })))
+    .sort((a, b) => a.gap - b.gap || a.m.idx - b.m.idx);
+  const done = new Set<number>();
+  for (const { m, r } of pairs) {
+    if (done.has(m.idx) || used.has(r.paymentNumber)) continue;
+    done.add(m.idx); used.add(r.paymentNumber);
+    const sg = suggestions.get(m.idx)!;
+    sg.documentNo = r.paymentNumber;
+    sg.note = [sg.note, `Amazon payment ${r.paymentNumber} (${r.marketplace || r.country}, ${r.date.split('-').reverse().join('.')})`].filter(Boolean).join(' · ');
+  }
+  for (const m of pending) {
+    if (done.has(m.idx)) continue;
+    const sg = suggestions.get(m.idx)!;
+    sg.note = [sg.note, apiError ? `Amazon payment number not found (Amazon: ${apiError}): type it from Vendor Central` : 'Amazon payment number not found in the Amazon remittances: type it from Vendor Central'].filter(Boolean).join(' · ');
+  }
+}
 
 async function company() {
   const c = (await cookies()).get('craze_selected_company')?.value || 'CRAZE';
@@ -209,6 +262,7 @@ export async function POST(req: Request) {
         if (sg?.lines.length === 1 && !sg.lines[0].appliesToDocNo) sg.lines[0].description = [m.purpose, m.text.split(' · ')[1]].filter(Boolean).join(' ').substring(0, 100);
       }
     }
+    if (isBank && amazonCompany(companyId)) await amazonPaymentNumbers(companyId, movements, matched, suggestions, history);
     const usedEntries = new Set(Array.from(matched.values()).flat().map(e => e.entryNo));
     const freeEntries = entries.filter(e => !usedEntries.has(e.entryNo));
 
