@@ -73,7 +73,11 @@ ${files.length ? `<p>${attachments.length === files.length ? 'Attachments' : `At
 }
 
 export async function notifyResolved(f: Feedback) {
-  const file = f.hasPdf ? await readPdf(f.id) : null;
+  const stored = f.hasPdf ? await readPdf(f.id) : null;
+  // Más de 3 MB no se puede adjuntar (el envío grande por borrador necesita Mail.ReadWrite, sin conceder): sin adjunto
+  // y se dice (Spesenabrechnung escaneada de 3,9 MB, 22.12.2026)
+  const tooBig = !!stored && stored.length > 2.9 * 1024 * 1024;
+  const file = tooBig ? null : stored;
   const area = f.area === 'ocr' ? 'OCR' : 'Bank';
   const when = new Date(f.at).toLocaleDateString('en-GB');
   const company = COMPANY_NAMES[f.company] || f.company;
@@ -85,7 +89,7 @@ export async function notifyResolved(f: Feedback) {
 ${what ? `<p>What you reported:</p><ul>${what}</ul>` : ''}
 <p><b>Solution:</b></p>
 <p style="border-left:3px solid #10b981;padding-left:10px;white-space:pre-wrap">${esc(f.resolution || 'Fixed in the logic of the app.')}</p>
-${file ? `<p>The file (${esc(f.pdfName || 'file')}) is attached so you can upload it again in ${area} and check the new proposal.</p>` : '<p>You can upload the document again in the app to check the new proposal.</p>'}
+${file ? `<p>The file (${esc(f.pdfName || 'file')}) is attached so you can upload it again in ${area} and check the new proposal.</p>` : tooBig ? `<p>The file (${esc(f.pdfName || 'file')}) is too large to attach here: upload it again in ${area} to check the new proposal.</p>` : '<p>You can upload the document again in the app to check the new proposal.</p>'}
 <p>Thank you for reporting it!</p>
 </div>`;
   await sendAsMailbox({
