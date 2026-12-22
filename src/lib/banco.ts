@@ -744,6 +744,34 @@ export function matchLoose(movements: Movement[], entries: LedgerEntry[], result
   }).map(e => ({ m, e, d: Math.abs(cents(e.amount) - cents(m.amount)) * 1000 + days(m.date, e.date) })));
   near.sort((a, b) => a.d - b.d);
   for (const { m, e } of near) if (!result.has(m.idx) && !used.has(e.entryNo)) take(m, e, { kind: 'amount', bcAmount: e.amount, bcDate: e.date, diff: r2(e.amount - m.amount), others: 0 });
+
+  // 4. Un documento entero de BC (varias líneas, fechas hasta 7 días entre sí) con otro importe (≤ 1,00 y ≤ 1 %): EDEKA
+  // 24/11/2026 41.271,31 en el extracto = CRZ-GJ26-03441 cliente 41.393,32 − proveedor 122,00 = 41.271,32 (cobro neto
+  // de una deducción, registrado con un céntimo de más; salía como pendiente). Contrapartida: una línea de la misma
+  // cuenta/nombre, o un nº de referencia (≥ 6 cifras) del concepto en la descripción ("/ADV/5008272850")
+  const docs = new Map<string, LedgerEntry[]>();
+  for (const e of free()) if (e.docNo) docs.set(e.docNo, [...(docs.get(e.docNo) || []), e]);
+  const refs = (s: string) => new Set((s.match(/\d{6,}/g) || []));
+  const groups = [...docs.values()].filter(es => {
+    const ds = es.map(e => e.date).sort();
+    return es.length >= 2 && days(ds[0], ds[ds.length - 1]) <= WINDOW_DAYS;
+  });
+  const nearDocs = pending().flatMap(m => {
+    const mine = refs(`${m.purpose} ${m.text || ''}`);
+    return groups.filter(es => {
+      const s = cents(es.reduce((t, e) => t + e.amount, 0)), diff = Math.abs(s - cents(m.amount));
+      return Math.sign(s) === Math.sign(m.amount) && diff <= 100 && diff <= Math.abs(cents(m.amount)) / 100
+        && days(m.date, es[0].date) <= LOOSE_DAYS
+        && es.some(e => ofParty(m, e) || [...refs(e.description)].some(r => mine.has(r)));
+    }).map(es => ({ m, es, d: Math.abs(cents(es.reduce((t, e) => t + e.amount, 0)) - cents(m.amount)) * 1000 + days(m.date, es[0].date) }));
+  });
+  nearDocs.sort((a, b) => a.d - b.d);
+  for (const { m, es } of nearDocs) {
+    if (result.has(m.idx) || es.some(e => used.has(e.entryNo))) continue;
+    const s = r2(es.reduce((t, e) => t + e.amount, 0));
+    result.set(m.idx, es); es.forEach(e => used.add(e.entryNo));
+    notes.set(m.idx, { kind: 'amount', bcAmount: s, bcDate: es.reduce((a, e) => (Math.abs(e.amount) > Math.abs(a.amount) ? e : a), es[0]).date, diff: r2(s - m.amount), others: 0 });
+  }
   return notes;
 }
 
