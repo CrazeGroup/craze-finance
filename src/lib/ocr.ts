@@ -1330,6 +1330,9 @@ function foreignVatRules(s: OcrSuggestion, text: string, rates: Record<string, n
     const lab = [...t.matchAll(/(?<![A-Za-z])(?:Total|Gesamtbetrag|Rechnungsbetrag|Endbetrag|Summe|Importe total)\s*:?\s*(?:EUR|€)?\s*(\d{1,3}(?:[.,']\d{3})*[.,]\d{2})/gi)]
       .filter(m => !/zwischen|sub/i.test(t.slice(Math.max(0, m.index! - 8), m.index!))).map(m => amounts(m[1])[0]).filter(v => v != null).pop();
     if (lab && lab > x.total && all.some(a => Math.abs(r2(lab - x.total!) - a) <= 0.01)) x.total = lab;
+    // Total rotulado menor: el IVA extranjero encontrado es de otra cosa (Motel One Wien, Nichtanreisegebühr 0 % 224,14 =
+    // "Total 224.14"; el 10 % era el depósito descontado "-226,40 -22,64 -249,04", feedback 22.12.2026)
+    else if (lab && lab < x.total - 0.01) x.total = lab;
     const sum = ls.reduce((a, l) => a + l.quantity * l.unitCost, 0);
     let rest = x.total;
     ls.forEach((l, k) => {
