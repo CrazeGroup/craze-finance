@@ -75,7 +75,10 @@ export async function docText(file: string, data: Uint8Array) {
 export async function pdfText(data: Uint8Array) {
   const { text } = await extractText(await getDocumentProxy(data), { mergePages: true });
   // Caracteres de control (Klaviyo escribe "55D9E2C7\u00000037": el guion sin glifo) → espacio
-  return despace(String(text).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ' ').replace(/[ \t]+/g, ' ').trim());
+  return despace(String(text).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ' ').replace(/[ \t]+/g, ' ').trim())
+    // Referencias EN 16931 de la vista de una e-factura ("Rechnungsnummer (BT-1): 2736799762", EDEKA, feedback
+    // 21.12.2026): fuera, para que la etiqueta quede pegada al valor
+    .replace(/ ?\((?:BT|BG)-[0-9BTG\-\/]+\)/g, '');
 }
 // Texto espaciado letra a letra ("S t a d t K a r l s r u h e", "A k t e n z e i c h e n : 5 0 5 . 8 4 …", cartas de la
 // Bußgeldstelle de Karlsruhe): se juntan las letras de cada tramo (≥ 5 caracteres sueltos, ≥ 3 letras) y se separan las
@@ -588,10 +591,11 @@ const UNGLUE = /^(\d{4,})(CRAZE\w*|[A-Z][a-z]{2,})$/;
 // Etiquetas genéricas, si no hay PDF modelo o no se encuentra su etiqueta
 export function guessHeader(t: string) {
   // (el nº lleva alguna cifra: "Bitte Rechnungsnummer angeben:" no es un nº)
+  // ("Invoice #  006": "#" como etiqueta y nº de 3 cifras, Cox Consultancy, feedback 21.12.2026)
   // ("RECHNUNG / DEBIT-NOTE Nr./No. 20260116": etiqueta bilingüe, Patentanwalt Mederle-Hoffmeister, feedback 14.12.2026)
   // ("Belegnummer" solo si no hay "Rechnungsnummer": SEVEROTISK lleva "Belegnummer 663005" antes del "Rechnungsnummer:
   // 312663005" que se registra, feedback 17.12.2026)
-  const headNo = (kinds: string) => t.match(new RegExp(`(?<!Original )(?:${kinds})[ -]?(?:Number|No\\.?|Nr\\.?|nummer|n[º°o]\\.?)(?:\\s*\\/\\s*(?:Number|No|Nr|n[º°o])\\.?)?\\s*:?\\s*((?=[A-Z\\-\\/.]*\\d)[A-Z0-9][A-Z0-9\\-\\/.]{3,})`, 'i'));
+  const headNo = (kinds: string) => t.match(new RegExp(`(?<!Original )(?:${kinds})[ -]?(?:Number|No\\.?|Nr\\.?|nummer|n[º°o]\\.?|\\s?#)(?:\\s*\\/\\s*(?:Number|No|Nr|n[º°o])\\.?)?\\s*:?\\s*((?=[A-Z\\-\\/.]*\\d)[A-Z0-9][A-Z0-9\\-\\/.]{2,})`, 'i'));
   const invoiceNo = (headNo('Invoice|Rechnungs?|Debit[ -]Note|Credit[ -]Note|Credit[ -]Memo|Gutschrift|Factura|Facture') || headNo('Beleg')
     // Notas de débito de Amazon: "Numéro Note de Débit:", "Número de Nota de Débito:", "Numero Nota di Debito:"
     || t.match(/N[uú]m[eé]ro (?:de (?:la )?)?Not[ae] (?:de |di )D[eéè]bit[oa]?\s*:?\s*((?=[A-Z\-\/.]*\d)[A-Z0-9][A-Z0-9\-\/.]{3,})/i)
@@ -683,11 +687,12 @@ export function finalTotals(t: string) {
 // Total rotulado del documento (el último): "Total factura: 235,21", "TOTAL COMPRA € 5.32", "Endbetrag / grand total
 // 440,40 EURO", "Total 91.30". No "Zwischensumme" / "Subtotal" ni "Summe Netto" / "Total net"
 export function labelledTotal(t: string) {
-  const re = /(?<![A-Za-zÄÖÜäöü])(total factura|total compra|total amount due|amount due|grand total|invoice total|rechnungsbetrag|endbetrag|gesamtbetrag|importe total|total a pagar|import per abonar|total)(?!\s*(?:netto|net|neto|exkl|excl|sin iva|ohne))\s*:?\s*(?:EUR|€|GBP|£|CHF|USD|\$)?\s*(-?\d{1,3}(?:[.,']\d{3})*[.,]\d{2})(?![\d.,]?\d)/gi;
+  const re = /(?<![A-Za-zÄÖÜäöü])(total factura|total compra|total amount due|amount due|grand total|invoice total|rechnungsbetrag|endbetrag|gesamtbetrag|importe total|total a pagar|import per abonar|total)(?!\s*(?:netto|net|neto|exkl|excl|sin iva|ohne))\s*:?\s*(?:EUR|€|GBP|£|CHF|USD|\$)?\s*(-?\s?\d{1,3}(?:[.,']\d{3})*[.,]\d{2})(?![\d.,]?\d)/gi;
   let last: number | null = null;
   for (const m of t.matchAll(re)) {
     if (/zwischen|sub/i.test(t.slice(Math.max(0, m.index! - 8), m.index!))) continue;
-    const v = amounts(m[2].replace(/^-/, ''))[0];
+    // (abono con el signo separado: "Total EUR - 1.472,80", Stegemann G-GU05170, feedback 21.12.2026)
+    const v = amounts(m[2].replace(/^-\s?/, ''))[0];
     if (v) last = v;
   }
   return last;
@@ -849,6 +854,27 @@ const ownItem = (h: HistoryInvoice | undefined, text: string) => {
   const ls = (h?.lines || []).filter(l => l.lineType !== 'Comment');
   return ls.length === 1 && ls[0].lineType === 'Item' && /\d{5}/.test(ls[0].number) && token(ls[0].number).test(text) ? ls[0].number : '';
 };
+
+// Nº de cuenta + mes (Ausgleichskasse Zug: el PDF solo dice "10.063.179" y se registra "10.063.179_12/26", feedback
+// 21.12.2026): si la última factura del proveedor con un sufijo MM/YY de su propio mes (o del anterior) empieza por el
+// nº propuesto, se le pone el mismo sufijo con el mes de la factura nueva
+export function monthSuffixRule(s: Pick<OcrSuggestion, 'invoiceNo' | 'invoiceDate' | 'source'>, history: Pick<HistoryInvoice, 'vendorInvoiceNumber' | 'invoiceDate'>[], h?: { help: FieldHelp; values: { invoiceNo: string; invoiceDate: string } }) {
+  if (!s.invoiceNo || !/^\d{4}-\d\d/.test(s.invoiceDate || '')) return false;
+  for (const x of history.slice(0, 3)) {
+    const m = /^(.+?)([_ \-])(\d{2})\/(\d{2})$/.exec(x.vendorInvoiceNumber || '');
+    if (!m || !/^\d{4}-\d\d/.test(x.invoiceDate || '')) continue;
+    const own = +x.invoiceDate.slice(0, 4) * 12 + +x.invoiceDate.slice(5, 7) - 1, suf = (2000 + +m[4]) * 12 + +m[3] - 1;
+    const offset = suf - own;
+    if (offset !== 0 && offset !== -1) continue;
+    if (squash(m[1]) !== squash(s.invoiceNo)) return false;
+    const t = +s.invoiceDate.slice(0, 4) * 12 + +s.invoiceDate.slice(5, 7) - 1 + offset;
+    s.invoiceNo = `${m[1]}${m[2]}${String(t % 12 + 1).padStart(2, '0')}/${String(Math.floor(t / 12)).slice(2)}`;
+    s.source = { ...(s.source || { invoiceDate: 'guess' }), invoiceNo: 'rule' };
+    if (h) { h.values.invoiceNo = s.invoiceNo; delete h.help.invoiceNo; }
+    return true;
+  }
+  return false;
+}
 
 // Nº de factura hecho con la fecha (Uber: "UBER_30/10/26", "28092026/6"): la fecha del modelo en su mismo formato,
 // cambiada por la nueva; lo que va detrás (el contador del día) no se copia
@@ -1237,7 +1263,18 @@ function applyVatRates(s: OcrSuggestion, text: string, rates: Record<string, num
   // Inversión del sujeto pasivo (19% SERVICES con UE = 0 % en BC) y el PDF cobra IVA (Mailchimp: 55,51 + 19 % OSS =
   // 66,06; "Cambio de 71,40" en USD): se queda la base del PDF, no el importe más alto
   if (pcts[0] === 0 && s.vat && ls.every(l => /^[1-9]\d*(?:[.,]\d+)?\s?%/.test(l.taxCode))) return;
-  const r = totals(flat(text), undefined, pcts[0] / 100, s.net);
+  let r = totals(flat(text), undefined, pcts[0] / 100, s.net);
+  // El PDF no lleva IVA (solo un total rotulado) y el grupo del modelo sí: las líneas van al grupo al 0 % (Stegemann
+  // G-GU05170, abono sin IVA con el modelo en 19% SERVICES; se envió OHNE MWST, feedback 21.12.2026)
+  if (r.net == null && pcts[0] > 0) {
+    const zero = rates['OHNE MWST'] === 0 ? 'OHNE MWST' : Object.keys(rates).find(k => rates[k] === 0);
+    const z = totals(flat(text), undefined);
+    if (zero && z.net != null && !z.vat && z.net === z.total) {
+      ls.forEach(l => { l.taxCode = zero; });
+      s.comment = `${s.comment ? `${s.comment} · ` : ''}No VAT in the PDF: VAT group ${zero}.`;
+      r = z;
+    }
+  }
   if (r.net == null || (r.net === s.net && r.vat === s.vat)) return;
   const sum = ls.reduce((a, l) => a + l.quantity * l.unitCost, 0);
   let rest = r.net;
@@ -1495,6 +1532,39 @@ export function fixOcrYears(t: string, now = new Date()) {
     return all;
   });
 }
+// Año imposible escrito en el propio documento (Cox Consultancy, feedback 21.12.2026: el Excel dice "12/17/06" =
+// 17/12/2006 en factura y vencimiento, y se envió así a BC): una fecha a más de un año de hoy toma el año más cercano
+// en que cae entre un año atrás y 60 días adelante (el vencimiento, cerca de la fecha de factura), con aviso
+export function fixImplausibleYears(s: Pick<OcrSuggestion, 'invoiceDate' | 'postingDate' | 'dueDate'>, warnings: string[], now = new Date()) {
+  const DAY = 86400000, today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const parse = (iso: string) => { const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(iso || ''); return m ? { y: +m[1], m: +m[2], d: +m[3] } : null; };
+  const iso = (y: number, m: number, d: number) => `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  const fix = (value: string, anchor: number, min: number, max: number) => {
+    const p = parse(value); if (!p) return null;
+    const ms = Date.UTC(p.y, p.m - 1, p.d);
+    if (ms >= today - 400 * DAY && ms <= today + 365 * DAY) return null;
+    const ay = new Date(anchor).getUTCFullYear();
+    for (const y of [ay, ay - 1, ay + 1]) {
+      const t = Date.UTC(y, p.m - 1, p.d);
+      if (new Date(t).getUTCDate() === p.d && t >= anchor + min * DAY && t <= anchor + max * DAY) return iso(y, p.m, p.d);
+    }
+    return null;
+  };
+  const show = (v: string) => v.split('-').reverse().join('/');
+  let fixed = false;
+  const inv = fix(s.invoiceDate, today, -365, 60);
+  if (inv) {
+    warnings.push(`The document says ${show(s.invoiceDate)} as invoice date: year corrected to ${show(inv)}. Check it.`);
+    if (s.postingDate === s.invoiceDate) s.postingDate = inv;
+    s.invoiceDate = inv; fixed = true;
+  }
+  const post = fix(s.postingDate, today, -365, 60);
+  if (post) s.postingDate = post;
+  const base = parse(s.invoiceDate) ? Date.UTC(+s.invoiceDate.slice(0, 4), +s.invoiceDate.slice(5, 7) - 1, +s.invoiceDate.slice(8, 10)) : today;
+  const due = fix(s.dueDate, base, 0, 365);
+  if (due) { warnings.push(`The document says ${show(s.dueDate)} as due date: year corrected to ${show(due)}.`); s.dueDate = due; }
+  return fixed;
+}
 export async function processPdf(ctx: BcContext, file: string, data: Uint8Array, vendorNo?: string, ocrText?: string): Promise<OcrResult> {
   const warnings: string[] = [];
   let text = '';
@@ -1648,6 +1718,7 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
       suggestion.invoiceNo = h.values.invoiceNo; suggestion.invoiceDate = h.values.invoiceDate;
       if (ocr && suggestion.invoiceNo) suggestion.invoiceNo = ocrFitShape(suggestion.invoiceNo, history.map(x => x.vendorInvoiceNumber));
       if (vendor) { ticketRules(suggestion, text, vendor.name, h); dbCreditRules(suggestion, text, vendor.name, h); }
+      monthSuffixRule(suggestion, history, h);
       // Proveedores de tarjeta ("… (Credit Card)"): se paga al momento, vence el día de la factura
       if (!suggestion.dueDate && vendor && /credit card|kreditkarte|tarjeta/i.test(vendor.name)) suggestion.dueDate = suggestion.invoiceDate;
       // Abono sin vencimiento en el modelo: vence el día del documento (feedback 03.12.2026, Stegemann G-GU05159)
@@ -1657,6 +1728,8 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
     if (h.help.invoiceNo) warnings.push(h.values.invoiceNo ? 'Unsure of the invoice no.: check it or pick one of the options read in the PDF.' : 'No invoice no. found in the PDF: enter it.');
     if (h.help.invoiceDate) warnings.push(h.values.invoiceDate ? 'Unsure of the invoice date: check it or pick one of the options read in the PDF.' : 'No invoice date found in the PDF: enter it.');
   }
+  const yearFixed = suggestion ? fixImplausibleYears(suggestion, warnings) : false;
+  if (yearFixed && fieldValues) fieldValues.invoiceDate = suggestion!.invoiceDate;
   const checkNo = suggestion?.invoiceNo || fieldValues?.invoiceNo || '';
   const existing = vendor && checkNo ? await existingFor(ctx, vendor.number, checkNo, suggestion?.documentType === 'credit_note') : [];
   const einvoice = einv ? eInvoiceSummary(einv.invoice, einv.file) : null;
@@ -1672,6 +1745,7 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
   const fieldConf = (k: 'invoiceNo' | 'invoiceDate'): Confidence => {
     const src = suggestion?.source?.[k];
     if (fieldHelp?.[k]) return { level: 'low', why: 'doubt between several values of the PDF' };
+    if (k === 'invoiceDate' && yearFixed) return { level: 'medium', why: 'year of the document corrected' };
     if (!(fieldValues?.[k] || suggestion?.[k])) return { level: 'low', why: 'not found in the PDF' };
     if (einv || src === 'rule' || src === 'learned') return { level: 'high', why: einv ? 'e-invoice' : src === 'rule' ? 'rule' : 'label learned for this vendor' };
     if (src === 'model') return { level: 'high', why: 'same spot as in the model invoice' };
@@ -1735,7 +1809,7 @@ function readLearned(t: string, labels: string[] | undefined, kind: 'no' | 'date
 const NO_GOOD = /(variabiln|simplificada|aktenzeichen|kassenzeichen|invoice|rechnung|factura|facture|fattura|beleg|document|dokument|nota|note|gutschrift|credit|bill|receipt|recibo|quittung|ticket|abono|avoir|n[º°o]\.?$|nr\.?$|number|nummer|numero|número|#)/i;
 const NO_AFTER = /^\W{0,3}(ticket ?number|ticketnummer|document number|dokumentennummer|invoice number|rechnungsnummer)\b/i;
 const NO_INVOICE_WORD = /(invoice|rechnung|factura|facture|fattura|beleg|gutschrift|credit note|debit note|nota)/i;
-const NO_BAD = /\b(original|eori|p\.?\s?iva|fisc|cif|nif|capital|r\.?c\.?s|rea\b|id-nr|steuernr|steuernummer|st\.-nr|handelsreg|order|bestell|auftrag|pedido|ordine|commande|customer|kunde|cliente|client|vat|ust|mwst|tax|steuer|iban|bic|swift|tel|phone|fax|mobil|konto|account|cuenta|lieferschein|delivery|albar|asin|ean|plz|zip|hrb|registr|amtsgericht|blz|contract|vertrag|mandat|sepa|gläubiger|creditor id|page|seite|página|booking ref|buchungscode|postfach|p\.?\s?o\.?\s?box|apartado|tvr\b|tran\b|aut\b|resp\b|tpv\b|comer\b|terminal|id ap|i[čc]o\b|di[čc]\b)/i;
+const NO_BAD = /\b(original|eori|p\.?\s?iva|fisc|cif|nif|capital|r\.?c\.?s|rea\b|id-nr|steuernr|steuernummer|st\.-nr|handelsreg|order|bestell|auftrag|pedido|ordine|commande|customer|kunde|cliente|client|vat|ust|mwst|tax|steuer|iban|bic|swift|tel|phone|fax|mobil|konto|account|cuenta|lieferschein|delivery|albar|asin|ean|plz|zip|hrb|registr|amtsgericht|blz|contract|vertrag|mandat|sepa|gläubiger|creditor id|sort code|page|seite|página|booking ref|buchungscode|postfach|p\.?\s?o\.?\s?box|apartado|tvr\b|tran\b|aut\b|resp\b|tpv\b|comer\b|terminal|id ap|i[čc]o\b|di[čc]\b)/i;
 // (tvr/tran/aut/resp/tpv/comer: datos del datáfono en los tickets, "TVR: 00000460", feedback 17.12.2026)
 const DATE_GOOD = /(invoice ?date|rechnungsdatum|belegdatum|fecha(?: de)?(?: la)? factura|date de (?:la )?facture|data (?:della )?fattura|debit note date|credit note date|credit memo date|gutschriftsdatum|issue date|date of issue|ausstellungsdatum|zdaniteln)/i;
 const DATE_WEAK = /(datum|date|fecha|data|vom|del|du|dated)\s*:?\s*$/i;
@@ -1767,6 +1841,8 @@ function noOptions(t: string, history: HistoryInvoice[], ids: string[]) {
     if (v.length < 4 || !/\d/.test(v) || idSet.has(squash(v))) continue;
     // Principio de un IBAN escrito en grupos ("ES16 2100 0812 …", Estudio Fenix, feedback 17.12.2026)
     if (/^[A-Z]{2}\d{2}$/.test(v) && /^\s\d{4}\s/.test(t.slice(m.index! + m[0].length))) continue;
+    // Código postal británico ("SO15 1GA", "RH20 3EW": dirección de Cox Consultancy, feedback 21.12.2026)
+    if (/^[A-Z]{1,2}\d[A-Z\d]?$/.test(v) && /^\s\d[A-Z]{2}(?![A-Za-z\d])/.test(t.slice(m.index! + m[0].length))) continue;
     // Importes ("1.234,50" → "1.234") y miles sueltos no son nº
     if (/^\d+[.,]\d{1,2}$/.test(v) || new RegExp(`^(?:${DATE_RE.source})`).test(v) || /^\d{1,3}(?:[.,]\d{3})+$/.test(v) || /^[.,]\d{2}(?!\d)/.test(t.slice(m.index! + m[0].length))) continue;
     if (new RegExp(`^(?:${DATE_RE.source})$`).test(v) || /^\d{1,3}(?:[.,]\d{3})*[.,]\d{2}$/.test(v) || /^\d{4,5}$/.test(v) && !shapes.some(x => sameShape(x, v, true))) continue;
