@@ -18,6 +18,8 @@ const es: Record<string, string> = {
   'Imported {year}:': 'Importado {year}:',
   'sheets without a company: {list}': 'pestañas sin empresa: {list}',
   'Monthly Closing Tracking': 'Tracking Cierre Mensual',
+  'Month-End Closing': 'Cierre mensual',
+  'Audit Monthly Closing': 'Cierre mensual auditoría',
   'Year-End Audit Tracking': 'Tracking Cierre Anual / Auditoría',
   'Add the year-end tasks by hand · click the status: done → pending → empty · right-click: comment': 'Añade a mano las tareas del cierre anual · clic en el estado: hecha → pendiente → vacío · clic derecho: comentario',
   'Status': 'Estado',

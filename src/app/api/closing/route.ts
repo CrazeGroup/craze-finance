@@ -12,8 +12,10 @@ const params = (req: Request) => {
   if (!CLOSING_COMPANIES.includes(company)) throw new Error('Invalid company.');
   if (!year) throw new Error('Invalid year.');
   // Year-End Audit Tracking (?kind=audit): mismas tablas, tareas aparte con companyId "audit:<empresa>" y el estado en el mes 0
-  const kind = searchParams.get('kind') === 'audit' ? 'audit' : 'monthly';
-  return { company: kind === 'audit' ? `audit:${company}` : company, year };
+  // Audit Monthly Tasks (?kind=auditMonthly, solo CRAZE GmbH): segunda tabla mensual con companyId "auditmonthly:<empresa>"
+  const kind = searchParams.get('kind');
+  if (kind === 'auditMonthly' && company !== 'CRAZE') throw new Error('Audit Monthly Tasks are only for CRAZE GmbH.');
+  return { company: kind === 'audit' ? `audit:${company}` : kind === 'auditMonthly' ? `auditmonthly:${company}` : company, year };
 };
 
 // Tareas del cierre de una empresa y año (?company=&year=), con sus meses, y los usuarios de la web para asignarlas

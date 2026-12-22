@@ -34,6 +34,11 @@ export default function CierreMensualPage() {
   // Subempresas creadas en pantalla que aún no tienen tareas
   const [extraGroups, setExtraGroups] = useState<string[]>([]);
   const fileRef = useRef<HTMLInputElement>(null);
+  // Solo en CRAZE GmbH: interruptor Month-End Closing / Audit Monthly Closing (otra lista de tareas mensuales)
+  const [view, setView] = useState<'closing' | 'audit'>('closing');
+  useEffect(() => { if (localStorage.getItem('cierre:view') === 'audit') setView('audit'); }, []);
+  const audit = company === 'CRAZE' && view === 'audit';
+  const api = (extra = '') => `/api/closing?company=${encodeURIComponent(company)}&year=${year}${audit ? '&kind=auditMonthly' : ''}${extra}`;
 
   useEffect(() => { if (COMPANIES.includes(selectedCompany)) setCompany(selectedCompany); }, [selectedCompany]);
 
@@ -41,7 +46,7 @@ export default function CierreMensualPage() {
     setLoading(tr('Loading…'));
     setError('');
     try {
-      const res = await fetch(`/api/closing?company=${encodeURIComponent(company)}&year=${year}`);
+      const res = await fetch(api());
       const d = await res.json();
       if (!res.ok) throw new Error(d.error || tr('Error loading the tasks'));
       setTasks(d.tasks);
@@ -53,7 +58,7 @@ export default function CierreMensualPage() {
       setLoading('');
     }
   };
-  useEffect(() => { setExtraGroups([]); load(); }, [company, year]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setExtraGroups([]); setNewTask(null); load(); }, [company, year, audit]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const cellOf = (t: Task, month: number) => t.cells.find(c => c.month === month);
   const replaceCell = (cell: Cell) => setTasks(ts => ts.map(t => (t.id === cell.taskId
@@ -91,7 +96,7 @@ export default function CierreMensualPage() {
   };
   const addTask = async () => {
     if (!newTask?.description.trim()) return;
-    const res = await fetch(`/api/closing?company=${encodeURIComponent(company)}&year=${year}`, {
+    const res = await fetch(api(), {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(newTask),
     });
     const d = await res.json();
@@ -100,7 +105,7 @@ export default function CierreMensualPage() {
     setNewTask(null);
   };
   const copyPrevious = async () => {
-    const res = await fetch(`/api/closing?company=${encodeURIComponent(company)}&year=${year}`, {
+    const res = await fetch(api(), {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ copyFrom: year - 1 }),
     });
     if (!res.ok) setError((await res.json()).error); else load();
@@ -117,7 +122,7 @@ export default function CierreMensualPage() {
     const to = prompt(tr('New name of the sub-company'), from)?.trim();
     if (!to || to === from) return;
     if (!tasks.some(t => t.group === from)) { setExtraGroups(g => g.map(x => (x === from ? to : x))); return; }
-    const res = await fetch(`/api/closing?company=${encodeURIComponent(company)}&year=${year}`, {
+    const res = await fetch(api(), {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from, to }),
     });
     if (!res.ok) setError((await res.json()).error); else setTasks(ts => ts.map(t => (t.group === from ? { ...t, group: to } : t)));
@@ -126,7 +131,7 @@ export default function CierreMensualPage() {
     const n = tasks.filter(t => t.group === group).length;
     if (n && !confirm(tr('Delete the sub-company {group} and its {n} tasks of {year}?', { group, n, year }))) return;
     if (n) {
-      const res = await fetch(`/api/closing?company=${encodeURIComponent(company)}&year=${year}&group=${encodeURIComponent(group)}`, { method: 'DELETE' });
+      const res = await fetch(api(`&group=${encodeURIComponent(group)}`), { method: 'DELETE' });
       if (!res.ok) { setError((await res.json()).error); return; }
     }
     setTasks(ts => ts.filter(t => t.group !== group));
@@ -172,16 +177,16 @@ export default function CierreMensualPage() {
       <header className="sticky top-0 z-20 bg-white border-b border-gray-200">
         <div className="w-full px-4 md:px-8 py-3 flex flex-wrap items-center gap-x-6 gap-y-3">
           <div className="mr-auto">
-            <p className="font-bold text-gray-900 leading-tight text-lg">{tr('Monthly Closing Tracking')}</p>
+            <p className="font-bold text-gray-900 leading-tight text-lg">{audit ? tr('Audit Monthly Closing') : tr('Monthly Closing Tracking')}</p>
             <p className="text-xs text-gray-500">{tr('Click a month: done → pending → empty (not applicable) · right-click: comment')}</p>
           </div>
           {loading && <span className="flex items-center gap-2 text-sm text-gray-500"><Loader2 size={16} className="animate-spin" /> {loading}</span>}
           <select value={year} onChange={e => setYear(Number(e.target.value))} className={input}>
             {[thisYear + 1, thisYear, thisYear - 1, thisYear - 2].map(y => <option key={y} value={y}>{y}</option>)}
           </select>
-          <button onClick={() => fileRef.current?.click()} className="flex items-center gap-2 border border-gray-200 text-sm font-semibold px-3 py-2 rounded-lg hover:bg-gray-50">
+          {!audit && <button onClick={() => fileRef.current?.click()} className="flex items-center gap-2 border border-gray-200 text-sm font-semibold px-3 py-2 rounded-lg hover:bg-gray-50">
             <Upload size={16} /> {tr('Import Excel')}
-          </button>
+          </button>}
           <input ref={fileRef} type="file" accept=".xlsx,.xls" className="hidden" onChange={e => importExcel(e.target.files?.[0] || null)} />
           <button onClick={addGroup} className="flex items-center gap-2 border border-gray-200 text-sm font-semibold px-3 py-2 rounded-lg hover:bg-gray-50">
             <Plus size={16} /> {tr('New sub-company')}
@@ -199,6 +204,16 @@ export default function CierreMensualPage() {
               </button>
             ))}
           </div>
+          {company === 'CRAZE' && (
+            <div className="flex bg-gray-100 rounded-lg p-1">
+              {(['closing', 'audit'] as const).map(v => (
+                <button key={v} onClick={() => { setView(v); localStorage.setItem('cierre:view', v); }}
+                  className={`px-3 py-1.5 rounded-md text-sm font-semibold ${view === v ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-900'}`}>
+                  {v === 'closing' ? tr('Month-End Closing') : tr('Audit Monthly Closing')}
+                </button>
+              ))}
+            </div>
+          )}
           <select value={assigneeFilter} onChange={e => setAssigneeFilter(e.target.value)} className={input}>
             <option value="">{tr('All owners')}</option>
             {assignees.map(a => <option key={a} value={a}>{shortUser(a)}</option>)}
