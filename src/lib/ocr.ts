@@ -687,7 +687,7 @@ export function finalTotals(t: string) {
 // Total rotulado del documento (el último): "Total factura: 235,21", "TOTAL COMPRA € 5.32", "Endbetrag / grand total
 // 440,40 EURO", "Total 91.30". No "Zwischensumme" / "Subtotal" ni "Summe Netto" / "Total net"
 export function labelledTotal(t: string) {
-  const re = /(?<![A-Za-zÄÖÜäöü])(total factura|total compra|total amount due|amount due|grand total|invoice total|rechnungsbetrag|endbetrag|gesamtbetrag|importe total|total a pagar|import per abonar|total)(?!\s*(?:netto|net|neto|exkl|excl|sin iva|ohne))\s*:?\s*(?:EUR|€|GBP|£|CHF|USD|\$)?\s*(-?\s?\d{1,3}(?:[.,']\d{3})*[.,]\d{2})(?![\d.,]?\d)/gi;
+  const re = /(?<![A-Za-zÄÖÜäöü])(total factura|total compra|total amount due|amount due|grand total|invoice total|rechnungsbetrag|endbetrag|gesamtbetrag|gesamtsumme|importe total|total a pagar|import per abonar|total)(?!\s*(?:netto|net|neto|exkl|excl|sin iva|ohne))\s*:?\s*(?:EUR|€|GBP|£|CHF|USD|\$)?\s*(-?\s?\d{1,3}(?:[.,']\d{3})*[.,]\d{2})(?![\d.,]?\d)/gi;
   let last: number | null = null;
   for (const m of t.matchAll(re)) {
     if (/zwischen|sub/i.test(t.slice(Math.max(0, m.index! - 8), m.index!))) continue;
@@ -719,7 +719,9 @@ function totalsOf(t: string, model: HistoryInvoice | undefined, rate?: number, p
   const set = [...new Set(list)].filter(v => v > 0).sort((a, b) => b - a);
   const near = (v: number) => set.find(x => Math.abs(x - v) <= Math.max(0.02, v * 0.0002));
   const split = model ? modelSplit(model) : null;
-  const zeroInPdf = /tax ?free|steuerfrei|exent[oa]|reverse charge|nicht steuerbar|0[.,]00 ?%|\b(?:VAT|MwSt|USt|IVA|TVA)\s*:?\s*\(?0 ?%/i.test(t);
+  // ("MwSt. (0,000%) Steuerschuldumkehr", Microsoft Azure: salía 0,11 + 0,01 de los importes de la tabla de consumo,
+  // feedback 22.12.2026)
+  const zeroInPdf = /tax ?free|steuerfrei|exent[oa]|reverse charge|steuerschuldumkehr|nicht steuerbar|(?<![\d.,])0[.,]00+ ?%|\b(?:VAT|MwSt|USt|IVA|TVA)\.?\s*:?\s*\(?0(?:[.,]0+)? ?%/i.test(t);
   const taxFree = rate != null ? rate === 0 : split?.rate === 0 || zeroInPdf;
   // Modelo sin IVA y el PDF dice IVA 0 % ("Tax Rate - VAT 0%", Amazon Ads UK): no se prueban otros tipos (con 19 %
   // salían 0,41 + 0,08 = 0,48 de los importes de las campañas)
@@ -766,7 +768,7 @@ function totalsOf(t: string, model: HistoryInvoice | undefined, rate?: number, p
     const top = (set.some(v => cur.has(v)) ? set.filter(v => cur.has(v)) : set).slice(0, 5);
     // Total rotulado ("Total Amount Due -598.89 GBP", "Endbetrag 440,40"): el último que sea candidato, antes que el que
     // más se repite (Amazon UK: el ajuste 503,27 sale 3 veces)
-    const labelled = [...t.matchAll(new RegExp(`(?:total amount due|amount due|grand total|invoice total|total amount|rechnungsbetrag|endbetrag|gesamtbetrag|total factura|importe total)\\s*:?\\s*(?:[A-Z]{3}|€|£|\\$)?\\s*-?(${AMT})`, 'gi'))]
+    const labelled = [...t.matchAll(new RegExp(`(?:total amount due|amount due|grand total|invoice total|total amount|rechnungsbetrag|endbetrag|gesamtbetrag|gesamtsumme|total factura|importe total)\\s*:?\\s*(?:[A-Z]{3}|€|£|\\$)?\\s*-?(${AMT})`, 'gi'))]
       .map(m => amounts(m[1])[0]).filter(v => v != null && top.includes(v)).pop()
       // o con el rótulo detrás ("16659,06Gesamtpreis EUR" antes que el tipo de cambio "24,41 EURCZK", SEVEROTISK)
       ?? [...t.matchAll(new RegExp(`(?<![\\d.,])(${AMT})\\s?(?:Gesamt\\p{L}*|Total|Summe|Endbetrag)\\s?(?:${sym})`, 'gu'))]
@@ -1936,8 +1938,15 @@ export function fileNameNo(fileName: string, text: string) {
     }
     return false;
   };
+  // Año + nº ("Rechnung 2026_75 vom 22.12.2026 Mandant 70341.pdf"; el PDF de Dr. Vaih pone "Rechnung 2026" y "- 75" en
+  // otra línea, feedback 22.12.2026): "2026-75" si el PDF trae el año y "-75" / "- 75"
+  const yearNo = () => {
+    const m = fileName.match(/(?<![\d.])(20\d{2})[_-](\d{1,6})(?![\d]|[_.-]\d)/);
+    if (!m || !new RegExp(`(?<!\\d)${m[1]}(?!\\d)`).test(t) || !new RegExp(`(?<![\\d.,])(?:${m[1]}\\s*)?[-/]\\s?${m[2]}(?![\\d.,]?\\d)`).test(t)) return '';
+    return `${m[1]}-${m[2]}`;
+  };
   return variants.find(p => [...t.matchAll(new RegExp(`(?<![\\p{L}\\d])${escapeRe(p).replace(/-/g, '[-\\s]')}(?![\\p{L}\\d])`, 'giu'))]
-    .some(m => !NO_BAD.test(labelAt(t, m.index!)))) || variants.find(split) || '';
+    .some(m => !NO_BAD.test(labelAt(t, m.index!)))) || variants.find(split) || yearNo();
 }
 // Referencia de acreedor ISO 11649 de la QR-Rechnung suiza ("Referenz RF49 R202 6000 …"): nunca es el nº de factura
 const CREDITOR_REF = /^RF\d{2}/i;

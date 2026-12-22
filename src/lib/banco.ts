@@ -1324,12 +1324,40 @@ export async function templateName(ctx: BcContext, journalId: string) {
 // Crea las líneas (sin registrar) con el banco como contrapartida. Las de un mismo movimiento comparten nº de documento;
 // sin nº, BC pone el siguiente de la serie del lote. Tipo de documento y liquidación (no están en la API v2) se ponen
 // después en la página General_Journals_Excel.
+// Siguiente nº de la serie del lote para los movimientos sin nº (feedback Jordi Osorio 22.12.2026): sin nº, BC incrementa
+// el de la línea anterior del lote, y tras un cobro de Amazon (nº de pago 100000…, FCS…) o de Markant seguía esa
+// numeración. El siguiente es el posterior al mayor entre el Last No. Used de la serie (No_Series_Excel) y los nº del
+// lote con la forma de la serie (CRZ-GJ26-03584 → CRZ-GJ26-03585). null = sin serie: lo pone BC
+export const incDocNo = (no: string) => no.replace(/(\d+)(?!.*\d)/, d => String(Number(d) + 1).padStart(d.length, '0'));
+async function seriesNumbers(ctx: BcContext, journal: { id: string; code: string }) {
+  try {
+    const batch = (await bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/workflowGenJournalBatches`, { $filter: `id eq ${journal.id}`, $select: 'journalTemplateName,numberSeries' }), ctx.token))[0];
+    const code = String(batch?.numberSeries || '');
+    if (!code) return null;
+    const series = (await bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/No_Series_Excel`, { $filter: `Code eq '${q(code)}'`, $select: 'Code,StartNo,LastNoUsed' }), ctx.token))[0];
+    const ref = String(series?.LastNoUsed || series?.StartNo || '');
+    const m = ref.match(/^(.*?)(\d+)$/);
+    if (!m) return null;
+    const shape = new RegExp(`^${m[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\d{${m[2].length}}$`);
+    const lines = await bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/General_Journals_Excel`, {
+      $filter: `Journal_Template_Name eq '${q(String(batch.journalTemplateName || ''))}' and Journal_Batch_Name eq '${q(journal.code)}'`, $select: 'Line_No,Document_No',
+    }), ctx.token).catch(() => [] as any[]);
+    let last = series?.LastNoUsed ? ref : '';
+    for (const l of lines) { const d = String(l.Document_No || ''); if (shape.test(d) && d > last) last = d; }
+    let next = last ? incDocNo(last) : ref;
+    return () => { const v = next; next = incDocNo(next); return v; };
+  } catch {
+    return null;
+  }
+}
+
 export async function sendToBatch(ctx: BcContext, journal: { id: string; code: string }, bankNo: string, movements: SendMovement[], bankType: AccountType = 'Bank Account') {
   const base = `${ctx.apiBase}/journals(${journal.id})/journalLines`;
   const created: { id: string; lineNumber: number; documentNumber: string; docType: string; applies?: { type: string; no: string } }[] = [];
+  const nextNo = movements.some(mv => !mv.documentNo.trim()) ? await seriesNumbers(ctx, journal) : null;
   try {
     for (const mv of movements) {
-      let docNo = mv.documentNo.trim();
+      let docNo = mv.documentNo.trim() || (nextNo ? nextNo() : '');
       for (const l of mv.lines) {
         const r = await bcRequest('POST', base, ctx.token, {
           accountType: l.accountType, accountNumber: l.accountNo, postingDate: mv.date, ...(docNo ? { documentNumber: docNo } : {}),
