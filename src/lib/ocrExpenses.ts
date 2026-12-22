@@ -4,7 +4,7 @@ import type { HistoryInvoice, OcrLine, OcrSuggestion } from '@/lib/ocr';
 // cuenta el resumen: cada fila es una línea de la factura (1 × importe, Description 2 = "<Empfänger> <dd.mm>"), con el
 // artículo de ese Empfänger en las facturas anteriores del empleado (Description 2), si no por el tipo de gasto
 // (taxi/vuelo/hotel → viajes, gasolinera/parking → vehículo, restaurante → representación…) y si no el artículo más usado
-// del empleado. Nº = "<MES> <AÑO>" de la cabecera ("DEZEMBER 2026", como lo registró Ramon), fecha = la última fila.
+// del empleado. Nº = "<MES> <AÑO>" de la cabecera ("DEZEMBER 2026", como lo registró Ramon), fecha = la de entrega (expenseReportDate en ocr.ts).
 // Los tickets de las páginas siguientes no se leen (el modelo repartía el taxi de 24,30 en 39 líneas de céntimos)
 
 export type ExpenseRow = { date: string; payee: string; amount: number };

@@ -1173,12 +1173,33 @@ function ticketVatRule(s: OcrSuggestion, text: string) {
   s.net = s.total; s.vat = 0;
 }
 
-function expenseRuleFields(s: OcrSuggestion, h: { help: FieldHelp; values: { invoiceNo: string; invoiceDate: string } }) {
+// Fecha de una Spesenabrechnung: la de su entrega, como se registran las del empleado (fecha de factura = registro =
+// vencimiento = el día que llega, no la del último gasto; feedback de Ramon 22.12.2026, "DEZEMBER 2026" enviada el
+// 22.12 con gastos hasta el 18.12): "Datum der Freigabe" si está rellena, si no la fecha del nombre del archivo
+// ("22122026_… Spesenabrechnung.pdf"), si no hoy; nunca antes de la última fila
+export function expenseReportDate(text: string, fileName: string, lastDate: string, today = new Date().toISOString().slice(0, 10)) {
+  const valid = (y: number, m: number, d: number) => {
+    if (y < 100) y += 2000;
+    const iso = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    const t = Date.parse(iso);
+    return m >= 1 && m <= 12 && d >= 1 && d <= 31 && !isNaN(t) && new Date(t).getUTCDate() === d
+      && Math.abs(t - Date.parse(today)) <= 120 * 86400000 ? iso : '';
+  };
+  const fr = text.match(/Datum der Freigabe\D{0,40}?(\d{1,2})\s*[.\/]\s*(\d{1,2})\s*[.\/]\s*(\d{2,4})/i);
+  const base = fileName.replace(/^.*[\/]/, '');
+  const dmy = base.match(/(?<!\d)(\d{2})(\d{2})(20\d{2})(?!\d)/);
+  const ymd = base.match(/(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)/);
+  const date = (fr && valid(+fr[3], +fr[2], +fr[1])) || (dmy && valid(+dmy[3], +dmy[2], +dmy[1])) || (ymd && valid(+ymd[1], +ymd[2], +ymd[3])) || today;
+  return lastDate && date < lastDate ? lastDate : date;
+}
+
+function expenseRuleFields(s: OcrSuggestion, h: { help: FieldHelp; values: { invoiceNo: string; invoiceDate: string } }, text: string, fileName: string) {
   // (los valores de la regla se guardaron antes de que fieldHelpFor los sustituyera)
   const r = s as OcrSuggestion & { expense?: { invoiceNo: string; invoiceDate: string } };
   if (!r.expense) return;
   if (r.expense.invoiceNo) { s.invoiceNo = h.values.invoiceNo = r.expense.invoiceNo; delete h.help.invoiceNo; }
-  if (r.expense.invoiceDate) { s.invoiceDate = s.postingDate = h.values.invoiceDate = r.expense.invoiceDate; delete h.help.invoiceDate; }
+  r.expense.invoiceDate = expenseReportDate(text, fileName, r.expense.invoiceDate);
+  s.invoiceDate = s.postingDate = s.dueDate = h.values.invoiceDate = r.expense.invoiceDate; delete h.help.invoiceDate;
   s.source = { invoiceNo: r.expense.invoiceNo ? 'rule' : s.source?.invoiceNo || 'guess', invoiceDate: r.expense.invoiceDate ? 'rule' : s.source?.invoiceDate || 'guess' };
   delete r.expense;
 }
@@ -1746,8 +1767,8 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
       suggestion.invoiceNo = h.values.invoiceNo; suggestion.invoiceDate = h.values.invoiceDate;
       if (ocr && suggestion.invoiceNo) suggestion.invoiceNo = ocrFitShape(suggestion.invoiceNo, history.map(x => x.vendorInvoiceNumber));
       if (vendor) { ticketRules(suggestion, text, vendor.name, h); dbCreditRules(suggestion, text, vendor.name, h); }
-      // Spesenabrechnung: nº = "<MES> <AÑO>" de la cabecera y fecha = la última fila (expenseReportRules), sin dudas
-      if (expenseDoc) expenseRuleFields(suggestion, h);
+      // Spesenabrechnung: nº = "<MES> <AÑO>" de la cabecera y fecha = la de entrega (expenseReportDate), sin dudas
+      if (expenseDoc) expenseRuleFields(suggestion, h, text, file);
       monthSuffixRule(suggestion, history, h);
       // Proveedores de tarjeta ("… (Credit Card)"): se paga al momento, vence el día de la factura
       if (!suggestion.dueDate && vendor && /credit card|kreditkarte|tarjeta/i.test(vendor.name)) suggestion.dueDate = suggestion.invoiceDate;

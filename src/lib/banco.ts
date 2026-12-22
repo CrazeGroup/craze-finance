@@ -41,7 +41,9 @@ export type MovementResult = Movement & {
   // Cuadrado con un apunte de BC, pero había otros igual de buenos (P4, 17.12.2026): se enseñan para revisarlo
   alternatives?: { docNo: string; date: string; description: string; balNo: string; amount: number }[];
 };
-export type OpenEntry = { side: 'Customer' | 'Vendor'; no: string; name: string; docType: string; docNo: string; extDocNo: string; remaining: number };
+export type OpenEntry = { side: 'Customer' | 'Vendor'; no: string; name: string; docType: string; docNo: string; extDocNo: string; remaining: number;
+  // Descuento por pronto pago aún posible y hasta cuándo (Pmt. Disc. Tolerance Date, si no Pmt. Discount Date)
+  pmtDisc?: number; pmtDiscDate?: string };
 export type Party = { side: 'Customer' | 'Vendor'; no: string; name: string };
 export type BatchLine = { date: string; bankAmount: number; docNo: string; description: string; account?: string };
 
@@ -519,13 +521,19 @@ export function balanceCutoff(movements: Movement[], history: LedgerEntry[], ope
 
 export async function openEntries(ctx: BcContext): Promise<OpenEntry[]> {
   const [cust, vend] = await Promise.all([
-    bcFetchAll(odataUrl(`${ctx.customApiBase}/custLedgerEntries`, { $filter: 'open eq true', $select: 'customerNo,customerName,documentType,documentNo,externalDocumentNo,remainingAmount' }), ctx.token),
-    bcFetchAll(odataUrl(`${ctx.customApiBase}/vendorLedgerEntries`, { $filter: 'open eq true', $select: 'vendorNo,vendorName,documentType,documentNo,externalDocumentNo,remainingAmount' }), ctx.token),
+    bcFetchAll(odataUrl(`${ctx.customApiBase}/custLedgerEntries`, { $filter: 'open eq true', $select: 'customerNo,customerName,documentType,documentNo,externalDocumentNo,remainingAmount,remainingPmtDiscPossible,pmtDiscountDate,pmtDiscToleranceDate' }), ctx.token),
+    bcFetchAll(odataUrl(`${ctx.customApiBase}/vendorLedgerEntries`, { $filter: 'open eq true', $select: 'vendorNo,vendorName,documentType,documentNo,externalDocumentNo,remainingAmount,remainingPmtDiscPossible,pmtDiscountDate,pmtDiscToleranceDate' }), ctx.token),
   ]);
   const docType = (t: string) => String(t || '').replace(/_x0020_/g, ' ');
+  const realDate = (d: any) => (d && !String(d).startsWith('0001') ? String(d).slice(0, 10) : '');
+  const disc = (r: any) => {
+    const pmtDisc = Number(r.remainingPmtDiscPossible) || 0;
+    const pmtDiscDate = [realDate(r.pmtDiscToleranceDate), realDate(r.pmtDiscountDate)].filter(Boolean).sort().pop() || '';
+    return pmtDisc && pmtDiscDate ? { pmtDisc, pmtDiscDate } : {};
+  };
   return [
-    ...cust.map((r: any) => ({ side: 'Customer' as const, no: r.customerNo, name: r.customerName, docType: docType(r.documentType), docNo: String(r.documentNo || ''), extDocNo: String(r.externalDocumentNo || ''), remaining: Number(r.remainingAmount) || 0 })),
-    ...vend.map((r: any) => ({ side: 'Vendor' as const, no: r.vendorNo, name: r.vendorName, docType: docType(r.documentType), docNo: String(r.documentNo || ''), extDocNo: String(r.externalDocumentNo || ''), remaining: Number(r.remainingAmount) || 0 })),
+    ...cust.map((r: any) => ({ side: 'Customer' as const, no: r.customerNo, name: r.customerName, docType: docType(r.documentType), docNo: String(r.documentNo || ''), extDocNo: String(r.externalDocumentNo || ''), remaining: Number(r.remainingAmount) || 0, ...disc(r) })),
+    ...vend.map((r: any) => ({ side: 'Vendor' as const, no: r.vendorNo, name: r.vendorName, docType: docType(r.documentType), docNo: String(r.documentNo || ''), extDocNo: String(r.externalDocumentNo || ''), remaining: Number(r.remainingAmount) || 0, ...disc(r) })),
   ];
 }
 
@@ -1090,8 +1098,7 @@ function fromHistory(m: Movement, books: Booking[], own: Set<string>) {
 }
 
 // Facturas abiertas citadas en el concepto (nº de documento o nº de documento externo)
-function citedEntries(m: Movement, open: OpenEntry[]) {
-  const side = m.amount > 0 ? 'Customer' : 'Vendor';
+function citedEntries(m: Movement, open: OpenEntry[], side: 'Customer' | 'Vendor' = m.amount > 0 ? 'Customer' : 'Vendor') {
   const text = ` ${m.purpose.toUpperCase().replace(/[^A-Z0-9-]+/g, ' ')} `;
   const compact = m.purpose.toUpperCase().replace(/[^A-Z0-9]/g, '');
   const runs = new Set(m.purpose.match(/\d{6,}/g) || []);
@@ -1104,6 +1111,21 @@ function citedEntries(m: Movement, open: OpenEntry[]) {
     const ext = o.extDocNo.toUpperCase().replace(/[^A-Z0-9]/g, '');
     return ext.length >= 6 && compact.includes(ext);
   });
+}
+
+// Descuento por pronto pago que el cliente puede haber descontado a la fecha del movimiento: hasta 7 días después de
+// la fecha de descuento, porque el cobro llega al banco días después de que el cliente lo ordena (VEDES, 22.12.2026:
+// Skonto de CRZ-SI26-04158 con fecha 19.12 en un cobro del 22.12). Pasada la fecha BC no lo concede solo: lo avisa la nota
+const PMT_DISC_GRACE_DAYS = 7;
+function pmtDiscAt(m: Movement, c: OpenEntry) {
+  if (!c.pmtDisc || !c.pmtDiscDate) return 0;
+  return Date.parse(m.date) - Date.parse(c.pmtDiscDate) <= PMT_DISC_GRACE_DAYS * 86400000 ? c.pmtDisc : 0;
+}
+function lateDiscNote(m: Movement, entries: OpenEntry[]) {
+  const late = entries.filter(c => pmtDiscAt(m, c) && m.date > c.pmtDiscDate!);
+  return late.length
+    ? ` · Cash discount taken after its date on ${late.map(c => `${c.docNo} (${c.pmtDiscDate!.split('-').reverse().join('.')}, ${r2(c.pmtDisc!).toFixed(2)})`).join(', ')}: BC will not grant it on its own, adjust the Pmt. Disc. Tolerance Date or post the difference`
+    : '';
 }
 
 // Índices de values (hasta 14) que suman target
@@ -1200,6 +1222,29 @@ export function suggest(
     // Facturas abiertas citadas en el concepto
     const cited = citedEntries(m, open);
     const citedParties = new Set(cited.map(o => o.no));
+    // Varias cuentas o facturas del otro lado citadas (VEDES, feedback de Jordi Osorio 22.12.2026: un cobro de
+    // 31.500,49 = 3 facturas de dos clientes VEDES, Penny 300005 y Netto 300384, con el 3 % de Skonto, menos la factura
+    // de compra 99083351 del proveedor 7003147 VEDES): solo cuando todo junto da el importe, con o sin el descuento
+    // por pronto pago aún posible a la fecha del movimiento
+    const citedOther = citedEntries(m, open, m.amount > 0 ? 'Vendor' : 'Customer');
+    if (cited.length && (citedParties.size > 1 || citedOther.length)) {
+      const all = [...cited, ...citedOther];
+      const discOf = (c: OpenEntry) => pmtDiscAt(m, c);
+      const plain = cents(all.reduce((t, c) => t + c.remaining, 0));
+      const withDisc = cents(all.reduce((t, c) => t + c.remaining - discOf(c), 0));
+      const useDisc = plain !== cents(m.amount) && withDisc === cents(m.amount) && withDisc !== plain;
+      if (plain === cents(m.amount) || useDisc) {
+        const lines = all.map((c): SuggestedLine => {
+          const name = c.name || partyName.get(`${c.side}|${c.no}`) || m.name;
+          return { ...line(c.side, c.no, `${name} ${c.docNo}`, c.remaining - (useDisc ? discOf(c) : 0)), accountName: name, appliesToDocType: docType(c.docType), appliesToDocNo: c.docNo };
+        });
+        const disc = useDisc ? r2(all.reduce((t, c) => t + discOf(c), 0)) : 0;
+        const less = citedOther.length ? ` less ${citedOther.map(c => `${c.docNo} (${c.extDocNo || c.docNo}) from ${c.name}`).join(', ')}` : '';
+        const late = useDisc ? lateDiscNote(m, all) : '';
+        out.set(m.idx, { documentNo, source: 'Invoice', note: `Invoices ${cited.map(c => c.docNo).join(', ')}${disc ? ` with cash discount (${disc.toFixed(2)})` : ''}${less} match the amount${late}`, lines });
+        continue;
+      }
+    }
     if (cited.length && citedParties.size === 1) {
       const o = cited[0];
       const total = cents(cited.reduce((t, c) => t + c.remaining, 0));
@@ -1207,8 +1252,12 @@ export function suggest(
       const applied = (c: OpenEntry): SuggestedLine => ({ ...line(o.side, o.no, `${name} ${c.docNo}`, c.remaining), accountName: name, appliesToDocType: docType(c.docType), appliesToDocNo: c.docNo });
       // La diferencia puede ser una factura abierta del otro lado con nombre parecido (cobro neto de una factura de compra)
       const other = open.find(c => c.side !== o.side && cents(c.remaining) === cents(m.amount) - total && firstWord(c.name) === firstWord(name));
+      const discOf = (c: OpenEntry) => pmtDiscAt(m, c);
+      const disc = r2(cited.reduce((t, c) => t + discOf(c), 0));
       if (total === cents(m.amount)) {
         out.set(m.idx, { documentNo, source: 'Invoice', note: `Invoices ${cited.map(c => c.docNo).join(', ')} match the amount`, lines: cited.map(applied) });
+      } else if (disc && total - cents(disc) === cents(m.amount)) {
+        out.set(m.idx, { documentNo, source: 'Invoice', note: `Invoices ${cited.map(c => c.docNo).join(', ')} with cash discount (${disc.toFixed(2)}) match the amount${lateDiscNote(m, cited)}`, lines: cited.map(c => ({ ...applied(c), amount: r2(c.remaining - discOf(c)) })) });
       } else if (other) {
         const otherLine: SuggestedLine = { ...line(other.side, other.no, `${other.name} ${other.docNo}`, other.remaining), accountName: other.name, appliesToDocType: docType(other.docType), appliesToDocNo: other.docNo };
         out.set(m.idx, { documentNo, source: 'Invoice', note: `Invoices ${cited.map(c => c.docNo).join(', ')} less ${other.docNo} from ${other.name} match the amount`, lines: [...cited.map(applied), otherLine] });
