@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { getDocumentProxy, extractText } from 'unpdf';
 import { bcFetchAll, BcContext, odataUrl } from '@/lib/bcClient';
 import { wolffstoreRules } from '@/lib/ocrWolffstore';
+import { expenseReportRules, expenseZone } from '@/lib/ocrExpenses';
 import { attachFile, bcRequest } from '@/lib/bcWrite';
 import { cached, readSetting, writeSetting, HOUR } from '@/lib/reporting/cache';
 import { companyCurrency } from '@/lib/royalties';
@@ -180,7 +181,10 @@ async function freshVendors<T>(ctx: BcContext, pick: (vendors: VendorRow[]) => T
 // Palabras que no distinguen a un proveedor
 const STOP = new Set(['gmbh', 'co', 'kg', 'ltd', 'limited', 'llc', 'inc', 'sl', 'slu', 'sa', 'sas', 'sarl', 'srl', 'ag', 'se', 'bv', 'nv', 'ab', 'oy', 'as',
   'the', 'and', 'und', 'de', 'del', 'la', 'el', 'les', 'der', 'die', 'das', 'en', 'et', 'of', 'for', 'mbh', 'ohg', 'ug', 'plc', 'spa',
-  'eur', 'usd', 'gbp', 'chf', 'cny', 'rmb', 'sepa', 'lastschrift', 'credit', 'card', 'paypal', 'kreditkarte', 'craze']);
+  'eur', 'usd', 'gbp', 'chf', 'cny', 'rmb', 'sepa', 'lastschrift', 'credit', 'card', 'paypal', 'kreditkarte', 'craze', 'eg', 'ev', 'ek']);
+// Palabras de nombre que solas no identifican: "deutsche Umsatzsteuer" en la factura de Spielwarenmesse eG daba Deutsche
+// Lufthansa AG (feedback 22.12.2026)
+const WEAK_NAME = new Set(['deutsche', 'deutscher', 'deutschland', 'international', 'group', 'holding', 'services', 'service', 'europe', 'management']);
 const nameWords = (name: string) => norm(name.replace(/\([^)]*\)/g, ' ')).split(/[^a-z0-9]+/).filter(w => w.length >= 2 && !STOP.has(w));
 const vendorCurrency = (v: VendorRow) => v.currency || v.name.match(/\((USD|EUR|GBP|CHF|CNY|AED)\)/i)?.[1]?.toUpperCase() || '';
 
@@ -216,7 +220,9 @@ export async function matchVendors(ctx: BcContext, text: string, ids: string[], 
   // de Kaufland Marketplace "Magic", "Rainbow" y "Stadt" salían en títulos de producto (Magic Rainbow, Stadt Karlsruhe)
   // El pasajero de un billete ("HILGER, STEFANIE / Travel data for / Reisedaten für") no es el emisor: daba como
   // dudoso al empleado-proveedor 7300025 Hilger Stefanie frente a Lufthansa (feedback 10.12.2026)
-  const zone = withoutPassenger(text.length > 5000 ? `${text.slice(0, 3000)}\n${text.slice(-1500)}` : text);
+  // Spesenabrechnung: solo la cabecera y el pie del resumen; las filas son comercios (DIOR, LOUIS VUITTON…) y los
+  // tickets de las páginas siguientes también (feedback 22.12.2026: salía Louis Vuitton en vez del empleado)
+  const zone = withoutPassenger(expenseZone(text) ?? (text.length > 5000 ? `${text.slice(0, 3000)}\n${text.slice(-1500)}` : text));
   const words = new Set(norm(zone).split(/[^a-z0-9]+/));
   const flat = norm(zone).replace(/[^a-z0-9]+/g, ' ');
   // Un banco nombrado en los datos de pago ("Zahlungen an Stadt Karlsruhe, Sparkasse Karlsruhe, IBAN: …") es el banco
@@ -247,7 +253,7 @@ export async function matchVendors(ctx: BcContext, text: string, ids: string[], 
     const nw = nameWords(v.name);
     const bank = BANK_NAME.test(v.name);
     const hit = nw.filter(w => (bank ? payWords : words).has(w));
-    if (hit.length && hit.some(w => w.length >= 4)) {
+    if (hit.length && hit.some(w => w.length >= 4 && !WEAK_NAME.has(w))) {
       // Más palabras coincidentes = nombre más concreto ("Amazon EU SARL, Niederlassung Deutschland" frente a "Amazon EU SARL")
       score += 3 * hit.length / nw.length + 0.5 * (hit.length - 1);
       const full = norm(v.name.replace(/\([^)]*\)/g, ' ')).replace(/[^a-z0-9]+/g, ' ').trim();
@@ -632,8 +638,10 @@ function joinSpacedThousands(t: string) {
 }
 // Importes con 2 decimales ("1,454.67", "1.454,67", "4150.00"); los separadores de miles no pueden ser espacios
 // (en las tablas "1 108.80" es cantidad + precio)
+// Miles suizos con apóstrofo tipográfico ("Gesamt (netto): 3’200.00 CHF", 4PAWS, feedback 22.12.2026): como "'"
+const swissQuotes = (t: string) => t.replace(/(\d)[’ʼ´](?=\d{3}(?!\d))/g, "$1'");
 function amounts(t: string) {
-  t = joinSpacedThousands(t);
+  t = joinSpacedThousands(swissQuotes(t));
   const out: number[] = [];
   for (const m of t.matchAll(/(?<![\d.,])\d{1,3}(?:([.,'])\d{3})*[.,]\d{2}(?![\d.,]?\d)|(?<![\d.,])\d+[.,]\d{2}(?![\d.,]?\d)/g)) {
     const s = m[0], dec = s.length - 3;
@@ -672,7 +680,8 @@ function modelSplit(model: HistoryInvoice) {
 export function finalTotals(t: string) {
   // "EURGesamt : 9.580,94 0,00 9.580,94" (Markant, feedback 21.12.2026): la divisa pegada a la etiqueta
   t = t.replace(/\b([A-Z]{3})(Gesamt|Total|Summe)/g, '$1 $2');
-  const AMT = '-?\\d{1,3}(?:[.,\\u2009 ]?\\d{3})*[.,]\\d{2}';
+  t = swissQuotes(t);
+  const AMT = "-?\\d{1,3}(?:[.,'\\u2009 ]?\\d{3})*[.,]\\d{2}";
   const re = new RegExp(`(?<![A-Za-zÄÖÜäöü])(?:Gesamtsumme|Summe|Gesamtbetrag|Gesamt|Rechnungsbetrag|Endbetrag|Total(?: amount| invoice| factura)?|Importe total|Invoice total|Grand total)(?:\\s*\\(?[A-Z]{3}\\)?)?(?:\\s*\\d{1,2}(?:[.,]\\d)?\\s?%)?\\s*:?\\s*(?:EUR|€)?\\s*(${AMT})\\s*(?:EUR|€)?\\s+(${AMT})\\s*(?:EUR|€)?\\s+(${AMT})`, 'gi');
   let last: { net: number; vat: number; total: number } | null = null;
   for (const m of t.matchAll(re)) {
@@ -687,6 +696,7 @@ export function finalTotals(t: string) {
 // Total rotulado del documento (el último): "Total factura: 235,21", "TOTAL COMPRA € 5.32", "Endbetrag / grand total
 // 440,40 EURO", "Total 91.30". No "Zwischensumme" / "Subtotal" ni "Summe Netto" / "Total net"
 export function labelledTotal(t: string) {
+  t = swissQuotes(t);
   const re = /(?<![A-Za-zÄÖÜäöü])(total factura|total compra|total amount due|amount due|grand total|invoice total|rechnungsbetrag|endbetrag|gesamtbetrag|gesamtsumme|importe total|total a pagar|import per abonar|total)(?!\s*(?:netto|net|neto|exkl|excl|sin iva|ohne))\s*:?\s*(?:EUR|€|GBP|£|CHF|USD|\$)?\s*(-?\s?\d{1,3}(?:[.,']\d{3})*[.,]\d{2})(?![\d.,]?\d)/gi;
   let last: number | null = null;
   for (const m of t.matchAll(re)) {
@@ -1163,6 +1173,16 @@ function ticketVatRule(s: OcrSuggestion, text: string) {
   s.net = s.total; s.vat = 0;
 }
 
+function expenseRuleFields(s: OcrSuggestion, h: { help: FieldHelp; values: { invoiceNo: string; invoiceDate: string } }) {
+  // (los valores de la regla se guardaron antes de que fieldHelpFor los sustituyera)
+  const r = s as OcrSuggestion & { expense?: { invoiceNo: string; invoiceDate: string } };
+  if (!r.expense) return;
+  if (r.expense.invoiceNo) { s.invoiceNo = h.values.invoiceNo = r.expense.invoiceNo; delete h.help.invoiceNo; }
+  if (r.expense.invoiceDate) { s.invoiceDate = s.postingDate = h.values.invoiceDate = r.expense.invoiceDate; delete h.help.invoiceDate; }
+  s.source = { invoiceNo: r.expense.invoiceNo ? 'rule' : s.source?.invoiceNo || 'guess', invoiceDate: r.expense.invoiceDate ? 'rule' : s.source?.invoiceDate || 'guess' };
+  delete r.expense;
+}
+
 // Recibos de Uber (capturas sin nº de factura): la fecha y hora del pago ("Zahlungen … 20.10.26 18:29") es la fecha
 // de documento, de registro y de vencimiento, y también el Vendor Invoice No. (lo único que identifica el recibo); sin
 // IVA (OHNE MWST)
@@ -1447,7 +1467,9 @@ export async function itemSuggestions(ctx: BcContext, text: string): Promise<Ite
   for (const [key, it] of Object.entries(learned)) {
     const hits = [...words].filter(w => it.words[w] && it.words[w] / it.n >= 0.5);
     if (!hits.length) continue;
-    const pts = hits.reduce((a, w) => a + Math.log(1 + nItems / (df.get(w) || 1)), 0);
+    // (aprendido de una sola factura: medio peso; Siro One Zaabeel, hotel, salía AA-00001 Office Rental por "group, name,
+    // code, information" de una factura frente al concepto hotel → viajes, feedback 22.12.2026)
+    const pts = hits.reduce((a, w) => a + Math.log(1 + nItems / (df.get(w) || 1)), 0) * (it.n === 1 ? 0.5 : 1);
     const no = key.includes('|') ? key.split('|')[1] : key;
     if (pts >= 1.5) {
       add(no, it.name, pts, `learned from ${it.n} invoice(s) sent with it: ${hits.slice(0, 4).join(', ')}`);
@@ -1697,6 +1719,7 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
   if (suggestion && vendor && text) ticketTotalRule(suggestion, text, vendor.name, history, rates, warnings);
   if (suggestion && vendor && text) await sparkasseLoanRules(ctx, suggestion, text, vendor.name, history, warnings);
   if (suggestion && vendor && text) wolffstoreRules(suggestion, text, vendor.name, warnings);
+  const expenseDoc = !!suggestion && !!vendor && !!text && expenseReportRules(suggestion, text, history, warnings);
   if (suggestion?.documentType === 'credit_note') warnings.push('This is a credit note: it will be created as a Purchase Credit Memo (change the document type if it is an invoice).');
   // La divisa del PDF manda aunque el proveedor no tenga facturas en ella (Uber en Macao: MOP; el modelo puede estar en
   // CHF); la local va vacía al crearla. Se avisa si no existe en BC
@@ -1720,6 +1743,8 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
       suggestion.invoiceNo = h.values.invoiceNo; suggestion.invoiceDate = h.values.invoiceDate;
       if (ocr && suggestion.invoiceNo) suggestion.invoiceNo = ocrFitShape(suggestion.invoiceNo, history.map(x => x.vendorInvoiceNumber));
       if (vendor) { ticketRules(suggestion, text, vendor.name, h); dbCreditRules(suggestion, text, vendor.name, h); }
+      // Spesenabrechnung: nº = "<MES> <AÑO>" de la cabecera y fecha = la última fila (expenseReportRules), sin dudas
+      if (expenseDoc) expenseRuleFields(suggestion, h);
       monthSuffixRule(suggestion, history, h);
       // Proveedores de tarjeta ("… (Credit Card)"): se paga al momento, vence el día de la factura
       if (!suggestion.dueDate && vendor && /credit card|kreditkarte|tarjeta/i.test(vendor.name)) suggestion.dueDate = suggestion.invoiceDate;
@@ -1758,13 +1783,14 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
     conf.invoiceNo = fieldConf('invoiceNo'); conf.invoiceDate = fieldConf('invoiceDate');
     const sim = suggestion.modelSimilarity;
     conf.lines = einv ? { level: 'high', why: 'e-invoice' }
+      : expenseDoc ? { level: 'medium', why: 'one line per row of the expense report: check the items' }
       : suggestion.generic ? { level: 'low', why: 'no previous invoices of this vendor: suggested item' }
       : sim != null && sim >= 0.6 ? { level: 'high', why: `model invoice ${Math.round(sim * 100)} % similar` }
       : { level: 'medium', why: sim != null ? `model invoice only ${Math.round(sim * 100)} % similar` : 'most recent invoice as model' };
     const sum = suggestion.lines.filter(l => l.lineType !== 'Comment').reduce((a, l) => a + l.quantity * l.unitCost, 0);
     conf.amounts = suggestion.net == null ? { level: 'low', why: 'no totals found in the PDF' }
       : Math.abs(sum - suggestion.net) > 0.02 ? { level: 'medium', why: 'lines differ from the PDF net' }
-      : { level: 'high', why: 'net + VAT = total found in the PDF' };
+      : { level: 'high', why: expenseDoc ? 'rows of the expense report = its total' : 'net + VAT = total found in the PDF' };
   }
   return { file, scanned, ocr, currency, ids, vatRates: rates, confidence: conf, candidates, vendor, history, suggestion, existing, warnings, einvoice, fieldHelp, fieldValues, unknownVat: unknownVat || undefined, itemOptions };
 }
@@ -1945,9 +1971,12 @@ export function fileNameNo(fileName: string, text: string) {
     if (!m || !new RegExp(`(?<!\\d)${m[1]}(?!\\d)`).test(t) || !new RegExp(`(?<![\\d.,])(?:${m[1]}\\s*)?[-/]\\s?${m[2]}(?![\\d.,]?\\d)`).test(t)) return '';
     return `${m[1]}-${m[2]}`;
   };
+  // (ni el nombre del emisor: "11_26_RECHNUG 4PAWS GmbH P1.pdf" daba "4PAWS" de "4PAWS GmbH" en vez del nº del sitio del
+  // modelo "11-Q4-2026 P1", feedback 22.12.2026)
   return variants.find(p => [...t.matchAll(new RegExp(`(?<![\\p{L}\\d])${escapeRe(p).replace(/-/g, '[-\\s]')}(?![\\p{L}\\d])`, 'giu'))]
-    .some(m => !NO_BAD.test(labelAt(t, m.index!)))) || variants.find(split) || yearNo();
+    .some(m => !NO_BAD.test(labelAt(t, m.index!)) && !LEGAL_FORM_AFTER.test(t.slice(m.index! + m[0].length, m.index! + m[0].length + 12)))) || variants.find(split) || yearNo();
 }
+const LEGAL_FORM_AFTER = /^\s*(GmbH|AG|SA|SAS|SL|SLU|S\.L\.|S\.A\.|Ltd|Limited|LLC|Inc|KG|SE|BV|B\.V\.|Srl|S\.r\.l\.|SpA|Sarl)\b/i;
 // Referencia de acreedor ISO 11649 de la QR-Rechnung suiza ("Referenz RF49 R202 6000 …"): nunca es el nº de factura
 const CREDITOR_REF = /^RF\d{2}/i;
 export function fieldHelpFor(s: OcrSuggestion | null, text: string, history: HistoryInvoice[], ids: string[], learned?: { invoiceNo?: string[]; invoiceDate?: string[] }, fileName = '') {
@@ -1990,7 +2019,8 @@ export function fieldHelpFor(s: OcrSuggestion | null, text: string, history: His
   if (fromFile) {
     // Con un nº tras una etiqueta de factura, el del fichero es solo una opción ("MH140_20260116.pdf": MH140 es "Unser
     // Zeichen", el nº es "Nr./No. 20260116", feedback 14.12.2026)
-    noOpts.unshift({ value: fromFile, score: src.invoiceNo === 'label' && values.invoiceNo ? 3 : 9, context: `file name ${fileName}` });
+    // (y el sitio del modelo también manda sobre el fichero)
+    noOpts.unshift({ value: fromFile, score: (src.invoiceNo === 'label' || src.invoiceNo === 'model') && values.invoiceNo ? 3 : 9, context: `file name ${fileName}` });
     // El nº de la etiqueta cortado en el espacio ("55D9E2C7" de "55D9E2C7 0037") lo completa el del fichero
     const cut = !!values.invoiceNo && fromFile.length > values.invoiceNo.length && fromFile.replace(/[-\s]/g, '').toUpperCase().startsWith(values.invoiceNo.replace(/[-\s]/g, '').toUpperCase());
     if (cut) noOpts[0].score = 9;
