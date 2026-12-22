@@ -7,7 +7,7 @@ import type { HistoryInvoice, OcrLine, OcrSuggestion } from '@/lib/ocr';
 // del empleado. Nº = "<MES> <AÑO>" de la cabecera ("DEZEMBER 2026", como lo registró Ramon), fecha = la de entrega (expenseReportDate en ocr.ts).
 // Los tickets de las páginas siguientes no se leen (el modelo repartía el taxi de 24,30 en 39 líneas de céntimos)
 
-export type ExpenseRow = { date: string; payee: string; amount: number };
+export type ExpenseRow = { date: string; payee: string; amount: number; tip: number };
 export type ExpenseReport = { rows: ExpenseRow[]; total: number | null; period: string; year: number | null; lastDate: string; start: number; end: number };
 
 const AMOUNT = /-?(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}(?!\d)/g;
@@ -39,23 +39,47 @@ export function expenseReport(text: string): ExpenseReport | null {
   const period = months.length && year
     ? `${[...new Set(months.map(m => m.toUpperCase()))].join(' - ')} ${year}` : '';
   const rows: ExpenseRow[] = [];
-  let saldo = 0, lastDate = '';
+  let saldo = 0, lastBal = 0, lastDate = '';
   const lastMonth = months.length ? monthOf(months[months.length - 1]) : 0;
   for (const line of text.slice(start, end).split('\n')) {
     // (una fecha leída con coma, "15,12 DIOR", no es un importe)
     const amounts = [...line.matchAll(AMOUNT)].filter(m => !(m.index! <= 2 && /^\s+\p{L}/u.test(line.slice(m.index! + m[0].length))));
     if (!amounts.length) continue;
     const first = num(amounts[0][0]);
-    let amount = first;
-    if (amounts.length >= 2) {
+    let lead = line.slice(0, amounts[0].index).trim();
+    // El total bajo la última fila ("11.933,16 €" solo, = el Saldo acumulado) no es una fila (feedback 22.12.2026)
+    const rowsSum = r2(rows.reduce((a, x) => a + x.amount, 0));
+    if (amounts.length === 1 && rows.length && !/\p{L}{2}/u.test(lead) && [saldo, lastBal, rowsSum].some(v => Math.abs(first - v) <= 0.01)) continue;
+    // Betrag sin coma ("easypark 103€ 521,22€"): el único importe es el Saldo y el Betrag son los dígitos de delante
+    // (1,03 = 521,22 − 520,19)
+    let lost = 0;
+    if (amounts.length === 1 && rows.length) {
+      const m = [...lead.matchAll(/(?<![\d.,])(\d{3,6})\s*€?\s*$/g)].find(x => Math.abs(r2(saldo + +x[1] / 100) - first) <= 0.01);
+      if (m) { lost = r2(+m[1] / 100); lead = lead.slice(0, m.index).trim(); }
+    }
+    let amount = first, tip = 0;
+    if (lost) { amount = lost; saldo = lastBal = first; } else if (amounts.length >= 2) {
       const bal = num(amounts[amounts.length - 1][0]);
       const diff = r2(bal - saldo);
-      // Con propina: Betrag + Trinkgeld = lo que sube el Saldo
-      if (Math.abs(diff - first) > 0.01 && amounts.length >= 3 && Math.abs(diff - r2(first + num(amounts[1][0]))) <= 0.01) amount = diff;
-      saldo = bal;
-    } else saldo = r2(saldo + first);
-    const lead = line.slice(0, amounts[0].index).trim();
-    const dm = lead.match(/^(\d{1,2})\s*[.,]\s*(\d{1,2})\.?(?:\s*(\d{2,4}))?\s+/);
+      // Con propina: Betrag + Trinkgeld = lo que sube el Saldo. Si el Saldo no cuadra (mal leído en esta fila o en la
+      // anterior), el importe del medio es el Trinkgeld igualmente (las columnas de MwSt van vacías): moriki 800 + 100,
+      // Martinez 441,55 + 48,45, Procope 250,50 + 19,50 salían sin propina (feedback 22.12.2026)
+      if (amounts.length >= 3) {
+        const second = num(amounts[1][0]);
+        if (Math.abs(diff - first) > 0.01 && (Math.abs(diff - r2(first + second)) <= 0.01 || second < first)) { tip = second; amount = r2(first + second); }
+      }
+      saldo = Math.abs(bal - r2(saldo + amount)) <= 0.01 || !rows.length ? bal : r2(saldo + amount);
+      lastBal = bal;
+    } else if (!lost) saldo = r2(saldo + first);
+    let dm: RegExpMatchArray | null = lead.match(/^(\d{1,2})\s*[.,]\s*(\d{1,2})\.?(?:\s*(\d{2,4}))?\s+/);
+    // Fecha sin el punto ("318" = 31.8, "78" = 7.8: Tesseract pierde el punto de "31.8"): el mes del informe al final
+    if (!dm && lastMonth) {
+      const g = lead.match(/^(\d{2,4})\s+/);
+      const ms = [String(lastMonth), String(lastMonth).padStart(2, '0')].find(x => g && g[1].length > x.length && g[1].endsWith(x));
+      if (g && ms && +g[1].slice(0, -ms.length) >= 1 && +g[1].slice(0, -ms.length) <= 31) {
+        dm = Object.assign([g[0], g[1].slice(0, -ms.length), String(lastMonth), undefined] as unknown as RegExpMatchArray, { index: 0 });
+      }
+    }
     let date = '';
     if (dm && year) {
       const d = +dm[1], m = +dm[2];
@@ -69,7 +93,7 @@ export function expenseReport(text: string): ExpenseReport | null {
     // Empfänger: el texto antes del importe sin la fecha; "/////" (leído "71111") = sin nombre
     let payee = (dm ? lead.slice(dm[0].length) : lead).replace(/[€|]/g, ' ').replace(/\s+/g, ' ').trim();
     if (!/\p{L}{2}/u.test(payee)) payee = '';
-    rows.push({ date, payee, amount: r2(amount) });
+    rows.push({ date, payee, amount: r2(amount), tip });
   }
   if (!rows.length) return null;
   const tm = text.slice(end, end + 400).match(AMOUNT);
@@ -83,15 +107,72 @@ export function expenseZone(text: string) {
   return r ? `${text.slice(0, r.start)}\n${text.slice(r.end, r.end + 600)}` : null;
 }
 
-const payeeKey = (s: string) => plain(s).replace(/\d{1,2}[.,]\d{1,2}\.?/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
+// (sin fechas ni números sueltos: "318 Rimowa" de una fecha mal leída es Rimowa)
+const payeeKey = (s: string) => plain(s).replace(/\d{1,2}[.,]\d{1,2}\.?/g, ' ').replace(/[^a-z0-9]+/g, ' ').replace(/\b\d+\b/g, ' ').replace(/\s+/g, ' ').trim();
 // Tipo de gasto por el nombre del Empfänger (artículos OPERATING de CRAZE; solo se usan si el empleado ya los tiene)
 const KINDS: [RegExp, string][] = [
-  [/\b(aral|shell|esso|jet|avia|agip|eni|omv|tank\w*|tankstelle|parken|parking|park\w*haus|garage|porsche|werkstatt|reifen|adac|maut|vignette|waschanlage|car ?wash|voi|tier|lime|efa)\b/, 'AA-00091'],
-  [/\b(taxi|uber|free ?now|bolt|cabify|lufthansa|eurowings|ryanair|easyjet|vueling|iberia|swiss|condor|airline|airlines|flug|flughafen|airport|bahn|db|sbb|renfe|train|zug|hotel|motel|marriott|hilton|hyatt|ibis|novotel|airbnb|booking|fremdenzimmer|sixt|europcar|hertz|avis)\b/, 'AA-00030'],
+  [/\b(aral|shell|esso|jet|avia|agip|eni|omv|tank\w*|tankstelle|parken|parking|park\w*haus|garage|porsche|werkstatt|reifen|adac|maut|vignette|waschanlage|car ?wash|voi|tier|lime|efa|easy ?park|parkster|paybyphone|park ?now)\b/, 'AA-00091'],
+  [/\b(taxi|trip|trip ?com|uber|free ?now|bolt|cabify|lufthansa|eurowings|ryanair|easyjet|vueling|iberia|swiss|condor|airline|airlines|flug|flughafen|airport|bahn|db|sbb|renfe|train|zug|hotel|motel|marriott|hilton|hyatt|ibis|novotel|airbnb|booking|fremdenzimmer|sixt|europcar|hertz|avis)\b/, 'AA-00030'],
   [/\b(druck|wirmachendruck|buro|buero|office|staples|papier)\b/, 'AA-00029'],
   [/\b(dm|rossmann|ikea|bauhaus|obi|hornbach|apotheke|apotheka|pharmacy|farmacia|post|dhl|polizei|kantonspolizei|amt|gebuhr)\b/, 'AA-00036'],
   [/\b(restaurant|ristorante|trattoria|pizzeria|pizza|sushi\w*|bar|cafe|caffe|coffee|starbucks|bistro|brasserie|club|beach|mcdonalds?|mc ?donalds|burger|bk|kitchen|grill|steakhouse|osteria|bakery|backerei|baeckerei)\b/, 'AA-00090'],
 ];
+
+// ---------- IVA de los tickets de restaurante alemanes (feedback de Ramon 22.12.2026) ----------
+// En Alemania el IVA de una comida de negocios es deducible: cada fila de restaurante con su ticket alemán se registra
+// como en las Spesenabrechnungen anteriores del empleado (CRZ-PI26-02662): una línea por tipo con el neto, 7% SERVICE
+// (comida) y 19% SERVICES (bebida), y la propina aparte en OHNE MWST. Leo's 170,00 = 7 % 42,52 + 2,98 / 19 % 94,12 +
+// 17,88 / Trinkgeld 12,50. Los tickets son fotos leídas con Tesseract y los tipos se leen mal ("Verkaufe 14%" por 19 %),
+// así que no se fía de las etiquetas sino de las cuentas: en la página tiene que estar el importe de la fila y, para
+// cada tipo, un bruto y su cuota exacta (cuota = bruto × t/(100+t), ±0,01) que con la propina sumen la fila. Si no hay
+// una única solución la fila se queda como estaba (OHNE MWST)
+const RESTAURANT_PAGE = /\b(tisch|table|speisen|getr[aä]nke|trinkg\w*|bewirtung\w*|kellner|bedienung|restaurant|entertainment|g[aä]ste?|gastst[aä]tte)\b/i;
+export type ReceiptSplit = { g7: number; t7: number; g19: number; t19: number; tip: number };
+const RECEIPT_NUM = /(?<![\d.,])\d{1,4}(?:\.\d{3})*[.,]\d{1,2}(?![\d])/g;
+const receiptNum = (x: string) => {
+  const t = x.replace(/[.,](?=\d{3}(?:\D|$))/g, '');
+  return parseFloat(t.replace(',', '.'));
+};
+// Página alemana: Steuernummer / USt-IdNr DE… / MwSt / Trinkgeld / Bewirtung, y no francesa/italiana/española
+export const isGermanReceipt = (page: string) =>
+  /\b(mwst|must|ust|umsatzsteuer|steuernummer|trinkgeld|bewirtung\w*|verk[aä]ufe|netto|brutto)\b|\bDE ?\d{3} ?\d{3} ?\d{3}\b/i.test(page)
+  && !/\b(TVA|IVA|P\. ?IVA|IGIC|TTC|HTVA|imponibile|base imponible)\b/i.test(page);
+
+export function receiptSplit(page: string, amount: number, summaryTip: number): ReceiptSplit | null {
+  const nums = [...new Set([...page.matchAll(RECEIPT_NUM)].map(m => r2(receiptNum(m[0]))).filter(n => n > 0 && n <= amount + 0.01))];
+  const has = (v: number, tol = 0.011) => nums.some(n => Math.abs(n - v) <= tol);
+  if (!has(amount) && !(summaryTip && has(r2(amount - summaryTip)))) return null;
+  const tax = (g: number, rate: number) => nums.find(t => t < g && Math.abs(t - g * rate / (100 + rate)) <= 0.011);
+  const labelled = [...page.matchAll(/(?:trinkg\w*|tip|propina|pourboire)\D{0,15}?(\d{1,4}[.,]\d{1,2})/gi)].map(m => r2(receiptNum(m[1])));
+  const tips = summaryTip ? [summaryTip] : [...new Set([...labelled, 0])];
+  const found = new Map<string, ReceiptSplit>();
+  for (const tip of tips) {
+    const base = r2(amount - tip);
+    for (const g19 of [0, ...nums]) {
+      if (g19 > base + 0.01) continue;
+      const rest = r2(base - g19);
+      const g7 = rest <= 0.01 ? 0 : nums.find(n => Math.abs(n - rest) <= 0.05);
+      if (g7 === undefined) continue;
+      if (!g19 && !g7) continue;
+      const t19 = g19 ? tax(g19, 19) : 0;
+      const t7 = g7 ? tax(g7, 7) : 0;
+      if (t19 === undefined || t7 === undefined) continue;
+      // (el bruto leído puede haber perdido un cero, "45,5": se toma el que cuadra con la fila)
+      const sp = { g7: g7 ? r2(rest) : 0, t7: t7 || 0, g19: r2(g19), t19: t19 || 0, tip };
+      found.set(`${sp.g7}|${sp.g19}|${sp.tip}`, sp);
+    }
+  }
+  return found.size === 1 ? [...found.values()][0] : null;
+}
+
+// Trozos del texto donde buscar el ticket de cada fila: las páginas (el OCR del navegador las separa con \f) o, sin
+// separador, ventanas alrededor de donde aparece el importe
+function receiptPages(text: string, start: number, end: number): string[] {
+  const rest = `${text.slice(0, start)}\n${text.slice(end)}`;
+  if (rest.includes('\f')) return rest.split('\f').map(p => p.trim()).filter(Boolean);
+  const lines = rest.split('\n');
+  return lines.map((_, i) => lines.slice(Math.max(0, i - 45), i + 45).join('\n')).filter((_, i) => i % 30 === 0);
+}
 
 export function expenseReportRules(s: OcrSuggestion, text: string, history: HistoryInvoice[], warnings: string[]) {
   const r = expenseReport(text);
@@ -119,23 +200,46 @@ export function expenseReportRules(s: OcrSuggestion, text: string, history: Hist
     fallback++;
     return top || model;
   };
-  const lines: OcrLine[] = r.rows.map(row => {
+  // Grupos de IVA de los tickets alemanes: los que el empleado ya usa, si no los de CRAZE
+  const histTax = history.flatMap(h => h.lines.map(l => l.taxCode || ''));
+  const code7 = histTax.find(t => /^7\s?%\s*SERVICE/i.test(t)) || histTax.find(t => /^7\s?%/.test(t)) || '7% SERVICE';
+  const code19 = histTax.find(t => /^19\s?%\s*SERVICE/i.test(t)) || histTax.find(t => /^19\s?%/.test(t)) || '19% SERVICES';
+  const pages = receiptPages(text, r.start, r.end).filter(isGermanReceipt);
+  const usedPages = new Set<number>();
+  const splitDone: string[] = [];
+  let vat = 0;
+  const lines: OcrLine[] = r.rows.flatMap(row => {
     const it = pick(row.payee);
     const d = row.date ? `${row.date.slice(8, 10)}.${row.date.slice(5, 7)}` : '';
-    return {
+    const line: OcrLine = {
       lineType: it?.lineType || 'Item', number: it?.number || '', description: it?.description || '',
       description2: [row.payee, d].filter(Boolean).join(' ').slice(0, 50), quantity: 1, unitCost: row.amount, taxCode: it?.taxCode || taxCode,
     };
+    // Solo filas de restaurante / representación (AA-00090 o un nombre de restaurante)
+    const food = line.number === 'AA-00090' || KINDS.find(([, n]) => n === 'AA-00090')![0].test(payeeKey(row.payee));
+    if (!food || row.amount <= 0) return [line];
+    // (ticket de restaurante: mesa, comida/bebida, propina o el formulario de Bewirtung; no Media Markt ni Kaufland)
+    const hits = pages.map((p, i) => ({ i, sp: usedPages.has(i) || !RESTAURANT_PAGE.test(p) ? null : receiptSplit(p, row.amount, row.tip) })).filter(h => h.sp);
+    if (hits.length !== 1) return [line];
+    const { i, sp } = hits[0];
+    usedPages.add(i);
+    const out: OcrLine[] = [];
+    if (sp!.g7) out.push({ ...line, unitCost: r2(sp!.g7 - sp!.t7), taxCode: code7 });
+    if (sp!.g19) out.push({ ...line, unitCost: r2(sp!.g19 - sp!.t19), taxCode: code19 });
+    if (sp!.tip) out.push({ ...line, unitCost: sp!.tip, taxCode: 'OHNE MWST' });
+    vat = r2(vat + sp!.t7 + sp!.t19);
+    splitDone.push(`${row.payee || '?'} ${row.amount.toFixed(2)} (7 %: ${r2(sp!.g7 - sp!.t7).toFixed(2)} + ${sp!.t7.toFixed(2)}, 19 %: ${r2(sp!.g19 - sp!.t19).toFixed(2)} + ${sp!.t19.toFixed(2)}${sp!.tip ? `, tip ${sp!.tip.toFixed(2)}` : ''})`);
+    return out;
   });
   const sum = r2(r.rows.reduce((a, x) => a + x.amount, 0));
   s.lines = lines;
-  s.net = s.total = sum; s.vat = 0;
+  s.total = sum; s.vat = vat; s.net = r2(sum - vat);
   if (r.total != null && Math.abs(r.total - sum) > 0.01) warnings.push(`Expense report: the ${r.rows.length} rows add up to ${sum.toFixed(2)} and the report total is ${r.total.toFixed(2)}: check the amounts.`);
   if (r.period) s.invoiceNo = r.period;
   if (r.lastDate) s.invoiceDate = s.postingDate = r.lastDate;
   // (processPdf los vuelve a poner tras fieldHelpFor, que elige nº y fecha entre lo leído en el PDF)
   (s as OcrSuggestion & { expense?: { invoiceNo: string; invoiceDate: string } }).expense = { invoiceNo: r.period, invoiceDate: r.lastDate };
   s.modelSimilarity = undefined;
-  s.comment = `Expense report: one line per row of the summary page (${r.rows.length} rows, ${sum.toFixed(2)}); the receipts on the other pages are not read. Item per recipient: ${fromHistory} from earlier invoices, ${byKind} by type of expense, ${fallback} the employee's most used item (check them).`;
+  s.comment = `Expense report: one line per row of the summary page (${r.rows.length} rows, ${sum.toFixed(2)}); the receipts on the other pages are only read for the VAT of German restaurant bills. Item per recipient: ${fromHistory} from earlier invoices, ${byKind} by type of expense, ${fallback} the employee's most used item (check them).${splitDone.length ? ` German restaurant receipts split by VAT (net 7 % / 19 %, tip without VAT): ${splitDone.join('; ')}.` : ''} Other German restaurant receipts stay OHNE MWST when their VAT could not be read: split them by hand (7% SERVICE / 19% SERVICES on the net, tip OHNE MWST).`;
   return true;
 }

@@ -60,5 +60,6 @@ export async function ocrPdf(file: File) {
     }
     texts.push(best.text);
   }
-  return texts.join('\n');
+  // (páginas separadas por \f: la regla de Spesenabrechnung busca el ticket de cada fila en su página)
+  return texts.join('\n\f\n');
 }
