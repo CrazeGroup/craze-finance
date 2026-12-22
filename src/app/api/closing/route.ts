@@ -22,27 +22,27 @@ const params = (req: Request) => {
 export async function GET(req: Request) {
   try {
     const { company, year, base, kind } = params(req);
-    const [tasks, users, previous, monthly] = await Promise.all([
+    const [tasks, users, previous, yearEnd] = await Promise.all([
       prisma.closingTask.findMany({ where: { companyId: company, year }, include: { cells: true }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] }),
       prisma.user.findMany({ select: { username: true }, orderBy: { username: 'asc' } }),
       prisma.closingTask.count({ where: { companyId: company, year: year - 1 } }),
-      kind === 'auditMonthly' ? prisma.closingTask.count({ where: { companyId: base, year } }) : Promise.resolve(0),
+      kind === 'auditMonthly' ? prisma.closingTask.count({ where: { companyId: `audit:${base}`, year } }) : Promise.resolve(0),
     ]);
-    return NextResponse.json({ tasks, users: users.map(u => u.username).filter(u => u !== 'admin'), previousYearTasks: previous, monthlyTasks: monthly });
+    return NextResponse.json({ tasks, users: users.map(u => u.username).filter(u => u !== 'admin'), previousYearTasks: previous, yearEndTasks: yearEnd });
   } catch (error: any) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 }
 
 // Nueva tarea { description, assignee, notes, group } o, con { copyFrom: año }, las tareas de ese año (sin los meses);
-// con { copyFrom: año, fromList: 'monthly' } (Audit Monthly Closing) las del cierre mensual de la empresa de ese año
+// con { copyFrom: año, fromList: 'yearEnd' } (Audit Monthly Closing) las del Year-End Audit de la empresa de ese año
 export async function POST(req: Request) {
   try {
     const { company, year, base } = params(req);
     const body = await req.json();
     const last = await prisma.closingTask.findFirst({ where: { companyId: company, year }, orderBy: [{ sortOrder: 'desc' }] });
     if (body.copyFrom) {
-      const source = body.fromList === 'monthly' ? base : company;
+      const source = body.fromList === 'yearEnd' ? `audit:${base}` : company;
       const from = await prisma.closingTask.findMany({ where: { companyId: source, year: Number(body.copyFrom) }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] });
       await prisma.closingTask.createMany({
         data: from.map((t, i) => ({ companyId: company, year, group: t.group, number: t.number, sortOrder: (last?.sortOrder ?? -1) + 1 + i, description: t.description, assignee: t.assignee, notes: t.notes })),
