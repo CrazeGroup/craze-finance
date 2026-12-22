@@ -126,6 +126,17 @@ const KINDS: [RegExp, string][] = [
 // así que no se fía de las etiquetas sino de las cuentas: en la página tiene que estar el importe de la fila y, para
 // cada tipo, un bruto y su cuota exacta (cuota = bruto × t/(100+t), ±0,01) que con la propina sumen la fila. Si no hay
 // una única solución la fila se queda como estaba (OHNE MWST)
+// Bewirtungsbeleg: el formulario alemán o el "Entertainment receipt" del grupo (Bewirtete Personen, Anlass, guests…)
+const BEWIRTUNG = /bewirt\w*|anlass der|entertain\w*\s*receipt|entertained|guests?\s*\/|business\s*reason|business meals/i;
+// Factura completa (§ 14 Abs. 4 UStG) para más de 250 €: destinatario CRAZE (Tesseract lee "Lraze GmbH"), nº fiscal
+// del restaurante (USt-IdNr DE… o Steuernummer) y nº de factura
+export function fullInvoiceMissing(page: string) {
+  const missing: string[] = [];
+  if (!/\b[CLGc]raze\b|\bcraze/i.test(page)) missing.push('CRAZE GmbH as recipient');
+  if (!/\bDE ?\d{3} ?\d{3} ?\d{3}\b|steuer\s*-?\s*n(?:ummer|r)\.?\s*:?\s*\d|\b\d{2,3}\/\d{3,4}\/\d{4,5}\b/i.test(page)) missing.push("the restaurant's VAT ID or tax number");
+  if (!/(rechnung|rechn\.?|beleg|invoice|bon)\s*-?\s*(nr|nummer|no|#)\.?\s*:?\s*[A-Z0-9][A-Z0-9-/]{2,}|\b[A-Z]{1,3}-[A-Z0-9]{2,6}-\d{4}-\d{3,}\b/i.test(page)) missing.push('invoice number');
+  return missing;
+}
 const RESTAURANT_PAGE = /\b(tisch|table|speisen|getr[aä]nke|trinkg\w*|bewirtung\w*|kellner|bedienung|restaurant|entertainment|g[aä]ste?|gastst[aä]tte)\b/i;
 export type ReceiptSplit = { g7: number; t7: number; g19: number; t19: number; tip: number };
 const RECEIPT_NUM = /(?<![\d.,])\d{1,4}(?:\.\d{3})*[.,]\d{1,2}(?![\d])/g;
@@ -204,8 +215,10 @@ export function expenseReportRules(s: OcrSuggestion, text: string, history: Hist
   const histTax = history.flatMap(h => h.lines.map(l => l.taxCode || ''));
   const code7 = histTax.find(t => /^7\s?%\s*SERVICE/i.test(t)) || histTax.find(t => /^7\s?%/.test(t)) || '7% SERVICE';
   const code19 = histTax.find(t => /^19\s?%\s*SERVICE/i.test(t)) || histTax.find(t => /^19\s?%/.test(t)) || '19% SERVICES';
-  const pages = receiptPages(text, r.start, r.end).filter(isGermanReceipt);
+  const allPages = receiptPages(text, r.start, r.end);
+  const pages = allPages.map((p, i) => ({ p, i })).filter(x => isGermanReceipt(x.p));
   const usedPages = new Set<number>();
+  const vatWarnings: string[] = [];
   const splitDone: string[] = [];
   let vat = 0;
   const lines: OcrLine[] = r.rows.flatMap(row => {
@@ -219,10 +232,22 @@ export function expenseReportRules(s: OcrSuggestion, text: string, history: Hist
     const food = line.number === 'AA-00090' || KINDS.find(([, n]) => n === 'AA-00090')![0].test(payeeKey(row.payee));
     if (!food || row.amount <= 0) return [line];
     // (ticket de restaurante: mesa, comida/bebida, propina o el formulario de Bewirtung; no Media Markt ni Kaufland)
-    const hits = pages.map((p, i) => ({ i, sp: usedPages.has(i) || !RESTAURANT_PAGE.test(p) ? null : receiptSplit(p, row.amount, row.tip) })).filter(h => h.sp);
+    const hits = pages.map(({ p, i }) => ({ i, p, sp: usedPages.has(i) || !RESTAURANT_PAGE.test(p) ? null : receiptSplit(p, row.amount, row.tip) })).filter(h => h.sp);
     if (hits.length !== 1) return [line];
-    const { i, sp } = hits[0];
+    const { i, p, sp } = hits[0];
     usedPages.add(i);
+    const who = `${row.payee || '?'} ${d} ${row.amount.toFixed(2)}`.replace(/\s+/g, ' ');
+    // Más de 250 € con IVA: solo una factura completa da derecho a deducir (§ 14 Abs. 4 UStG): a nombre de CRAZE GmbH,
+    // con la Steuernummer o la USt-IdNr del restaurante y un nº de factura. Si el ticket no lo muestra, sin IVA
+    const missing = row.amount - row.tip > 250 ? fullInvoiceMissing(p) : [];
+    if (missing.length) {
+      vatWarnings.push(`${who}: over 250 € a full invoice addressed to CRAZE GmbH is needed to deduct the VAT; not found on the receipt: ${missing.join(', ')}. Left OHNE MWST: split it by hand only if the invoice has them.`);
+      return [line];
+    }
+    // Bewirtungsbeleg (asistentes y motivo, § 4 Abs. 5 Nr. 2 EStG): en la página del ticket o en la de al lado; solo aviso
+    if (![allPages[i - 1], p, allPages[i + 1]].some(x => x && BEWIRTUNG.test(x))) {
+      vatWarnings.push(`${who}: no Bewirtungsbeleg (guests and business reason) found next to the receipt: check that it is in the report before deducting the VAT.`);
+    }
     const out: OcrLine[] = [];
     if (sp!.g7) out.push({ ...line, unitCost: r2(sp!.g7 - sp!.t7), taxCode: code7 });
     if (sp!.g19) out.push({ ...line, unitCost: r2(sp!.g19 - sp!.t19), taxCode: code19 });
@@ -234,6 +259,7 @@ export function expenseReportRules(s: OcrSuggestion, text: string, history: Hist
   const sum = r2(r.rows.reduce((a, x) => a + x.amount, 0));
   s.lines = lines;
   s.total = sum; s.vat = vat; s.net = r2(sum - vat);
+  warnings.push(...vatWarnings);
   if (r.total != null && Math.abs(r.total - sum) > 0.01) warnings.push(`Expense report: the ${r.rows.length} rows add up to ${sum.toFixed(2)} and the report total is ${r.total.toFixed(2)}: check the amounts.`);
   if (r.period) s.invoiceNo = r.period;
   if (r.lastDate) s.invoiceDate = s.postingDate = r.lastDate;
