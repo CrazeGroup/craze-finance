@@ -35,11 +35,11 @@ export async function POST(req: Request) {
 
     // Build Context
     const parts: any[] = [];
-    let contextText = `Eres un asistente inteligente especializado en contratos de la empresa ${policies.length > 0 ? policies[0].companyId : 'CRAZE'}.
-A continuación se adjuntan los documentos PDF de las contratos activas de esta empresa, así como sus datos básicos.
-Utiliza esta información para responder a la pregunta del usuario.
+    let contextText = `You are an assistant specialised in the contracts of the company ${policies.length > 0 ? policies[0].companyId : 'CRAZE'}.
+Attached are the PDF documents of this company's active contracts, together with their basic data.
+Use this information to answer the user's question. Answer in the language of the user's question.
 
-DATOS BÁSICOS DE LAS CONTRATOS:
+BASIC DATA OF THE CONTRACTS:
 `;
 
     let index = 0;
@@ -57,9 +57,9 @@ DATOS BÁSICOS DE LAS CONTRATOS:
 
       contextText += `\n--- CONTRATO ${index + 1} ---
 Cliente: ${policy.clientName}
-Nombre: ${policy.description}
-Válida desde: ${policy.startDate.toLocaleDateString()} hasta ${policy.endDate.toLocaleDateString()}
-Archivos adjuntos: ${attachmentsList.length > 0 ? attachmentsList.join(', ') : 'NO HAY DOCUMENTOS ADJUNTOS'}
+Name: ${policy.description}
+Valid from: ${policy.startDate.toLocaleDateString('en-GB')} to ${policy.endDate.toLocaleDateString('en-GB')}
+Attached files: ${attachmentsList.length > 0 ? attachmentsList.join(', ') : 'NO DOCUMENTS ATTACHED'}
 `;
       
       // Attach new main fileUrl
@@ -105,7 +105,7 @@ Archivos adjuntos: ${attachmentsList.length > 0 ? attachmentsList.join(', ') : '
       index++;
     }
 
-    contextText += `\nPREGUNTA DEL USUARIO: ${message}`;
+    contextText += `\nUSER QUESTION: ${message}`;
     
     // The prompt text goes first
     parts.unshift(contextText);

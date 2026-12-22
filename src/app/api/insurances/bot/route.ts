@@ -35,11 +35,11 @@ export async function POST(req: Request) {
 
     // Build Context
     const parts: any[] = [];
-    let contextText = `Eres un asistente inteligente especializado en seguros de la empresa ${policies.length > 0 ? policies[0].companyId : 'CRAZE'}.
-A continuación se adjuntan los documentos PDF de las pólizas activas de esta empresa, así como sus datos básicos.
-Utiliza esta información para responder a la pregunta del usuario.
+    let contextText = `You are an assistant specialised in the insurances of the company ${policies.length > 0 ? policies[0].companyId : 'CRAZE'}.
+Attached are the PDF documents of this company's active insurances, together with their basic data.
+Use this information to answer the user's question. Answer in the language of the user's question.
 
-DATOS BÁSICOS DE LAS PÓLIZAS:
+BASIC DATA OF THE POLICIES:
 `;
 
     let index = 0;
@@ -57,10 +57,10 @@ DATOS BÁSICOS DE LAS PÓLIZAS:
       if (hasLegacyFile) attachmentsList.push(policy.fileName);
       parsedAttachments.forEach(att => attachmentsList.push(att.fileName));
 
-      contextText += `\n--- PÓLIZA ${index + 1} ---
-Nombre: ${policy.description}
-Válida desde: ${policy.startDate.toLocaleDateString()} hasta ${policy.endDate.toLocaleDateString()}
-Archivos adjuntos: ${attachmentsList.length > 0 ? attachmentsList.join(', ') : 'NO HAY DOCUMENTOS ADJUNTOS'}
+      contextText += `\n--- POLICY ${index + 1} ---
+Name: ${policy.description}
+Valid from: ${policy.startDate.toLocaleDateString('en-GB')} to ${policy.endDate.toLocaleDateString('en-GB')}
+Attached files: ${attachmentsList.length > 0 ? attachmentsList.join(', ') : 'NO DOCUMENTS ATTACHED'}
 `;
       
       // Attach legacy PDF
@@ -116,7 +116,7 @@ Archivos adjuntos: ${attachmentsList.length > 0 ? attachmentsList.join(', ') : '
       index++;
     }
 
-    contextText += `\nPREGUNTA DEL USUARIO: ${message}`;
+    contextText += `\nUSER QUESTION: ${message}`;
     
     // The prompt text goes first
     parts.unshift(contextText);

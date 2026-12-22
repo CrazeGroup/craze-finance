@@ -43,7 +43,7 @@ export async function middleware(request: NextRequest) {
 
   // If no token and not a public route, redirect to login (the API answers 401)
   if (!token) {
-    if (isApi) return NextResponse.json({ error: 'No hay sesión (o ha caducado): recarga la página e inicia sesión de nuevo.' }, { status: 401 });
+    if (isApi) return NextResponse.json({ error: 'No session (or it has expired): reload the page and sign in again.' }, { status: 401 });
     return NextResponse.redirect(new URL('/login', request.url));
   }
 
@@ -117,7 +117,7 @@ export async function middleware(request: NextRequest) {
     return response;
   } catch (error) {
     // Invalid token
-    const response = isApi ? NextResponse.json({ error: 'La sesión ha caducado: recarga la página e inicia sesión de nuevo.' }, { status: 401 }) : NextResponse.redirect(new URL('/login', request.url));
+    const response = isApi ? NextResponse.json({ error: 'The session has expired: reload the page and sign in again.' }, { status: 401 }) : NextResponse.redirect(new URL('/login', request.url));
     response.cookies.delete('auth-token');
     return response;
   }

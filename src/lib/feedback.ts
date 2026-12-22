@@ -56,20 +56,20 @@ const COMPANY_NAMES: Record<string, string> = { CRAZE: 'CRAZE GmbH' };
 // (por defecto FEEDBACK_REMIND_TO / Christian) con el texto, el enlace y, si caben (< 3 MB), el fichero y las capturas
 export async function notifyNew(f: Feedback, appUrl: string, files: { name: string; type: string; data: Buffer }[]) {
   const to = process.env.FEEDBACK_NOTIFY_TO || process.env.FEEDBACK_REMIND_TO || 'christian.ostermann@craze-group.com';
-  const area = f.area === 'ocr' ? 'OCR' : 'Banco';
+  const area = f.area === 'ocr' ? 'OCR' : 'Bank';
   const company = COMPANY_NAMES[f.company] || f.company;
   const changes = f.changes.slice(0, 10).map(x => `<li>${esc(x)}</li>`).join('');
   let size = 0;
   const attachments = files.filter(x => (size += x.data.length) < 3_000_000).map(x => ({ name: x.name, contentType: x.type, content: x.data }));
   const html = `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#111">
-<p><b>${esc(f.by.split('@')[0] || 'Alguien')}</b> ha enviado feedback desde <b>${area}</b> (${esc(company)}):</p>
+<p><b>${esc(f.by.split('@')[0] || 'Someone')}</b> sent feedback from <b>${area}</b> (${esc(company)}):</p>
 <p style="margin-left:12px"><b>${esc(f.title)}</b></p>
 ${f.message ? `<p style="border-left:3px solid #f59e0b;padding-left:10px;white-space:pre-wrap">${esc(f.message)}</p>` : ''}
-${changes ? `<p>Cambios en la propuesta:</p><ul>${changes}</ul>` : ''}
-${files.length ? `<p>${attachments.length === files.length ? 'Adjuntos' : `Adjuntos ${attachments.length} de ${files.length} (el resto, en la app)`}: ${files.map(x => esc(x.name)).join(', ')}</p>` : ''}
-<p><a href="${appUrl}">Abrir Feedback en la app</a></p>
+${changes ? `<p>Changes to the proposal:</p><ul>${changes}</ul>` : ''}
+${files.length ? `<p>${attachments.length === files.length ? 'Attachments' : `Attachments ${attachments.length} of ${files.length} (the rest in the app)`}: ${files.map(x => esc(x.name)).join(', ')}</p>` : ''}
+<p><a href="${appUrl}">Open Feedback in the app</a></p>
 </div>`;
-  await sendAsMailbox({ to, subject: `Nuevo feedback (${area} · ${f.company}): ${f.title}`.slice(0, 200), html, attachments });
+  await sendAsMailbox({ to, subject: `New feedback (${area} · ${f.company}): ${f.title}`.slice(0, 200), html, attachments });
 }
 
 export async function notifyResolved(f: Feedback) {

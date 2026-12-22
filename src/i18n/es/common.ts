@@ -169,5 +169,7 @@ const es: Record<string, string> = {
   "Without proposal": "Sin propuesta",
   "Proposal source": "Origen de la propuesta",
   "No bank batches sent in this period yet.": "Todavía no se han enviado lotes de banco en este periodo.",
+  'No session (or it has expired): reload the page and sign in again.': 'No hay sesión (o ha caducado): recarga la página e inicia sesión de nuevo.',
+  'The session has expired: reload the page and sign in again.': 'La sesión ha caducado: recarga la página e inicia sesión de nuevo.',
 };
 export default es;

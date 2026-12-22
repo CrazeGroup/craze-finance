@@ -194,5 +194,12 @@ const es: Record<string, string> = {
   "lines differ from the PDF net": "las líneas no suman el neto del PDF",
   "net + VAT = total found in the PDF": "neto + IVA = total encontrado en el PDF",
   "clear label in the PDF": "etiqueta clara en el PDF",
+  // Cambios de la propuesta al enviar (feedback automático, /feedback)
+  'Vendor: proposed {a} → sent {b}': 'Proveedor: propuesto {a} → enviado {b}',
+  '{field}: proposed "{a}" → sent "{b}"': '{field}: propuesto "{a}" → enviado "{b}"',
+  'Line {n} added: {line}': 'Línea {n} añadida: {line}',
+  'Line {n} removed: {line}': 'Línea {n} quitada: {line}',
+  'Line {n}: proposed {a} → sent {b}': 'Línea {n}: propuesta {a} → enviada {b}',
+  '{row}: proposed {a} ({src}) → sent {b}': '{row}: propuesto {a} ({src}) → enviado {b}',
 };
 export default es;

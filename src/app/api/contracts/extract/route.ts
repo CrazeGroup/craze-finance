@@ -17,20 +17,20 @@ export async function POST(req: Request) {
     }
 
     const prompt = `
-Extrae la siguiente información de este contrato de cliente y sus anexos adjuntos:
-1. El nombre del cliente o empresa contratante (clientName).
-2. Una descripción corta o nombre del contrato (ej: "Contrato de Prestación de Servicios").
-3. La fecha de inicio del contrato en formato YYYY-MM-DD.
-4. La fecha de fin o vencimiento del contrato en formato YYYY-MM-DD.
+Extract the following information from this customer contract and its attached annexes:
+1. The name of the customer or contracting company (clientName).
+2. A short description or name of the contract, in English (e.g. "Service agreement").
+3. The start date of the contract in YYYY-MM-DD format.
+4. The end or expiry date of the contract in YYYY-MM-DD format.
 
-Devuelve SOLO un objeto JSON válido con esta estructura exacta y nada más:
+Return ONLY a valid JSON object with exactly this structure and nothing else:
 {
   "clientName": "string",
   "description": "string",
   "startDate": "YYYY-MM-DD",
   "endDate": "YYYY-MM-DD"
 }
-Si alguna fecha no aparece, intenta deducirla o déjala en blanco.
+If a date does not appear, try to infer it or leave it blank.
 `;
 
     const parts: any[] = [prompt];
@@ -68,7 +68,7 @@ Si alguna fecha no aparece, intenta deducirla o déjala en blanco.
     
     return NextResponse.json(parsedData);
   } catch (error: any) {
-    console.error('Error extrañendo datos del PDF:', error);
+    console.error('Error extracting data from the PDF:', error);
     return NextResponse.json({ error: error.message || 'Error processing the PDF' }, { status: 500 });
   }
 }

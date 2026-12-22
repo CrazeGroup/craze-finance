@@ -17,18 +17,18 @@ export async function POST(req: Request) {
     }
 
     const prompt = `
-Extrae la siguiente información de esta póliza de seguro y sus anexos adjuntos:
-1. Una descripción corta o nombre del seguro (ej: "RC Empresa", "Seguro Coche").
-2. La fecha de inicio de la póliza en formato YYYY-MM-DD.
-3. La fecha de fin o vencimiento de la póliza en formato YYYY-MM-DD.
+Extract the following information from this insurance policy and its attached annexes:
+1. A short description or name of the insurance, in English (e.g. "Business liability", "Car insurance").
+2. The start date of the policy in YYYY-MM-DD format.
+3. The end or expiry date of the policy in YYYY-MM-DD format.
 
-Devuelve SOLO un objeto JSON válido con esta estructura exacta y nada más:
+Return ONLY a valid JSON object with exactly this structure and nothing else:
 {
   "description": "string",
   "startDate": "YYYY-MM-DD",
   "endDate": "YYYY-MM-DD"
 }
-Si alguna fecha no aparece, intenta deducirla o déjala en blanco.
+If a date does not appear, try to infer it or leave it blank.
 `;
 
     const parts: any[] = [prompt];
@@ -66,7 +66,7 @@ Si alguna fecha no aparece, intenta deducirla o déjala en blanco.
     
     return NextResponse.json(parsedData);
   } catch (error: any) {
-    console.error('Error extrañendo datos del PDF:', error);
+    console.error('Error extracting data from the PDF:', error);
     return NextResponse.json({ error: error.message || 'Error processing the PDF' }, { status: 500 });
   }
 }

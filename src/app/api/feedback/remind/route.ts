@@ -20,13 +20,13 @@ export async function POST(req: Request) {
     const url = new URL('/feedback', req.url).toString();
     const rows = pending.slice(0, 40).map(f => `<tr><td style="padding:3px 8px;color:#666;white-space:nowrap">${f.at.slice(0, 10).split('-').reverse().join('.')}</td><td style="padding:3px 8px;white-space:nowrap">${esc(f.company)} · ${f.area === 'banco' ? 'Banco' : 'OCR'}</td><td style="padding:3px 8px">${esc(f.title.slice(0, 90))}${f.message ? `<br><span style="color:#666">${esc(f.message.slice(0, 160))}</span>` : ''}</td><td style="padding:3px 8px;color:#666">${esc(f.by.split('@')[0])}</td></tr>`).join('');
     const html = `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px">
-<p>Hay <b>${pending.length}</b> caso${pending.length === 1 ? '' : 's'} de feedback pendiente${pending.length === 1 ? '' : 's'} de revisar:</p>
+<p>There ${pending.length === 1 ? 'is' : 'are'} <b>${pending.length}</b> pending feedback case${pending.length === 1 ? '' : 's'} to review:</p>
 <ul>${[...groups].map(([k, n]) => `<li>${esc(k)}: ${n}</li>`).join('')}</ul>
-<p>Para revisarlos, pide a Claude Code: <i>«revisa el feedback en todas las empresas»</i>.</p>
+<p>To review them, ask Claude Code: <i>“review the feedback in all companies”</i>.</p>
 <table style="border-collapse:collapse;font-size:13px">${rows}</table>
-${pending.length > 40 ? `<p>… y ${pending.length - 40} más.</p>` : ''}
-<p><a href="${url}">Abrir Feedback en la app</a></p></div>`;
-    await sendAsMailbox({ to: TO, subject: `Feedback pendiente: ${pending.length} caso${pending.length === 1 ? '' : 's'}`, html, attachments: [] });
+${pending.length > 40 ? `<p>… and ${pending.length - 40} more.</p>` : ''}
+<p><a href="${url}">Open Feedback in the app</a></p></div>`;
+    await sendAsMailbox({ to: TO, subject: `Pending feedback: ${pending.length} case${pending.length === 1 ? '' : 's'}`, html, attachments: [] });
     return NextResponse.json({ sent: true, pending: pending.length, to: TO });
   } catch (error: any) {
     return NextResponse.json({ error: error.message }, { status: 500 });

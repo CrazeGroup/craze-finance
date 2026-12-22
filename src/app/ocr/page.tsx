@@ -59,17 +59,17 @@ const emptyRow = (): Row => ({ id: Date.now() + Math.random(), invoice: null, at
 // retocan a menudo sin que la propuesta esté mal)
 function formChanges(detected: string | undefined, d: Doc, sent: Form): string[] {
   const out: string[] = [];
-  if (detected !== undefined && detected !== (d.vendor?.number || '')) out.push(`Proveedor: propuesto ${detected || '(ninguno)'} → enviado ${d.vendor?.number} ${d.vendor?.name}`);
+  if (detected !== undefined && detected !== (d.vendor?.number || '')) out.push(`Vendor: proposed ${detected || '(none)'} → sent ${d.vendor?.number} ${d.vendor?.name}`);
   const p = toForm(d.suggestion, d.fieldValues);
-  const fields: [keyof Form, string][] = [['documentType', 'Tipo de documento'], ['invoiceNo', 'Nº factura'], ['invoiceDate', 'Fecha factura'], ['dueDate', 'Vencimiento'], ['vatBusPostingGroup', 'VAT Bus. Posting Group'], ['currency', 'Divisa']];
-  for (const [k, label] of fields) if (String(p[k] || '').trim() !== String(sent[k] || '').trim()) out.push(`${label}: propuesto "${p[k] || ''}" → enviado "${sent[k] || ''}"`);
+  const fields: [keyof Form, string][] = [['documentType', 'Document type'], ['invoiceNo', 'Invoice no.'], ['invoiceDate', 'Invoice date'], ['dueDate', 'Due date'], ['vatBusPostingGroup', 'VAT Bus. Posting Group'], ['currency', 'Currency']];
+  for (const [k, label] of fields) if (String(p[k] || '').trim() !== String(sent[k] || '').trim()) out.push(`${label}: proposed "${p[k] || ''}" → sent "${sent[k] || ''}"`);
   const fmtLine = (l: FormLine) => `${l.lineType} ${l.number || '—'} · ${toNum(l.quantity)} × ${toNum(l.unitCost)} · ${l.taxCode || '—'}`;
   const n = Math.max(p.lines.length, sent.lines.length);
   for (let i = 0; i < n; i++) {
     const a = p.lines[i], b = sent.lines[i];
-    if (!a) out.push(`Línea ${i + 1} añadida: ${fmtLine(b)}`);
-    else if (!b) out.push(`Línea ${i + 1} quitada: ${fmtLine(a)}`);
-    else if (fmtLine(a) !== fmtLine(b)) out.push(`Línea ${i + 1}: propuesta ${fmtLine(a)} → enviada ${fmtLine(b)}`);
+    if (!a) out.push(`Line ${i + 1} added: ${fmtLine(b)}`);
+    else if (!b) out.push(`Line ${i + 1} removed: ${fmtLine(a)}`);
+    else if (fmtLine(a) !== fmtLine(b)) out.push(`Line ${i + 1}: proposed ${fmtLine(a)} → sent ${fmtLine(b)}`);
   }
   return out;
 }
