@@ -473,6 +473,21 @@ export function ibanOwner(m: Movement, owners?: IbanOwners) {
 // diffs (P1, 17.12.2026): diferencias de importe de movimientos ya cuadrados con BC (Westhive 7.398,36 en BC vs 7.398,37
 // en el banco): se suman al saldo de BC desde su fecha, así unos céntimos no dejan sin corte meses de extracto (con
 // Acrevis CHF, 0,02 de bexio el 24.06.2025 dejó el corte ahí 18 meses).
+// Saldo inicial del extracto (el del primer movimiento menos su importe) igual al de BC al final del día anterior: todo lo
+// que BC tiene hasta ese día es de extractos anteriores y no puede ser uno de estos movimientos. HSBC Craze UK
+// (feedback 22.12.2026): el -500,61 del 21.12 salía "registrado" por el -500,62 del 09.12 (cargos de Amazon Ads casi
+// iguales todos los días), con el saldo cuadrado al 15.12. Devuelve ese día o '' si no cuadra
+export function statementOpensAt(movements: Movement[], history: LedgerEntry[], opening: number, start: string) {
+  const withBal = movements.filter(m => m.balance != null && !m.pending);
+  if (!withBal.length) return '';
+  const chrono = movements[0].date > movements[movements.length - 1].date ? [...withBal].reverse() : withBal;
+  const first = chrono[0];
+  if (first.date < start) return '';
+  const before = new Date(Date.parse(first.date) - 86400000).toISOString().slice(0, 10);
+  const bc = opening + history.filter(e => e.date >= start && e.date <= before).reduce((t, e) => t + e.amount, 0);
+  return cents(first.balance! - first.amount) === cents(bc) ? before : '';
+}
+
 export function balanceCutoff(movements: Movement[], history: LedgerEntry[], opening: number, start: string, diffs: { date: string; diff: number }[] = []) {
   const withBal = movements.filter(m => m.balance != null && !m.pending);
   if (!withBal.length) return null;

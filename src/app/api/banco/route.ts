@@ -3,7 +3,7 @@ import { cookies } from 'next/headers';
 import prisma from '@/lib/prisma';
 import { bcFetchAll, getBcContext, odataUrl } from '@/lib/bcClient';
 import {
-  bankBalanceBefore, balanceCutoff, bankLedgerEntries, glLedgerEntries, cardCatchAll, normName, batchLines, journalByCode, matchBatch, matchLoose, matchMovements, openEntries, partyChecker, ibanOwners, parseBankFile, collapseGroups, suggest,
+  bankBalanceBefore, balanceCutoff, statementOpensAt, bankLedgerEntries, glLedgerEntries, cardCatchAll, normName, batchLines, journalByCode, matchBatch, matchLoose, matchMovements, openEntries, partyChecker, ibanOwners, parseBankFile, collapseGroups, suggest,
   type Movement, type MovementResult, type Party, type Suggestion,
 } from '@/lib/banco';
 import { amazonCompany, vendorRemittances, type Remittance } from '@/lib/amazonVendor';
@@ -164,7 +164,9 @@ export async function POST(req: Request) {
       ...vendors.filter(v => v.bcId).map(v => ({ side: 'Vendor' as const, no: v.bcId!, name: v.name })),
     ];
 
-    const entries = history.filter(e => !e.reversed && e.date >= from);
+    // (con el saldo inicial del extracto cuadrado con BC, solo lo posterior: lo anterior es de otros extractos)
+    const opensAt = opening == null ? '' : statementOpensAt(parsed, history, opening, start);
+    const entries = history.filter(e => !e.reversed && e.date >= from && (!opensAt || e.date > opensAt));
     // Criterios de "ya está en BC" (17.12.2026, P1–P5): 1º un cuadre sin comprobar contrapartida, solo para aprender a qué
     // cuenta va cada contrapartida (IBAN / nombre); 2º el cuadre de verdad con esa contrapartida (P3) y los candidatos
     // ambiguos apuntados (P4), en orden de confianza (P5): exacto → otra fecha / agrupado → otro importe
