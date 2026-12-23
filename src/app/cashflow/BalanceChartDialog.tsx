@@ -33,7 +33,7 @@ const isoWeek = (monday: Date) => {
 };
 // Intervalo del eje por empresa (pedido por el usuario); el resto de empresas, automático. Si no caben las líneas
 // (p. ej. los totales por mes de GmbH), se dobla hasta que quepan.
-const AXIS_STEP: Record<string, number> = { 'CRAZE': 250_000, 'CRAZE Group AG': 50_000, 'Craze Iberia SL': 100_000 };
+const AXIS_STEP: Record<string, number> = { 'CRAZE': 250_000, 'CRAZE Group AG': 50_000, 'Craze Iberia SL': 100_000, 'Craze UK': 20_000 };
 const MAX_TICKS = 20;
 const niceStep = (range: number, count: number) => {
   const raw = range / count, pow = 10 ** Math.floor(Math.log10(raw)), f = raw / pow;
