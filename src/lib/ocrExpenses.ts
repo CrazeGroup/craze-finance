@@ -41,7 +41,11 @@ export function expenseReport(text: string): ExpenseReport | null {
   const rows: ExpenseRow[] = [];
   let saldo = 0, lastBal = 0, lastDate = '';
   const lastMonth = months.length ? monthOf(months[months.length - 1]) : 0;
-  for (const line of text.slice(start, end).split('\n')) {
+  for (const raw of text.slice(start, end).split('\n')) {
+    // Tesseract pierde la coma ("4845€" = 48,45, "5.13795€" = 5.137,95, "147795€") o lee ":" por "." ("9:994,35"): todos los
+    // importes llevan dos decimales. Sin esto el Trinkgeld se tomaba por el Saldo y el total final salía como una fila más
+    const line = raw.replace(/(\d):(\d{3},\d{2})/g, '$1.$2')
+      .replace(/(?<![\d.,])\d[\d.]*\d(?=€)/g, x => { const d = x.replace(/\./g, ''); return d.length < 3 ? x : `${d.slice(0, -2)},${d.slice(-2)}`; });
     // (una fecha leída con coma, "15,12 DIOR", no es un importe)
     const amounts = [...line.matchAll(AMOUNT)].filter(m => !(m.index! <= 2 && /^\s+\p{L}/u.test(line.slice(m.index! + m[0].length))));
     if (!amounts.length) continue;
@@ -132,16 +136,20 @@ const BEWIRTUNG = /bewirt\w*|anlass der|entertain\w*\s*receipt|entertained|guest
 // del restaurante (USt-IdNr DE… o Steuernummer) y nº de factura
 export function fullInvoiceMissing(page: string) {
   const missing: string[] = [];
-  if (!/\b[CLGc]raze\b|\bcraze/i.test(page)) missing.push('CRAZE GmbH as recipient');
+  // (o "… GmbH" con la calle de CRAZE GmbH debajo: Moriki, "CRAIC GmbH / Moltkestr. 49")
+  if (!/\b[CLGc]raze\b|\bcraze|\bGmbH\b[\s\S]{0,60}\bMoltke/i.test(page)) missing.push('CRAZE GmbH as recipient');
   if (!/\bDE ?\d{3} ?\d{3} ?\d{3}\b|steuer\s*-?\s*n(?:ummer|r)\.?\s*:?\s*\d|\b\d{2,3}\/\d{3,4}\/\d{4,5}\b/i.test(page)) missing.push("the restaurant's VAT ID or tax number");
   if (!/\b(ch[ke]|check)\s*(no\.?|nr\.?|#)?\s*\d{4,}|(rechnung|rechn\.?|beleg|invoice|bon)\s*-?\s*(nr|nummer|no|#)\.?\s*:?\s*[A-Z0-9][A-Z0-9-/]{2,}|\b[A-Z]{1,3}-[A-Z0-9]{2,6}-\d{4}-\d{3,}\b/i.test(page)) missing.push('invoice number');
   return missing;
 }
+// Resto del mismo ticket en la página siguiente, sin importes propios (Moriki: el formulario de Bewirtung y la USt-IdNr de
+// Roomers Baden-Baden van en la segunda página)
+const isContinuation = (page?: string) => !!page && /bewirt\w*|vielen dank/i.test(page) && [...page.matchAll(AMOUNT)].length < 3;
 const RESTAURANT_PAGE = /\b(tisch|table|speisen|getr[aä]nke|trinkg\w*|bewirtung\w*|kellner|bedienung|restaurant|entertainment|g[aä]ste?|gastst[aä]tte)\b/i;
 export type ReceiptSplit = { g7: number; t7: number; g19: number; t19: number; tip: number; zero: number };
 // Importes del ticket: "1.184,50", "45,5"; también "800, 00" (espacio tras la coma) y "643,002" / "51,005" (Tesseract pega
-// el grupo de IVA de la columna de al lado: Moriki "643,00 2"), que dan 643,00 / 51,00
-const RECEIPT_NUM = /(?<![\d.,])\d{1,4}(?:\.\d{3})*[.,] ?\d{1,3}(?![\d])/g;
+// el grupo de IVA de la columna de al lado: Moriki "643,00 2"), que dan 643,00 / 51,00; y "749 .00"
+const RECEIPT_NUM = /(?<![\d.,])\d{1,4}(?:\.\d{3})*(?:[.,] ?\d{1,3}| [.,]\d{2})(?![\d])/g;
 function receiptNums(page: string) {
   const out: number[] = [];
   for (const m of page.matchAll(RECEIPT_NUM)) {
@@ -160,7 +168,12 @@ function receiptNums(page: string) {
 export const isGermanReceipt = (page: string) =>
   (/\b(mwst|must|ust|umsatzsteuer|steuernummer|trinkgeld|bewirtung\w*|verk[aä]ufe|netto|brutto)\b|\bDE ?\d{3} ?\d{3} ?\d{3}\b/i.test(page)
     || (/\b19(?:[.,]\d{1,2})? ?%/.test(page) && /(?<![\d.,])7(?:[.,]\d{1,2})? ?%/.test(page)))
-  && !/\b(TVA|IVA|P\. ?IVA|IGIC|TTC|HTVA|imponibile|base imponible)\b/i.test(page);
+  && !FOREIGN_VAT.test(page);
+
+const FOREIGN_VAT = /\b(TVA|IVA|P\. ?IVA|IGIC|TTC|HTVA|imponibile|base imponible)\b/i;
+// Ticket en inglés con el 19 % leído y el 7 % ilegible (Moriki: "Tax 19,00%", "Tax 1.00%"): alemán solo si el reparto da
+// los dos tipos con sus cuentas exactas
+const maybeGerman = (page: string) => /\b19(?:[.,]\d{1,2})? ?%/.test(page) && !FOREIGN_VAT.test(page);
 
 // Reparto de la fila: bruto 7 % + bruto 19 % + parte al 0 % + propina = importe. Cada tipo con bruto necesita su prueba en
 // el ticket: la cuota exacta (bruto × t/(100+t)) o el neto exacto (bruto × 100/(100+t)), ±0,01. Uno de los dos brutos
@@ -170,15 +183,19 @@ export const isGermanReceipt = (page: string) =>
 export function receiptSplit(page: string, amount: number, summaryTip: number): ReceiptSplit | null {
   const nums = [...new Set(receiptNums(page).map(r2).filter(n => n > 0 && n <= amount + 0.01))];
   const has = (v: number, tol = 0.011) => nums.some(n => Math.abs(n - v) <= tol);
+  // Con ":" en vez de coma ("Must 7% 2:98", Leo's): solo valen como prueba de una cuota o un neto, no como importes
+  const colon = [...page.matchAll(/(?<![\d:.,])(\d{1,3}):(\d{2})(?![\d:])/g)].map(m => +`${m[1]}.${m[2]}`);
+  const proves = (v: number) => has(v) || colon.some(n => Math.abs(n - v) <= 0.011);
   if (!has(amount) && !(summaryTip && has(r2(amount - summaryTip)))) return null;
   const zeroRate = /(?<![\d.,])0[.,]0{1,2} ?%/.test(page);
   // Cuota del bruto g al tipo t si el ticket la prueba (cuota o neto exactos), si no undefined
   const proof = (g: number, rate: number) => {
     const t = r2(g * rate / (100 + rate));
-    if (has(t)) return t;
-    if (has(r2(g - t))) return t;
+    if (proves(t) || proves(r2(g - t))) return t;
     return undefined;
   };
+  // Bruto al 19 % sacado de su neto leído cuando el bruto sale mal (5 Senses "314,71 374.0" = 374,50)
+  const fromNet = nums.map(n => r2(n * 1.19)).filter(g => !has(g));
   const labelled = [...page.matchAll(/(?:trinkg\w*|\btip\b|propina|pourboire)\D{0,15}?(\d{1,4}[.,] ?\d{1,2})/gi)].map(m => r2(+m[1].replace(' ', '').replace(',', '.')));
   const tips = [...new Set(summaryTip ? [summaryTip, ...labelled.map(t => r2(summaryTip + t))] : [...labelled, 0])];
   const found = new Map<string, ReceiptSplit>();
@@ -187,8 +204,9 @@ export function receiptSplit(page: string, amount: number, summaryTip: number): 
     const base = r2(amount - tip);
     for (const zero of zeroRate ? [0, ...nums.filter(n => n < base)] : [0]) {
       const goods = r2(base - zero);
-      if (goods <= 0) continue;
-      for (const g19 of [0, ...nums.filter(n => n <= goods + 0.01)]) {
+      // (la parte al 0 % es menor que la comida: el neto del 7 % de Moriki, 600,93, no es una parte sin IVA)
+      if (goods <= 0 || zero > goods) continue;
+      for (const g19 of [0, ...nums.filter(n => n <= goods + 0.01), ...fromNet.filter(n => n < goods)]) {
         const g7 = r2(goods - g19);
         const t19 = g19 ? proof(g19, 19) : 0;
         const t7 = g7 > 0.01 ? proof(g7, 7) : 0;
@@ -198,7 +216,15 @@ export function receiptSplit(page: string, amount: number, summaryTip: number): 
         // Un bruto sin leer: el otro con prueba y el neto o la cuota totales del ticket cuadran
         if (g19 && g7 > 0.01 && t19 !== undefined && read19 && !read7) {
           const c7 = r2(g7 * 7 / 107);
-          if (has(r2(g19 - t19 + g7 - c7)) || has(r2(t19 + c7))) add({ g7, t7: c7, g19, t19, tip, zero });
+          // …o el bruto de los dos está en el ticket y el del 7 % tiene su cuota o su neto exactos (Moriki: 643,00 leído
+          // "642.00", con neto 600,93 y "vibret 749.00€")
+          if (has(r2(g19 - t19 + g7 - c7)) || has(r2(t19 + c7)) || (t7 !== undefined && has(goods))) add({ g7, t7: c7, g19, t19, tip, zero });
+        }
+        // Ninguno de los dos brutos leído: el neto del 19 %, el neto total y el bruto total exactos (5 Senses: 314,71,
+        // 1.071,72 y 1.184,50)
+        if (g19 && !read19 && g7 > 0.01 && has(goods)) {
+          const c19 = r2(g19 * 19 / 119), c7 = r2(g7 * 7 / 107);
+          if (has(r2(g19 - c19 + g7 - c7))) add({ g7, t7: c7, g19, t19: c19, tip, zero });
         }
       }
     }
@@ -209,8 +235,10 @@ export function receiptSplit(page: string, amount: number, summaryTip: number): 
 // Trozos del texto donde buscar el ticket de cada fila: las páginas (el OCR del navegador las separa con \f) o, sin
 // separador, ventanas alrededor de donde aparece el importe
 function receiptPages(text: string, start: number, end: number): string[] {
+  // (lo que queda de las páginas del resumen no es un ticket: su cabecera "MwSt." pasaba por alemana y, unida al ticket
+  // siguiente, repartía la Osteria de Venecia, 23.12.2026)
+  if (text.includes('\f')) return [...text.slice(0, start).split('\f').slice(0, -1), ...text.slice(end).split('\f').slice(1)].map(p => p.trim()).filter(Boolean);
   const rest = `${text.slice(0, start)}\n${text.slice(end)}`;
-  if (rest.includes('\f')) return rest.split('\f').map(p => p.trim()).filter(Boolean);
   const lines = rest.split('\n');
   return lines.map((_, i) => lines.slice(Math.max(0, i - 45), i + 45).join('\n')).filter((_, i) => i % 30 === 0);
 }
@@ -246,7 +274,7 @@ export function expenseReportRules(s: OcrSuggestion, text: string, history: Hist
   const code7 = histTax.find(t => /^7\s?%\s*SERVICE/i.test(t)) || histTax.find(t => /^7\s?%/.test(t)) || '7% SERVICE';
   const code19 = histTax.find(t => /^19\s?%\s*SERVICE/i.test(t)) || histTax.find(t => /^19\s?%/.test(t)) || '19% SERVICES';
   const allPages = receiptPages(text, r.start, r.end);
-  const pages = allPages.map((p, i) => ({ p, i })).filter(x => isGermanReceipt(x.p));
+  const pages = allPages.map((p, i) => ({ p, i })).filter(x => isGermanReceipt(x.p) || maybeGerman(x.p));
   const usedPages = new Set<number>();
   const vatWarnings: string[] = [];
   const splitDone: string[] = [];
@@ -267,7 +295,8 @@ export function expenseReportRules(s: OcrSuggestion, text: string, history: Hist
     const tryPages = (pair: boolean) => pages.map(({ p, i }) => {
       const text = pair ? `${p}\n${allPages[i + 1] || ''}` : p;
       const ok = !usedPages.has(i) && !(pair && usedPages.has(i + 1)) && (!pair || allPages[i + 1]) && RESTAURANT_PAGE.test(p);
-      return { i, p: text, pair, sp: ok ? receiptSplit(text, row.amount, row.tip) : null };
+      const sp = ok ? receiptSplit(text, row.amount, row.tip) : null;
+      return { i, p: text, pair, sp: sp && !isGermanReceipt(p) && !(sp.g7 && sp.g19) ? null : sp };
     }).filter(h => h.sp);
     let hits = tryPages(false);
     if (!hits.length) hits = tryPages(true);
@@ -278,7 +307,7 @@ export function expenseReportRules(s: OcrSuggestion, text: string, history: Hist
     const who = `${row.payee || '?'} ${d} ${row.amount.toFixed(2)}`.replace(/\s+/g, ' ');
     // Más de 250 € con IVA: solo una factura completa da derecho a deducir (§ 14 Abs. 4 UStG): a nombre de CRAZE GmbH,
     // con la Steuernummer o la USt-IdNr del restaurante y un nº de factura. Si el ticket no lo muestra, sin IVA
-    const missing = row.amount - row.tip > 250 ? fullInvoiceMissing(p) : [];
+    const missing = row.amount - row.tip > 250 ? fullInvoiceMissing(isContinuation(allPages[i + 1]) ? `${p}\n${allPages[i + 1]}` : p) : [];
     if (missing.length) {
       vatWarnings.push(`${who}: over 250 € a full invoice addressed to CRAZE GmbH is needed to deduct the VAT; not found on the receipt: ${missing.join(', ')}. Left OHNE MWST: split it by hand only if the invoice has them.`);
       return [line];

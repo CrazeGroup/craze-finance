@@ -1030,6 +1030,30 @@ const refNumbers = (s: string) => {
 // Texto del movimiento sin espacios, para encontrar palabras pegadas ("ZOLLAUFSCHUB" contiene "zoll")
 const compactText = (m: Movement) => normName(`${m.name} ${m.purpose}`).replace(/\s/g, '');
 
+// Comisión del banco: no sirve de modelo para un movimiento que no la cita y es muchísimo mayor (HSBC Craze UK,
+// feedback 22.12.2026: "Open payments RBD… PAYMENT CHARGE" -0,24 → 404 salía para "Open transfers RBD… CRAZE GmbH"
+// -32.648,92 por la palabra "open")
+const FEE = /\b(charges?|fees?|comisi[oó]n|geb[uü]hr(?:en)?|entgelt)\b/i;
+const feeMismatch = (m: Movement, b: Booking) => FEE.test(b.description) && !FEE.test(`${m.name} ${m.purpose}`)
+  && Math.abs(m.amount) > 100 && Math.abs(m.amount) > 50 * Math.abs(b.amount);
+
+// Otra empresa del grupo escrita en el movimiento ("Open transfers … 1/CRAZE GmbH"): su cliente/proveedor, el que más se
+// ha usado en este banco (en Craze UK, CRAZE GmbH es VE-00009 y también 7300136). El histórico no la encuentra porque
+// "craze" es el nombre propio. Con nombre de contrapartida solo cuenta ese nombre, no el concepto
+const GROUP_NAMES: [RegExp, string][] = [
+  [/\bcraze\s+gmbh\b/i, 'CRAZE'], [/\bcraze\s+iberia\b/i, 'Craze Iberia SL'], [/\bcraze\s+entertainment\b/i, 'Craze Entertainment'],
+  [/\bcraze\s+group\s+ag\b/i, 'CRAZE Group AG'], [/\bcraze\s+(?:toys|uk)\b/i, 'Craze UK'],
+];
+function groupParty(m: Movement, books: Booking[], parties: Party[], companyId: string) {
+  const text = m.name.trim() || m.purpose;
+  if (!companyId || FEE.test(m.purpose)) return null;
+  const hits = GROUP_NAMES.filter(([re, c]) => re.test(text) && !(c === 'CRAZE' ? companyId === c : companyId.toLowerCase().startsWith(c.toLowerCase())));
+  if (hits.length !== 1) return null;
+  const uses = (p: Party) => books.filter(b => b.balType === p.side && b.balNo === p.no).length;
+  const best = parties.filter(p => hits[0][0].test(p.name)).map(p => ({ p, n: uses(p) })).sort((a, b) => b.n - a.n)[0];
+  return best?.n ? best.p : null;
+}
+
 function fromHistory(m: Movement, books: Booking[], own: Set<string>) {
   if (!books.length) return null;
   // La misma referencia que un movimiento anterior ("501010093839/Gewerbesteuer"): el más reciente del mismo signo
@@ -1061,7 +1085,7 @@ function fromHistory(m: Movement, books: Booking[], own: Set<string>) {
   const weak = new Map<string, Vote>();
   books.forEach((b, i) => {
     const ws = docs[i];
-    if (!ws.size) return;
+    if (!ws.size || feeMismatch(m, b)) return;
     // Palabras en común, también pegadas: la de la cuenta dentro del texto del movimiento ("zoll" en "zollaufschub")
     // o la del movimiento dentro de la de la cuenta ("gewerbesteuer" en "gewerbesteuerruckstellung")
     const shared = [...ws].filter(w => mw.has(w) || (w.length >= 4 && compact.includes(w)) || [...mw].some(x => x.length >= 6 && w.includes(x)));
@@ -1310,6 +1334,13 @@ export function suggest(
     if (payroll) {
       const when = `Payment run of ${batch} payments, 25,000–40,000 € at month end: German payroll, as the ${payroll.date.split('-').reverse().join('.')} posting "${payroll.description.substring(0, 40)}"`;
       out.set(m.idx, { documentNo, source: 'History', note: when, lines: [line(payroll.balType, payroll.balNo, documentNo || payroll.description)] });
+      continue;
+    }
+
+    const group = groupParty(m, books, parties, ownName);
+    if (group) {
+      const applied = withApply({ ...line(group.side, group.no, `${group.name} ${m.purpose}`), accountName: group.name });
+      out.set(m.idx, { documentNo, source: 'History', note: [`${group.name} is named in the statement: ${group.side.toLowerCase()} ${group.no}, the one used before in this bank`, applied.note].filter(Boolean).join(' · '), lines: applied.lines });
       continue;
     }
 

@@ -18,7 +18,7 @@ type Suggestion = {
   currency: string; net: number | null; vat: number | null; total: number | null; lines: Line[]; comment: string; vatBusPostingGroup?: string;
 };
 type Doc = {
-  file: string; error?: string; loading?: boolean; reading?: boolean; scanned: boolean; ocr?: boolean; currency: string; ids: string[]; vatRates?: Record<string, number>;
+  file: string; error?: string; loading?: boolean; reading?: boolean; pages?: string; scanned: boolean; ocr?: boolean; currency: string; ids: string[]; vatRates?: Record<string, number>;
   candidates: Candidate[]; vendor: Candidate | null; history: HistoryInvoice[]; suggestion: Suggestion | null;
   existing: { no: string; status: string }[]; warnings: string[]; einvoice?: EInvoice | null;
   // Nº / fecha dudosos: opciones leídas en el PDF (valor + texto de alrededor) y valores propuestos aunque no haya modelo
@@ -168,7 +168,7 @@ export default function OcrPage() {
       let json = await post(ocrTexts.current[file.name]);
       if (json.scanned && isPdf(file) && ocrTexts.current[file.name] == null) {
         setDocs(l => l.map(d => (d.file === file.name ? { ...d, reading: true } : d)));
-        ocrTexts.current[file.name] = await ocrPdf(file).catch(() => '');
+        ocrTexts.current[file.name] = await ocrPdf(file, (done, total) => setDocs(l => l.map(d => (d.file === file.name ? { ...d, pages: `${done}/${total}` } : d)))).catch(() => '');
         json = await post(ocrTexts.current[file.name]);
       }
       if (!vendor && detected.current[file.name] == null) detected.current[file.name] = json.vendor?.number || '';
@@ -511,7 +511,7 @@ function DocCard({ d, f, attachments, onAttachNow, st, selected, onToggle, onRem
     )}
     {d.einvoice && !d.loading && <EInvoiceLines e={d.einvoice} fmt={fmt} />}
   </>);
-  if (d.loading) return <section className="bg-white border border-gray-200 rounded-xl shadow-sm">{head}<p className="p-4 text-sm text-gray-500 flex items-center gap-2"><RefreshCw size={14} className="animate-spin" /> {d.reading ? t('PDF without text: reading the image with OCR…') : t('Reading the PDF…')}</p></section>;
+  if (d.loading) return <section className="bg-white border border-gray-200 rounded-xl shadow-sm">{head}<p className="p-4 text-sm text-gray-500 flex items-center gap-2"><RefreshCw size={14} className="animate-spin" /> {d.reading ? `${t('PDF without text: reading the image with OCR…')}${d.pages ? ` ${t('page {pages} (expense report: every receipt is read for its VAT)', { pages: d.pages })}` : ''}` : t('Reading the PDF…')}</p></section>;
   if (d.error) return <div className="rounded-lg border px-4 py-3 text-sm bg-red-50 border-red-200 text-red-800"><b>{d.file}</b>: {tx(d.error)}</div>;
   if (!f) return null;
 

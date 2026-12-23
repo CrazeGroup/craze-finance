@@ -43,6 +43,7 @@ const es: Record<string, string> = {
   "Remove from the list (not sent to BC)": "Quitar de la lista (no se envía a BC)",
   "Open in a new tab": "Abrir en otra pestaña",
   "PDF without text: reading the image with OCR…": "PDF sin texto: leyendo la imagen con OCR…",
+  "page {pages} (expense report: every receipt is read for its VAT)": "página {pages} (hoja de gastos: se leen todos los tickets para sacar su IVA)",
   "Reading the PDF…": "Leyendo el PDF…",
   "Vendor Invoice No.": "Nº factura proveedor (Vendor Invoice No.)",
   "Invoice date": "Fecha factura",

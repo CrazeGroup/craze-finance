@@ -161,6 +161,8 @@ const es: Record<string, string> = {
   'Outstanding on {doc}: {amount}; check the difference (Skonto, fee…)': '{doc} tiene pendiente {amount}: revisa la diferencia (Skonto, comisión…)',
   'Cited invoices {list} do not add up to the amount: apply them in BC': 'Facturas citadas {list}: no suman el importe, liquídalas en BC',
   'Same as the {date} posting': 'Como el {date}',
+  '{name} is named in the statement: vendor {no}, the one used before in this bank': 'El extracto nombra a {name}: proveedor {no}, el usado antes en este banco',
+  '{name} is named in the statement: customer {no}, the one used before in this bank': 'El extracto nombra a {name}: cliente {no}, el usado antes en este banco',
   'Same as the {date} posting, same amount': 'Como el {date}, mismo importe',
   'Same as the {date} posting: check the split between the lines': 'Como el {date}: revisa el reparto entre las líneas',
   'Same as the {date} posting "{desc}"': 'Como "{desc}" el {date}',
