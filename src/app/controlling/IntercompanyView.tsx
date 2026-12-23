@@ -21,6 +21,7 @@ type Row = {
   // Incidencias subsanadas con abonos y facturas nuevas (las incidencias se mantienen como comentario)
   corrected?: string[];
   solution?: Solution;
+  priceWarnings?: Msg[];
 };
 // Solución propuesta por el servidor (qué hay y qué falta en el destino; pasos con las fechas de la factura del origen)
 type Msg = { text: string; params?: Record<string, string | number> };
@@ -132,7 +133,7 @@ export default function IntercompanyView({ fmt, company: globalCompany }: { fmt:
       [t('Inv. currency')]: r.currency, [t('Amount excl. VAT')]: r.amount, 'External Document No.': r.externalDocNo,
       [t('Purchase invoice')]: r.purchase?.no || '', 'Vendor Invoice No.': r.purchase?.vendorInvoiceNo || '', [t('Purchase date')]: r.purchase?.invoiceDate || '',
       [t('Purchase currency')]: r.purchase?.currency || '', [t('Purchase amount')]: r.purchase?.amount ?? '',
-      [t('Final sale')]: r.final?.found ? r.final.no : '', [t('Final sale date')]: r.final?.found ? r.final.postingDate || '' : '', [t('Final customer')]: r.final?.customer || '', [t('Issues')]: r.issues.map(tx).join(' · ') || t('Correct'), [t('Corrected')]: r.corrected?.map(tx).join(' · ') || '', [t('Proposed solution')]: r.solution ? [...r.solution.blockers.map(b => `⚠ ${t(b.text, b.params)}`), ...r.solution.steps.map((st, i) => `${i + 1}. ${t(st.text, st.params)}`)].join('\n') : '',
+      [t('Final sale')]: r.final?.found ? r.final.no : '', [t('Final sale date')]: r.final?.found ? r.final.postingDate || '' : '', [t('Final customer')]: r.final?.customer || '', [t('Issues')]: r.issues.map(tx).join(' · ') || t('Correct'), [t('Price warnings')]: (r.priceWarnings || []).map(w => t(w.text, w.params)).join(' · '), [t('Corrected')]: r.corrected?.map(tx).join(' · ') || '', [t('Proposed solution')]: r.solution ? [...r.solution.blockers.map(b => `⚠ ${t(b.text, b.params)}`), ...r.solution.steps.map((st, i) => `${i + 1}. ${t(st.text, st.params)}`)].join('\n') : '',
       [t('Validated')]: validated[rowKey(r)] ? `${validated[rowKey(r)].by || t('Yes')} ${validated[rowKey(r)].at.substring(0, 10)}` : '',
     }));
     const orphans = (d?.orphanPurchases || []).map(o => ({ [t('Company (purchase)')]: o.target, [t('Vendor')]: o.vendor, [t('Purchase invoice')]: o.no, 'Vendor Invoice No.': o.vendorInvoiceNo, [t('Date')]: o.invoiceDate, [t('Inv. currency')]: o.currency, [t('Amount')]: o.amount }));
@@ -221,7 +222,7 @@ export default function IntercompanyView({ fmt, company: globalCompany }: { fmt:
         </tr></thead>
         <tbody>
           {rowsData.map(x => {
-            const qtyBad = !x.eq && Math.abs(x.sale - x.purch) > 0.0001;
+            const qtyBad = !x.eq && !!r.purchase && Math.abs(x.sale - x.purch) > 0.0001;
             const amtBad = !x.eq && !!r.purchase && Math.abs(x.saleAmt - x.purchAmt) > 0.05;
             const finBad = !!r.final?.found && Math.abs(x.sale - x.fin) > 0.0001;
             return (
@@ -304,6 +305,7 @@ export default function IntercompanyView({ fmt, company: globalCompany }: { fmt:
                     </label>
                   )}
                   <span className={r.corrected?.length || v ? 'text-gray-500' : 'text-[#C0392B]'}>{r.issues.map(tx).join(' · ') || <span className="text-emerald-700">{t('Correct')}</span>}</span>
+                  {r.priceWarnings?.map((w, i) => <span key={i} className="flex gap-1 mt-0.5 text-amber-700"><AlertTriangle size={12} className="shrink-0 mt-0.5" />{t(w.text, w.params)}</span>)}
                   {r.solution && !v && <span className="block mt-0.5 text-sky-700 font-semibold">{open[k] ? '▾' : '▸'} {t('Proposed solution')}{r.solution.blockers.length ? ` · ${t('{n} to resolve first', { n: r.solution.blockers.length })}` : ''}</span>}
                 </td>
               </tr>

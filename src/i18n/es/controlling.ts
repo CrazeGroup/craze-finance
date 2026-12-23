@@ -448,5 +448,15 @@ const es: Record<string, string> = {
   'Delete the draft purchase invoice {draft} (IC inbox; posting it would duplicate the purchase)': 'Borra el borrador de factura de compra {draft} (bandeja IC; registrarlo duplicaría la compra)',
   'Delete the draft purchase invoice {draft} (IC inbox; posting it would duplicate the purchase). It has Posting No. {pn}: BC will leave a posted 0.00 invoice "Gelöschter Beleg"': 'Borra el borrador de factura de compra {draft} (bandeja IC; registrarlo duplicaría la compra). Tiene Posting No. {pn}: BC dejará una factura registrada de 0,00 «Gelöschter Beleg»',
   '{company}: proposed solutions could not be computed: {msg}': '{company}: no se ha podido calcular la solución propuesta: {msg}',
+  // Intercompany: control de precios
+  'Price warnings': 'Avisos de precio',
+  'Different purchase price ({diff})': 'Precio de compra distinto ({diff})',
+  'Different purchase price': 'Precio de compra distinto',
+  'Sales price is not Unit Cost + markup ({pct} %; {items})': 'El precio de venta no es Unit Cost + recargo ({pct} %; {items})',
+  'Sales price is not Unit Cost + markup': 'El precio de venta no es Unit Cost + recargo',
+  'Final sale {doc} is below the purchase price: {items}': 'La venta final {doc} está por debajo del precio de compra: {items}',
+  '{doc} sells at 0.00: {items}': '{doc} vende a 0,00: {items}',
+  '{doc} is in {cur} and {no} in {want}': '{doc} está en {cur} y {no} en {want}',
+  'VAT differs: {no} is {want} incl. VAT and {doc} is {got}': 'El IVA no coincide: {no} es de {want} con IVA y {doc} de {got}',
 };
 export default es;

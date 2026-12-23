@@ -1,5 +1,5 @@
 import { bcFetchAll, BcContext, getBcContext, odataUrl } from '@/lib/bcClient';
-import { cached, HOUR } from '@/lib/reporting/cache';
+import { cached, HOUR, readSetting } from '@/lib/reporting/cache';
 import { today } from '@/lib/reporting/period';
 
 // Controlling · Intercompany: cada factura de venta registrada de una empresa del grupo a otra tiene que estar como
@@ -85,6 +85,8 @@ export type IcRow = {
   issues: string[];
   // Incidencias ya subsanadas con abonos y facturas nuevas (se mantienen las incidencias como comentario)
   corrected?: string[];
+  // Avisos de precio (no cuentan como incidencia): venta final a 0 o por debajo de la compra, IVA distinto, vencimiento…
+  priceWarnings?: Msg[];
   // Solución propuesta (no se ejecuta nada): qué hay y qué falta en el destino y los pasos, con las fechas de la factura
   // del origen
   solution?: IcSolution;
@@ -109,11 +111,11 @@ export async function intercompanyReport(source: string, from: string, requested
   const to = open ? today() : requestedTo;
   const old = to < shift(today(), -60);
   const maxAge = old ? 30 * 24 * HOUR : open ? HOUR : 12 * HOUR;
-  return cached(`intercompany16:${source}:${from}:${open ? 'hoy' : to}`, maxAge, async () => {
+  return cached(`intercompany17:${source}:${from}:${open ? 'hoy' : to}`, maxAge, async () => {
     const ctx = await getBcContext(source);
     const sales = (await bcFetchAll(odataUrl(`${ctx.apiBase}/salesInvoices`, {
       $filter: `postingDate ge ${from} and postingDate le ${to}`,
-      $select: 'number,externalDocumentNumber,invoiceDate,postingDate,dueDate,customerNumber,customerName,currencyCode,totalAmountExcludingTax,status',
+      $select: 'number,externalDocumentNumber,invoiceDate,postingDate,dueDate,customerNumber,customerName,currencyCode,totalAmountExcludingTax,totalAmountIncludingTax,status',
     }), ctx.token)).filter((x: any) => s(x.status) !== 'Draft');
     const icAll = sales.map((x: any) => ({ x, target: groupCompanyOf(s(x.customerName)) })).filter(r => r.target && r.target !== source) as { x: any; target: string }[];
     // Facturas a importe 0 que luego se han abonado: se excluyen de la lista junto con su abono
@@ -138,6 +140,8 @@ export async function intercompanyReport(source: string, from: string, requested
       return !m;
     });
     const warnings: string[] = [];
+    // Recargo intercompañía sobre el Unit Cost (el mismo ajuste que usa la página)
+    const markupPct = await readSetting<number>('intercompanyMarkupPct', 10);
     const salesLines = await linesOf(ctx, 'salesInvoiceLines', ic.map(r => s(r.x.number)));
 
     // Drop shipment: facturas del origen al destino con el mismo External Document No. aunque sean de fuera del periodo
@@ -293,7 +297,8 @@ export async function intercompanyReport(source: string, from: string, requested
       if (cancel) corrected.push(`Cancelled with credit memo ${s(cancel.number)}${replacement ? ` and replaced by ${s(replacement.x.number)} (${fmtA(n(replacement.x.totalAmountExcludingTax))})` : ''}`);
       const p = tg?.purchases.get(norm(no));
       let purchase: IcRow['purchase'] = null;
-      let lines: IcRow['lines'] = [];
+      // Sin compra: solo la venta (con su coste, precio y recargo)
+      let lines: IcRow['lines'] = compareLines(salesLines.get(no), []).rows;
       if (!tg) issues.push(`Could not read ${target}`);
       else if (!p) {
         const draft = tg.drafts.get(norm(no));
@@ -324,7 +329,14 @@ export async function intercompanyReport(source: string, from: string, requested
         const cmp = compareLines(salesLines.get(no), tg.purchLines.get(purchase.no), target === 'Craze Entertainment');
         lines = cmp.rows;
         if (!cmp.ok) issues.push('Items or quantities differ in the purchase');
+        // Mismas unidades a otro precio, aunque el total de la factura cuadre
+        const other = purchase.currency === currency ? cmp.rows.filter(l => !l.equivalent && l.a && Math.abs(l.a - l.b) < 0.0001 && Math.abs(l.aAmount - l.bAmount) > 0.05) : [];
+        if (other.length) issues.push(`Different purchase price (${other.map(l => `${l.no}: ${price(l.aAmount / l.a)} vs ${price(l.bAmount / l.b)}`).join(', ')})`);
       }
+      // Precio de venta = Unit Cost × (1 + recargo), con la misma tolerancia que la tabla de la página; sin servicios (SE-, AA-)
+      const wrong = currency === lcyOf(source) && !cancel ? lines.filter(l => !/^(SE|AA)-/.test(l.no) && (l.aUnitCost || 0) > 0 && l.aUnitPrice !== undefined && Math.abs(l.aUnitPrice - l.aUnitCost! * (1 + markupPct / 100)) > Math.max(0.01, l.aUnitCost! * (1 + markupPct / 100) * 0.005)) : [];
+      if (wrong.length) issues.push(`Sales price is not Unit Cost + markup (${markupPct} %; ${wrong.map(l => `${l.no}: ${price(l.aUnitPrice!)}, expected ${price(l.aUnitCost! * (1 + markupPct / 100))}`).join(', ')})`);
+      const priceWarnings: Msg[] = [];
       let final: IcRow['final'] = null;
       if (source === 'CRAZE' && DROP_SHIP_TARGETS.includes(target) && tg) {
         const ext = s(x.externalDocumentNumber);
@@ -336,6 +348,11 @@ export async function intercompanyReport(source: string, from: string, requested
           no: f ? s(f.number) : ext, customer: s(f?.customerName), postingDate: d10(f?.postingDate), currency: s(f?.currencyCode) || lcyOf(target),
           amount: n(f?.totalAmountExcludingTax), found: !!f, lines: cmp.rows,
         };
+        // Venta final registrada a 0 o por debajo de la compra (solo con la misma divisa)
+        if (f && cmp.ok && final.currency === currency) {
+          const low = cmp.rows.filter(l => l.b && l.bAmount < l.aAmount - 0.05);
+          if (low.length) priceWarnings.push({ text: 'Final sale {doc} is below the purchase price: {items}', params: { doc: final.no, items: low.map(l => `${l.no} (${price(l.bAmount / l.b)} < ${price(l.aAmount / l.a)})`).join(', ') } });
+        }
         if (f && !cmp.ok) {
           issues.push('Items or quantities differ in the final sale');
           // Corregido con abonos y facturas nuevas: todas las facturas del origen al destino con ese External Document No.
@@ -365,18 +382,19 @@ export async function intercompanyReport(source: string, from: string, requested
       }
       return {
         source, target, invoiceNo: no, postingDate: d10(x.postingDate), invoiceDate: d10(x.invoiceDate), customer: s(x.customerName),
-        currency, amount, externalDocNo: s(x.externalDocumentNumber), purchase, lines, final, issues,
+        currency, amount, externalDocNo: s(x.externalDocumentNumber), purchase, lines, final, issues, ...(priceWarnings.length ? { priceWarnings } : {}),
         // Subsanada solo si cada incidencia tiene su corrección (anulada: todas)
         ...(corrected.length && (cancel || corrected.length >= issues.length) ? { corrected } : {}),
       };
     });
 
     // Solución propuesta para las facturas sin compra o sin venta final en el destino
+    const grossOf = new Map(ic.map(r => [s(r.x.number), n(r.x.totalAmountIncludingTax)]));
     const dueOf = new Map(ic.map(r => [s(r.x.number), d10(r.x.dueDate)]));
     const needs = rows.filter(r => r.issues.length && !r.corrected && byTarget.has(r.target) && (!r.purchase || (r.final && !r.final.found)));
     await Promise.all(Array.from(new Set(needs.map(r => r.target))).map(async t => {
       try {
-        await proposeSolutions(source, t, needs.filter(r => r.target === t), byTarget.get(t)!.purchases, salesLines, dueOf);
+        await proposeSolutions(source, t, needs.filter(r => r.target === t), byTarget.get(t)!.purchases, salesLines, dueOf, grossOf);
       } catch (e: any) {
         warnings.push(`${t}: proposed solutions could not be computed: ${String(e.message).substring(0, 200)}`);
       }
@@ -398,6 +416,8 @@ export async function intercompanyReport(source: string, from: string, requested
 // del origen. No ejecuta nada.
 const r2 = (v: number) => Math.round(v * 100) / 100;
 const fmt2 = (v: number) => v.toFixed(2);
+// Precio unitario: de 2 a 4 decimales
+const price = (v: number) => v.toFixed(4).replace(/(\.\d\d\d*?)0+$/, '$1');
 // Revistas de Craze Entertainment: título del External Document No. ("GALUPY 01/27") → proyecto 05995_2701
 const MAGAZINES: [RegExp, string][] = [[/galupy\s*special/i, '05994'], [/galupy/i, '05995'], [/inkee/i, '05993']];
 function magazineProject(ext: string) {
@@ -407,7 +427,7 @@ function magazineProject(ext: string) {
   return `${code}_${m[2].slice(-2)}${m[1].padStart(2, '0')}`;
 }
 
-async function proposeSolutions(source: string, target: string, rows: IcRow[], purchases: Map<string, any>, salesLines: Map<string, Line[]>, dueOf: Map<string, string>) {
+async function proposeSolutions(source: string, target: string, rows: IcRow[], purchases: Map<string, any>, salesLines: Map<string, Line[]>, dueOf: Map<string, string>, grossOf: Map<string, number>) {
   const tctx = await getBcContext(target);
   const get = (url: string) => bcFetchAll(url, tctx.token).catch(() => [] as any[]);
   const minDate = rows.reduce((m, r) => (r.postingDate < m ? r.postingDate : m), today());
@@ -417,7 +437,7 @@ async function proposeSolutions(source: string, target: string, rows: IcRow[], p
   // Pedidos de compra abiertos al origen y sus líneas
   const poHeads = (await get(odataUrl(`${tctx.customApiBase}/purchaseHeaders`, {
     $filter: `documentType eq 'Order' and orderDate ge ${shift(minDate, -180)}`,
-    $select: 'no,buyFromVendorNo,buyFromVendorName,vendorInvoiceNo,orderDate,status,icStatus,amount,currencyCode',
+    $select: 'no,buyFromVendorNo,buyFromVendorName,vendorInvoiceNo,orderDate,status,icStatus,amount,amountIncludingVAT,currencyCode,currencyFactor',
   }))).filter((h: any) => fromSource(h.buyFromVendorName));
   const poLines = new Map<string, any[]>();
   for (const part of chunk(poHeads.map((h: any) => s(h.no)), 20)) {
@@ -431,7 +451,7 @@ async function proposeSolutions(source: string, target: string, rows: IcRow[], p
   for (const part of chunk(rows.filter(r => !r.purchase).map(r => r.invoiceNo), 15)) {
     const found = await get(odataUrl(`${tctx.customApiBase}/purchaseHeaders`, {
       $filter: `documentType eq 'Invoice' and (${part.flatMap(no => [`vendorInvoiceNo eq '${q(no)}'`, `vendorInvoiceNo eq '${q(no)}.'`]).join(' or ')})`,
-      $select: 'no,vendorInvoiceNo,postingNo,icStatus,amount,buyFromVendorName,buyFromVendorNo',
+      $select: 'no,vendorInvoiceNo,postingNo,icStatus,amount,amountIncludingVAT,currencyCode,currencyFactor,buyFromVendorName,buyFromVendorNo',
     }));
     for (const h of found.filter((h: any) => fromSource(h.buyFromVendorName))) draftPI.set(norm(h.vendorInvoiceNo), [...(draftPI.get(norm(h.vendorInvoiceNo)) || []), h]);
   }
@@ -499,7 +519,7 @@ async function proposeSolutions(source: string, target: string, rows: IcRow[], p
     for (const no of Array.from(new Set([...src.keys(), ...other.keys()])).sort()) {
       const a = src.get(no), b = other.get(no);
       if (Math.abs((a?.qty || 0) - (b?.qty || 0)) > 0.0001) out.push(`${no}: ${a?.qty || 0} vs ${b?.qty || 0}`);
-      else if (amounts && Math.abs(r2(a?.amount || 0) - r2(b?.amount || 0)) > 0.005) out.push(`${no}: ${fmt2(r2(a?.amount || 0))} vs ${fmt2(r2(b?.amount || 0))}`);
+      else if (amounts && Math.abs(r2(a?.amount || 0) - r2(b?.amount || 0)) > 0.005) out.push(`${no}: ${price((a?.amount || 0) / (a?.qty || 1))} vs ${price((b?.amount || 0) / (b?.qty || 1))} per unit`);
     }
     return out;
   };
@@ -619,6 +639,28 @@ async function proposeSolutions(source: string, target: string, rows: IcRow[], p
       } else if (r.externalDocNo) {
         found(false, 'No open sales order or draft sales invoice in {target} with External Document No. {ext}', { target, ext: r.externalDocNo });
         block('Create the sales order to the final customer in {target} with External Document No. {ext} and the items of {no}', { target, ext: r.externalDocNo, no: r.invoiceNo });
+      }
+    }
+    // Precios, IVA y divisa del documento de compra que se va a registrar, y precios de la venta final
+    const buyDoc = r.purchase ? null : po || (draftPI.get(norm(r.invoiceNo)) || [])[0] || null;
+    const warn = (text: string, params: Record<string, string | number>) => { r.priceWarnings = [...(r.priceWarnings || []), { text, params }]; };
+    if (buyDoc) {
+      const cur = s(buyDoc.currencyCode) || lcyOf(target);
+      if (cur !== r.currency) warn('{doc} is in {cur} and {no} in {want}', { doc: s(buyDoc.no), cur, no: r.invoiceNo, want: r.currency });
+      // Pedido facturado en parte: su total no es comparable
+      const gross = grossOf.get(r.invoiceNo) || 0, whole = Math.abs(n(buyDoc.amount) - r.amount) < 0.05;
+      if (whole && gross && Math.abs(n(buyDoc.amountIncludingVAT) - gross) > 0.05) warn('VAT differs: {no} is {want} incl. VAT and {doc} is {got}', { no: r.invoiceNo, want: fmt2(gross), doc: s(buyDoc.no), got: fmt2(n(buyDoc.amountIncludingVAT)) });
+    }
+    if (so) {
+      const list = (so.salesOrderLines || []).filter((l: any) => s(l.lineObjectNumber) && n(l.quantity));
+      const zero = list.filter((l: any) => !n(l.amountExcludingTax));
+      if (zero.length) warn('{doc} sells at 0.00: {items}', { doc: s(so.number), items: zero.map((l: any) => s(l.lineObjectNumber)).join(', ') });
+      if ((s(so.currencyCode) || lcyOf(target)) === r.currency) {
+        const low = list.flatMap((l: any) => {
+          const buy = srcItems.get(s(l.lineObjectNumber)), sell = n(l.amountExcludingTax) / n(l.quantity), cost = buy?.qty ? buy.amount / buy.qty : 0;
+          return sell && sell < cost - 0.0005 ? [`${s(l.lineObjectNumber)} (${price(sell)} < ${price(cost)})`] : [];
+        });
+        if (low.length) warn('Final sale {doc} is below the purchase price: {items}', { doc: s(so.number), items: low.join(', ') });
       }
     }
     // Compra con pedido: adjuntar el PDF y facturar (después de la venta en drop shipment)
