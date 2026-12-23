@@ -267,5 +267,18 @@ const es: Record<string, string> = {
   'past week: what is still pending is in this week': 'semana pasada: lo que sigue pendiente está en esta semana',
   'no pending Amazon invoices that week': 'esa semana no hay facturas de Amazon pendientes',
   'second Amazon line in the same week': 'segunda línea de Amazon en la misma semana',
+  // Gráfico del saldo consolidado (BalanceChartDialog.tsx)
+  'Day': 'Día',
+  'Chart': 'Gráfico',
+  'Chart of the consolidated balance by day, week or month': 'Gráfico del saldo consolidado por día, semana o mes',
+  'Consolidated balance over time': 'Evolución del saldo consolidado',
+  'Closing balance of all accounts with today\'s rates, and the inflows and outflows of each period. Drag the chart to move, click a period to see its lines.': 'Saldo al cierre de todas las cuentas con los tipos de hoy, y las entradas y salidas de cada periodo. Arrastra el gráfico para moverte y pulsa un periodo para ver sus líneas.',
+  'Page back': 'Página anterior',
+  'Page forward': 'Página siguiente',
+  'One period back': 'Un periodo atrás',
+  'One period forward': 'Un periodo adelante',
+  'Move through time': 'Moverse en el tiempo',
+  'and {n} more': 'y {n} más',
+  'No lines in this period.': 'No hay líneas en este periodo.',
 };
 export default es;

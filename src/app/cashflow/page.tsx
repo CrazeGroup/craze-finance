@@ -1,7 +1,8 @@
 'use client';
-import React, { useState, useEffect, useRef } from 'react';
-import { Plus, Edit2, Trash2, RefreshCw, AlertCircle, Save, X, ChevronRight, ChevronDown, Download, Upload, Archive, Send, Calendar, Search, MailCheck, AlertTriangle, MessageSquare, PhoneCall, CalendarCheck } from 'lucide-react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { Plus, Edit2, Trash2, RefreshCw, AlertCircle, Save, X, ChevronRight, ChevronDown, Download, Upload, Archive, Send, Calendar, Search, MailCheck, AlertTriangle, MessageSquare, PhoneCall, CalendarCheck, ChartLine } from 'lucide-react';
 import AmazonForecastDialog from './AmazonForecastDialog';
+import BalanceChartDialog, { type ChartMovement } from './BalanceChartDialog';
 import ReminderDialog from '@/components/ReminderDialog';
 import MailConnectNotice from '@/components/MailConnectNotice';
 import { lineKey, matchComments } from '@/components/InvoiceComments';
@@ -95,6 +96,8 @@ export default function CashflowPage() {
   const [otherEntries, setOtherEntries] = useState<Record<string, any[]>>({});
   const [showAmazon, setShowAmazon] = useState(false);
   const [showConsWeeks, setShowConsWeeks] = useState(false);
+  const [showChart, setShowChart] = useState(false);
+  const closeChart = useCallback(() => setShowChart(false), []);
   const consWeeksRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!showConsWeeks) return;
@@ -844,6 +847,21 @@ export default function CashflowPage() {
     }
     return { accounts, rows };
   })();
+  // Gráfico del saldo consolidado: movimientos de todas las cuentas en la divisa del consolidado (mismos criterios que las 8 semanas)
+  const chartData = () => {
+    const movements: ChartMovement[] = [];
+    let opening = 0;
+    for (const c of consolidatedWeeks.accounts) {
+      const own = c === currentCurrency;
+      opening += toCurrency(own ? initialBalance : allBalances[c] || 0, c, consolidatedCurrency);
+      for (const e of own ? entries : otherEntries[c] || []) {
+        const accountAmount = e.amount - (excludeClaimed ? excludableInvoices(e).reduce((a: number, i: any) => a + i.amount, 0) : 0);
+        if (Math.abs(accountAmount) < 0.005) continue;
+        movements.push({ date: e.date, description: e.description || e.customer?.name || '', account: c, accountAmount, amount: toCurrency(accountAmount, c, consolidatedCurrency) });
+      }
+    }
+    return { movements: movements.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()), opening };
+  };
   const minInConsolidated = minBalance ? toCurrency(minBalance.amount, minBalance.currency, consolidatedCurrency) : null;
   const fmtMoney = (v: number, curr: string) => `${getCurrencySymbol(curr)}${v.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -1131,6 +1149,10 @@ export default function CashflowPage() {
                   </div>
                 )}
               </div>
+              <button type="button" onClick={() => { setShowConsWeeks(false); setShowChart(true); }} disabled={loading} title={t('Chart of the consolidated balance by day, week or month')}
+                className="inline-flex items-center gap-1.5 rounded px-2 py-1 text-xs font-bold bg-emerald-500/20 text-emerald-900 hover:bg-emerald-500/30 transition-colors disabled:opacity-50">
+                <ChartLine size={16} /> {t('Chart')}
+              </button>
             </div>
           )}
           <div className={`px-4 py-2 rounded-lg border flex items-center gap-3 ${consolidatedBelowMin ? 'bg-red-500/10 border-red-500/40' : 'bg-white border-gray-200'}`}>
@@ -1833,6 +1855,8 @@ export default function CashflowPage() {
             </button>
           </div>
         )}
+          {showChart && <BalanceChartDialog onClose={closeChart} {...chartData()} min={minInConsolidated} currency={consolidatedCurrency}
+            symbol={getCurrencySymbol} claimedExcluded={excludeClaimed} />}
           <AmazonForecastDialog open={showAmazon} onClose={() => setShowAmazon(false)} company={selectedCompany} currency={currentCurrency}
           rates={exchangeRates} onApplied={fetchCashflow} />
     </div>
