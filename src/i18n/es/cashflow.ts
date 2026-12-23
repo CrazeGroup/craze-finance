@@ -136,6 +136,8 @@ const es: Record<string, string> = {
   'Account {currency}': 'Cuenta {currency}',
   'Include or exclude from the balance the receipts already claimed from the customer': 'Incluir o excluir del saldo los cobros ya reclamados al cliente',
   'Claimed excluded from balance': 'Reclamadas excluidas del saldo',
+  'Expand to full page': 'Ampliar a toda la página',
+  'Reduce window': 'Reducir la ventana',
   'Exclude claimed from balance': 'Excluir reclamadas del saldo',
   'Total outside the balance:': 'Total fuera del saldo:',
   'Total claimed:': 'Total reclamado:',
