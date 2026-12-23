@@ -18,9 +18,9 @@ const COLOR = { in: '#059669', out: '#D97706', min: '#DC2626' };
 // Color de la línea según el saldo: verde en positivo; por debajo, de amarillo a naranja y rojo al acercarse al mínimo
 const RISK = { ok: '#16A34A', near: '#EAB308', mid: '#F97316', limit: '#DC2626' };
 const M = { top: 18, right: 20, bottom: 40, left: 76 };
-const MIN_HEIGHT = 380;
-// A toda la página: alto que ocupan cabecera, botones, barra y el resumen del periodo; el resto es para el gráfico
-const FULL_CHROME = 240;
+const HEIGHT = 380;
+// A toda la página cabe todo sin desplazarse: la lista del periodo tiene un alto fijo y el gráfico ocupa el resto
+const FULL_LIST = 'clamp(150px, 24vh, 300px)';
 const FULL_KEY = 'cashflow:chartFull';
 
 const startOf = (d: Date, level: Level) =>
@@ -54,14 +54,9 @@ export default function BalanceChartDialog({ company, onClose, movements, openin
   const [hover, setHover] = useState<number | null>(null);                // índice en `periods`
   const [width, setWidth] = useState(900);
   const [full, setFull] = useState(() => { try { return localStorage.getItem(FULL_KEY) === '1'; } catch { return false; } });
-  const [windowH, setWindowH] = useState(() => window.innerHeight);
-  const height = full ? Math.max(MIN_HEIGHT, windowH - FULL_CHROME) : MIN_HEIGHT;
+  const [boxH, setBoxH] = useState(HEIGHT);
+  const height = full ? Math.max(200, boxH) : HEIGHT;
   const toggleFull = () => { try { localStorage.setItem(FULL_KEY, full ? '0' : '1'); } catch { /* sin almacenamiento */ } setFull(!full); };
-  useEffect(() => {
-    const onResize = () => setWindowH(window.innerHeight);
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
   const boxRef = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; start: number; moved: boolean } | null>(null);
   const wheelAcc = useRef(0);
@@ -104,7 +99,7 @@ export default function BalanceChartDialog({ company, onClose, movements, openin
   useEffect(() => {
     const el = boxRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setWidth(el.clientWidth));
+    const ro = new ResizeObserver(() => { setWidth(el.clientWidth); setBoxH(el.clientHeight); });
     ro.observe(el);
     // Rueda / trackpad en horizontal (o con Mayús): mueve el gráfico sin que el navegador vuelva atrás
     const onWheel = (e: WheelEvent) => {
@@ -195,7 +190,7 @@ export default function BalanceChartDialog({ company, onClose, movements, openin
 
   return (
     <div className={`fixed inset-0 z-50 bg-black/40 flex items-center justify-center ${full ? '' : 'p-4'}`} onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div role="dialog" aria-modal="true" aria-label={t('Consolidated balance over time')} className={`bg-white shadow-2xl w-full overflow-y-auto p-5 text-gray-900 ${full ? 'h-full' : 'rounded-xl max-w-[1500px] max-h-[95vh]'}`}>
+      <div role="dialog" aria-modal="true" aria-label={t('Consolidated balance over time')} className={`bg-white shadow-2xl w-full overflow-y-auto text-gray-900 ${full ? 'h-full p-4 flex flex-col' : 'p-5 rounded-xl max-w-[1500px] max-h-[95vh]'}`}>
         <div className="flex items-start justify-between gap-4">
           <div>
             <h2 className="font-black text-lg">{t('Consolidated balance over time')} ({currency})</h2>
@@ -212,7 +207,7 @@ export default function BalanceChartDialog({ company, onClose, movements, openin
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-3 mt-4 mb-2">
+        <div className={`flex flex-wrap items-center gap-x-6 gap-y-3 mb-2 ${full ? 'mt-2' : 'mt-4'}`}>
           <div className="inline-flex rounded-lg border border-gray-200 overflow-hidden">
             {LEVELS.map(l => (
               <button key={l.id} onClick={() => changeLevel(l.id)} aria-pressed={level === l.id}
@@ -241,10 +236,10 @@ export default function BalanceChartDialog({ company, onClose, movements, openin
           </div>
         </div>
 
-        <div ref={boxRef} className="relative select-none cursor-grab active:cursor-grabbing" style={{ touchAction: 'pan-y' }}
+        <div ref={boxRef} className={`relative select-none cursor-grab active:cursor-grabbing ${full ? 'flex-1 min-h-[200px]' : ''}`} style={{ touchAction: 'pan-y' }}
           onPointerDown={e => { if (e.button !== 0) return; drag.current = { x: e.clientX, start, moved: false }; e.currentTarget.setPointerCapture(e.pointerId); }}
           onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={() => { drag.current = null; }} onPointerLeave={() => setHover(null)}>
-          <svg width={width} height={height} className="block" role="img" aria-label={t('Consolidated balance over time')}>
+          <svg width={width} height={height} className={full ? 'absolute inset-0' : 'block'} role="img" aria-label={t('Consolidated balance over time')}>
             <defs>
               <linearGradient id="cashflow-risk" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1={gradTop} y2={gradBottom}>
                 <stop offset="0" stopColor={RISK.ok} /><stop offset="0" stopColor={RISK.near} />
@@ -310,7 +305,7 @@ export default function BalanceChartDialog({ company, onClose, movements, openin
           </div>
         )}
 
-        <div className="mt-4 border border-gray-200 rounded-lg overflow-hidden">
+        <div className={`border border-gray-200 rounded-lg overflow-hidden ${full ? 'mt-2 shrink-0 flex flex-col' : 'mt-4'}`} style={full ? { height: FULL_LIST } : undefined}>
           <div className="flex flex-wrap items-center gap-x-6 gap-y-1 px-4 py-2.5 text-sm border-b border-gray-200">
             <span className="font-black">{label(chosen)}</span>
             <span className="text-gray-600">{t('Inflows')} <b className="text-gray-900">{money(chosen.inflow)}</b></span>
@@ -319,7 +314,7 @@ export default function BalanceChartDialog({ company, onClose, movements, openin
             {min !== null && chosen.closing < min && <span className="text-xs font-bold uppercase text-red-700">{t('Below minimum')}</span>}
           </div>
           {chosen.items.length === 0 ? <p className="px-4 py-3 text-sm text-gray-500">{t('No lines in this period.')}</p> : (
-            <div className="table-scroll" style={{ maxHeight: full ? '60vh' : 260 }}>
+            <div className={`table-scroll ${full ? 'flex-1 min-h-0' : ''}`} style={{ maxHeight: full ? 'none' : 260 }}>
               <table className="w-full text-sm">
                 <thead>
                   <tr className="text-xs text-gray-500">
