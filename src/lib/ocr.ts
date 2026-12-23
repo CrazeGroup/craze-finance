@@ -193,7 +193,19 @@ const BANK_NAME = /\b(sparkasse|bank|banco|banque|volksbank|raiffeisen|commerzba
 // VE-00105 del empleado) y la persona de atención encima de la sociedad del grupo destinataria
 const PASSENGER = /\b(travel data for|reisedaten f[üu]r|passenger name|name of passenger|passagier|pasajero|gast ?name|guest ?name|nombre del hu[ée]sped|hu[ée]sped)\b/i;
 const ATTENTION = /^\s*(herr|frau|mr\.?|mrs\.?|ms\.?|sr\.|sra\.|attn\.?|z\.? ?hd\.?)\s/i;
+// Emisor con forma jurídica en la cabecera (la primera línea que la lleva y no es del grupo)
+const ISSUER_LINE = /^\s*([^\n]{2,60}?\s(?:GmbH|AG|KG|S\.?L\.?U?|S\.?A\.?|Ltd\.?|Limited|LLC|SARL|S\.?r\.?l\.?|B\.?V\.?|Inc\.?))\s*$/gm;
+const headIssuer = (text: string) => [...text.slice(0, 1500).matchAll(ISSUER_LINE)].map(m => m[1].trim()).find(n => !/craze/i.test(n)) || '';
+// Persona de contacto bajo la sociedad del grupo en la dirección del destinatario ("CRAZE GROUP AG / Nombre Apellido /
+// calle"): no es el emisor si hay otro con forma jurídica (salía el empleado-proveedor en vez de la LLC emisora, feedback
+// 23.12.2026). Se quita en todo el texto
+function withoutContact(t: string) {
+  if (!headIssuer(t)) return t;
+  const m = t.slice(0, 3000).match(/^[ \t]*(?:CRAZE|Craze)\b[^\n]{0,30}\n[ \t]*(\p{Lu}\p{Ll}+(?:[ -]\p{Lu}\p{Ll}+){1,2})[ \t]*\n/mu);
+  return m ? t.split(m[1]).join(' ') : t;
+}
 function withoutPassenger(t: string) {
+  t = withoutContact(t);
   const lines = t.split('\n');
   // La línea con la etiqueta y, si la etiqueta va al principio sin valor detrás (el valor va delante), la anterior
   return lines.filter((l, i) => !PASSENGER.test(l) && !(ATTENTION.test(l) && /^\s*craze\b/i.test(lines[i + 1] || '')) && !(i + 1 < lines.length && /^\s*(travel data for|reisedaten)/i.test(lines[i + 1]) && !/[:]\s*\S/.test(lines[i + 1]))).join('\n');
@@ -438,6 +450,9 @@ const REFUND = /\b(erstattung|refund|reembolso|remboursement)\b/i;
 const ZERO_TOTAL = /\b(summe|total|gesamtbetrag)[^\n\d]{0,30}\b0[,.]00\b/i;
 const cancelledDoc = (text: string) => CANCEL_LINE.test(text) && REFUND.test(text) && ZERO_TOTAL.test(text);
 export function isCreditNote(text: string) {
+  // Cabecera de una tabla de movimientos "Text Belastung Gutschrift Datum" (Zinsabrechnung de Kanton Zürich): es la columna
+  // del haber, no un abono (feedback 23.12.2026)
+  text = text.replace(/\b(belastung(?:en)?|lastschrift(?:en)?|soll)[ \t|/]+gutschrift(?:en)?\b/gi, '$1');
   const head = text.slice(0, 3000);
   const strong = STRONG_CREDIT.exec(head);
   if (strong && !(/rectificativa/i.test(strong[0]) && SUBSTITUTE.test(text))) return true;
@@ -518,9 +533,10 @@ function dates(t: string) {
   return out;
 }
 
-// Vencimiento rotulado: la primera fecha (no anterior a la de factura) tras una etiqueta de vencimiento
+// Vencimiento rotulado: la primera fecha (no anterior a la de factura) tras una etiqueta de vencimiento (también en una
+// frase: "Bitte begleiche den offenen Betrag bis zum 28.12.2026", feedback 23.12.2026)
 export function dueDateLabel(t: string, invoiceDate = '') {
-  const re = /(?:Vencimientos?|Fecha (?:de )?vencimiento|Due date|Payment due(?: date)?|Date d'[ée]ch[ée]ance|F[äa]llig(?:keit)?(?: am)?|zahlbar bis|Zahlung erbeten bis|Scadenza|recibo[\s\S]{0,90}?a partir del?)\s*:?\s*/gi;
+  const re = /(?:Vencimientos?|Fecha (?:de )?vencimiento|Due date|Payment due(?: date)?|Date d'[ée]ch[ée]ance|F[äa]llig(?:keit)?(?: am)?|zahlbar bis|Zahlung erbeten bis|Scadenza|recibo[\s\S]{0,90}?a partir del?|(?:begleiche\w*|[üu]berweise\w*|zahle\w*)\s[^.:]{0,60}?\bbis (?:zum|sp[äa]testens(?: zum| am)?))\s*:?\s*/gi;
   for (const m of t.matchAll(re)) {
     const d = dates(t.slice(m.index! + m[0].length, m.index! + m[0].length + 30))[0];
     if (d && d.index <= 3 && (!invoiceDate || d.iso >= invoiceDate)) return d.iso;
@@ -888,6 +904,21 @@ export function monthSuffixRule(s: Pick<OcrSuggestion, 'invoiceNo' | 'invoiceDat
   return false;
 }
 
+// Proveedor sin nº de factura en sus documentos, numerado con un texto del PDF y la fecha (Kanton Zürich Steueramt:
+// "QVO I_15/07/26", "QVO I_20/08/2026"; salía el Register-Nr., feedback 23.12.2026): si el nº es dudoso y al menos
+// 2 de los 10 últimos llevan su propia fecha tras el mismo texto, y ese texto está en el PDF, se hace igual
+export function dateNumberRule(s: Pick<OcrSuggestion, 'invoiceNo' | 'invoiceDate' | 'source'>, history: HistoryInvoice[], text: string, h: { help: FieldHelp; values: { invoiceNo: string; invoiceDate: string } }) {
+  if (!h.help.invoiceNo || !/^\d{4}-\d\d-\d\d$/.test(s.invoiceDate || '')) return false;
+  const prefixOf = (no: string) => no.match(/^(\p{Lu}[\p{L} ]{2,}?)[_ ]\d{2}[/.]\d{2}[/.]\d{2,4}$/u)?.[1].trim() || '';
+  const made = history.slice(0, 10).filter(x => prefixOf(x.vendorInvoiceNumber) && numberFromDate(x, s.invoiceDate));
+  const x = made.find(a => made.filter(b => prefixOf(b.vendorInvoiceNumber) === prefixOf(a.vendorInvoiceNumber)).length >= 2);
+  if (!x || !flat(text).toUpperCase().includes(prefixOf(x.vendorInvoiceNumber).toUpperCase())) return false;
+  s.invoiceNo = h.values.invoiceNo = numberFromDate(x, s.invoiceDate);
+  s.source = { ...(s.source || { invoiceDate: 'guess' }), invoiceNo: 'rule' };
+  delete h.help.invoiceNo;
+  return true;
+}
+
 // Nº de factura hecho con la fecha (Uber: "UBER_30/10/26", "28092026/6"): la fecha del modelo en su mismo formato,
 // cambiada por la nueva; lo que va detrás (el contador del día) no se copia
 function numberFromDate(model: HistoryInvoice, iso: string) {
@@ -1064,6 +1095,8 @@ export function ticketMerchant(text: string) {
   for (const raw of text.split('\n').slice(0, 25)) {
     let l = raw.replace(/\b(?:N\.?I\.?F|C\.?I\.?F|UID|MWST|VAT|USt-?IdNr)[\s.:-]*[A-Z0-9][A-Z0-9.\- ]{5,}/gi, ' ')
       .replace(/[*‘’'"“”|_<>»«=~;]+/g, ' ').replace(/\s+/g, ' ').trim();
+    // Sucursal o franquiciado detrás de un guion: "ENRIQUE TOMAS - E TAHIR" → ENRIQUE TOMAS (feedback 23.12.2026)
+    l = l.replace(/^(\p{L}[^-–]{4,}?)\s+[-–]\s.*$/u, '$1');
     l = l.replace(LEGAL_END, '').replace(/[,.\s-]+$/, '').replace(/^[^\p{L}\d]+|[^\p{L}\d.)]+$/gu, '').trim();
     if (!l || /\d/.test(l) || STREET.test(l) || NOT_MERCHANT.test(l)) continue;
     // Ruido de Tesseract en logotipos ("<~ONKOTg," sobre MEGAMI): palabras con mayúsculas y minúsculas mezcladas sin forma
@@ -1306,7 +1339,10 @@ function applyVatRates(s: OcrSuggestion, text: string, rates: Record<string, num
   // Inversión del sujeto pasivo (19% SERVICES con UE = 0 % en BC) y el PDF cobra IVA (Mailchimp: 55,51 + 19 % OSS =
   // 66,06; "Cambio de 71,40" en USD): se queda la base del PDF, no el importe más alto
   if (pcts[0] === 0 && s.vat && ls.every(l => /^[1-9]\d*(?:[.,]\d+)?\s?%/.test(l.taxCode))) return;
-  let r = totals(flat(text), undefined, pcts[0] / 100, s.net);
+  // (el neto ya hallado solo se mantiene si el PDF no lleva IVA; con IVA y OHNE MWST el importe es el bruto: la
+  // Belastungsanzeige de EDEKA 350,23 + 66,54 se registra por 416,77, feedback 23.12.2026. En I81 de Group AG, inversión
+  // del sujeto pasivo, sigue el neto)
+  let r = totals(flat(text), undefined, pcts[0] / 100, s.vat && ls.every(l => /^ohne mwst$/i.test(l.taxCode)) ? s.total : s.net);
   // El PDF no lleva IVA (solo un total rotulado) y el grupo del modelo sí: las líneas van al grupo al 0 % (Stegemann
   // G-GU05170, abono sin IVA con el modelo en 19% SERVICES; se envió OHNE MWST, feedback 21.12.2026)
   if (r.net == null && pcts[0] > 0) {
@@ -1447,6 +1483,7 @@ const DOC_STOP = new Set(('rechnung invoice factura facture fattura datum date f
   'zahlung payment pago bank iban konto account cuenta zwischensumme subtotal sehr geehrte damen herren dear regards gracias danke vielen ' +
   'straße strasse calle street road allee platz deutschland germany españa spain uhr adresse address dirección telefon phone telefono email mail ' +
   'zeitraum period periodo leistung service servicio beschreibung description descripción kontakt contact handelsregister amtsgericht ' +
+  'group alle europe schweiz switzerland zurich oberallmendstrasse ' +
   'geschäftsführer director registro mercantil verwendungszweck bankverbindung swift kinder einhorn spielzeug adventskalender figuren').split(' '));
 const CONCEPTS: [RegExp, RegExp][] = [
   // (en alemán Provision = comisión; en los nombres de artículo "provision" es una provisión contable: no cuenta)
@@ -1477,7 +1514,8 @@ async function serviceItems(ctx: BcContext) {
 }
 export async function itemSuggestions(ctx: BcContext, text: string): Promise<ItemOption[]> {
   const [learned, items] = await Promise.all([readSetting<ItemWords>(itemWordsKey(ctx.companyName), {}).catch(() => ({} as ItemWords)), serviceItems(ctx).catch(() => [] as { no: string; name: string }[])]);
-  const words = docWords(text);
+  // (sin la persona de contacto del destinatario: su nombre se aprendía como palabra del artículo)
+  const words = docWords(withoutContact(text));
   const scores = new Map<string, { score: number; why: string[]; name: string }>();
   const add = (no: string, name: string, pts: number, why: string) => {
     const x = scores.get(no) || { score: 0, why: [], name };
@@ -1554,7 +1592,7 @@ async function genericSuggestion(ctx: BcContext, text: string, currency: string,
   const taxCode = top ? top.taxCode || await usualTaxCode(ctx, top.no) : '';
   if (top) top.taxCode = taxCode;
   return {
-    documentType: isCreditNote(t) ? 'credit_note' : 'invoice', invoiceNo: g.invoiceNo, invoiceDate: g.invoiceDate, postingDate: g.invoiceDate, dueDate: '',
+    documentType: isCreditNote(t) ? 'credit_note' : 'invoice', invoiceNo: g.invoiceNo, invoiceDate: g.invoiceDate, postingDate: g.invoiceDate, dueDate: dueDateLabel(t, g.invoiceDate),
     postingDescription: '', currency, net: tot.net, vat: tot.vat, total: tot.total,
     lines: [{ lineType: top?.lineType || 'Item', number: top?.no || '', description: top?.name || '', description2: '', quantity: 1, unitCost: tot.net ?? 0, taxCode }],
     source: { invoiceNo: g.invoiceNo ? 'label' : 'guess', invoiceDate: g.invoiceDate && g.dateSpecific ? 'label' : 'guess' },
@@ -1646,8 +1684,8 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
   const partialName = (c?: VendorCandidate) => !!c && c.reasons.some(r => { const m = r.match(/^name \((\d+)\/(\d+)/); return !!m && m[1] !== m[2]; });
   // Emisor sin NIF (factura suiza de STALUX GmbH) cuyo nombre no está en ningún proveedor: un candidato que solo
   // coincide por una palabra suelta ("Hamburg", el apellido del contacto) no se propone (feedback 03.12.2026)
-  const issuerName = text.slice(0, 1500).match(/^\s*([^\n]{2,60}?\s(?:GmbH|AG|KG|S\.?L\.?U?|S\.?A\.?|Ltd\.?|Limited|SARL|S\.?r\.?l\.?|B\.?V\.?|Inc\.?))\s*$/m)?.[1]?.trim() || '';
-  const issuerWord = norm(issuerName.replace(/\s(?:GmbH|AG|KG|S\.?L\.?U?|S\.?A\.?|Ltd\.?|Limited|SARL|S\.?r\.?l\.?|B\.?V\.?|Inc\.?)$/, '')).split(/[^a-z0-9]+/).filter(w => w.length >= 4 && w !== 'craze')[0] || '';
+  const issuerName = headIssuer(text);
+  const issuerWord = norm(issuerName.replace(/\s(?:GmbH|AG|KG|S\.?L\.?U?|S\.?A\.?|Ltd\.?|Limited|LLC|SARL|S\.?r\.?l\.?|B\.?V\.?|Inc\.?)$/, '')).split(/[^a-z0-9]+/).filter(w => w.length >= 4 && w !== 'craze')[0] || '';
   const unknownIssuer = !vendorNo && !unknownVat && !!issuerWord && !/craze/i.test(issuerName)
     && !(await vendorIndex(ctx)).vendors.some(v => norm(v.name).split(/[^a-z0-9]+/).includes(issuerWord)) ? issuerName : '';
   const dropTop = (!!unknownVat || !!unknownIssuer) && nameOnly(candidates[0]) && (partialName(candidates[0]) || candidates[0].reasons.some(r => r.startsWith('VAT in BC')));
@@ -1770,6 +1808,7 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
       // Spesenabrechnung: nº = "<MES> <AÑO>" de la cabecera y fecha = la de entrega (expenseReportDate), sin dudas
       if (expenseDoc) expenseRuleFields(suggestion, h, text, file);
       monthSuffixRule(suggestion, history, h);
+      dateNumberRule(suggestion, history, text, h);
       // Proveedores de tarjeta ("… (Credit Card)"): se paga al momento, vence el día de la factura
       if (!suggestion.dueDate && vendor && /credit card|kreditkarte|tarjeta/i.test(vendor.name)) suggestion.dueDate = suggestion.invoiceDate;
       // Abono sin vencimiento en el modelo: vence el día del documento (feedback 03.12.2026, Stegemann G-GU05159)

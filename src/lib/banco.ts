@@ -42,6 +42,7 @@ export type MovementResult = Movement & {
   alternatives?: { docNo: string; date: string; description: string; balNo: string; amount: number }[];
 };
 export type OpenEntry = { side: 'Customer' | 'Vendor'; no: string; name: string; docType: string; docNo: string; extDocNo: string; remaining: number;
+  description?: string;
   // Descuento por pronto pago aún posible y hasta cuándo (Pmt. Disc. Tolerance Date, si no Pmt. Discount Date)
   pmtDisc?: number; pmtDiscDate?: string };
 export type Party = { side: 'Customer' | 'Vendor'; no: string; name: string };
@@ -521,8 +522,8 @@ export function balanceCutoff(movements: Movement[], history: LedgerEntry[], ope
 
 export async function openEntries(ctx: BcContext): Promise<OpenEntry[]> {
   const [cust, vend] = await Promise.all([
-    bcFetchAll(odataUrl(`${ctx.customApiBase}/custLedgerEntries`, { $filter: 'open eq true', $select: 'customerNo,customerName,documentType,documentNo,externalDocumentNo,remainingAmount,remainingPmtDiscPossible,pmtDiscountDate,pmtDiscToleranceDate' }), ctx.token),
-    bcFetchAll(odataUrl(`${ctx.customApiBase}/vendorLedgerEntries`, { $filter: 'open eq true', $select: 'vendorNo,vendorName,documentType,documentNo,externalDocumentNo,remainingAmount,remainingPmtDiscPossible,pmtDiscountDate,pmtDiscToleranceDate' }), ctx.token),
+    bcFetchAll(odataUrl(`${ctx.customApiBase}/custLedgerEntries`, { $filter: 'open eq true', $select: 'customerNo,customerName,documentType,documentNo,externalDocumentNo,description,remainingAmount,remainingPmtDiscPossible,pmtDiscountDate,pmtDiscToleranceDate' }), ctx.token),
+    bcFetchAll(odataUrl(`${ctx.customApiBase}/vendorLedgerEntries`, { $filter: 'open eq true', $select: 'vendorNo,vendorName,documentType,documentNo,externalDocumentNo,description,remainingAmount,remainingPmtDiscPossible,pmtDiscountDate,pmtDiscToleranceDate' }), ctx.token),
   ]);
   const docType = (t: string) => String(t || '').replace(/_x0020_/g, ' ');
   const realDate = (d: any) => (d && !String(d).startsWith('0001') ? String(d).slice(0, 10) : '');
@@ -532,8 +533,8 @@ export async function openEntries(ctx: BcContext): Promise<OpenEntry[]> {
     return pmtDisc && pmtDiscDate ? { pmtDisc, pmtDiscDate } : {};
   };
   return [
-    ...cust.map((r: any) => ({ side: 'Customer' as const, no: r.customerNo, name: r.customerName, docType: docType(r.documentType), docNo: String(r.documentNo || ''), extDocNo: String(r.externalDocumentNo || ''), remaining: Number(r.remainingAmount) || 0, ...disc(r) })),
-    ...vend.map((r: any) => ({ side: 'Vendor' as const, no: r.vendorNo, name: r.vendorName, docType: docType(r.documentType), docNo: String(r.documentNo || ''), extDocNo: String(r.externalDocumentNo || ''), remaining: Number(r.remainingAmount) || 0, ...disc(r) })),
+    ...cust.map((r: any) => ({ side: 'Customer' as const, no: r.customerNo, name: r.customerName, description: String(r.description || ''), docType: docType(r.documentType), docNo: String(r.documentNo || ''), extDocNo: String(r.externalDocumentNo || ''), remaining: Number(r.remainingAmount) || 0, ...disc(r) })),
+    ...vend.map((r: any) => ({ side: 'Vendor' as const, no: r.vendorNo, name: r.vendorName, description: String(r.description || ''), docType: docType(r.documentType), docNo: String(r.documentNo || ''), extDocNo: String(r.externalDocumentNo || ''), remaining: Number(r.remainingAmount) || 0, ...disc(r) })),
   ];
 }
 
@@ -1054,6 +1055,21 @@ function groupParty(m: Movement, books: Booking[], parties: Party[], companyId: 
   return best?.n ? best.p : null;
 }
 
+// Pago devuelto por el banco del destinatario ("Retour I/Zahlung vom 11.12.2026;Ohne Grundangabe", Acrevis, feedback
+// 23.12.2026): vuelve a la cuenta del pago original = el apunte con el importe contrario (±5 días de la fecha que cita, si
+// no los 31 días anteriores). Con pagos iguales a cuentas distintas, solo si la fecha citada señala una
+const RETURNED = /\b(retour|r[üu]ck(?:zahlung|[üu]berweisung|buchung|gabe)|returned|payment return|devoluci[oó]n|retrocesi[oó]n|rejected|bounced)\b/i;
+function returnedPayment(m: Movement, books: Booking[]) {
+  const text = `${m.name} ${m.purpose} ${m.text}`;
+  if (m.amount <= 0 || !RETURNED.test(text)) return null;
+  const d = m.purpose.match(/\b(\d{1,2})[./](\d{1,2})[./](20\d{2})\b/);
+  const cited = d ? `${d[3]}-${d[2].padStart(2, '0')}-${d[1].padStart(2, '0')}` : '';
+  const hits = books.filter(b => cents(b.amount) === -cents(m.amount) && b.date <= m.date && (cited ? days(b.date, cited) <= 5 : days(b.date, m.date) <= 31));
+  const dist = (b: Booking) => (cited ? days(b.date, cited) : 0);
+  const near = hits.filter(b => dist(b) === Math.min(...hits.map(dist)));
+  return near.length && new Set(near.map(b => `${b.balType}|${b.balNo}`)).size === 1 ? near[0] : null;
+}
+
 function fromHistory(m: Movement, books: Booking[], own: Set<string>) {
   if (!books.length) return null;
   // La misma referencia que un movimiento anterior ("501010093839/Gewerbesteuer"): el más reciente del mismo signo
@@ -1290,6 +1306,13 @@ export function suggest(
       } else {
         out.set(m.idx, { documentNo, source: 'Invoice', note: `Cited invoices ${cited.map(c => `${c.docNo} (${r2(c.remaining).toFixed(2)})`).join(', ')} do not add up to the amount: apply them in BC`, lines: [{ ...line(o.side, o.no, name), accountName: name }] });
       }
+      continue;
+    }
+
+    const back = returnedPayment(m, books);
+    if (back) {
+      const applied = withApply(line(back.balType, back.balNo, back.via || back.description));
+      out.set(m.idx, { documentNo, source: 'History', note: [`Returned payment: the ${back.date.split('-').reverse().join('.')} payment of the same amount "${back.description.substring(0, 40)}"`, applied.note].filter(Boolean).join(' · '), lines: applied.lines });
       continue;
     }
 

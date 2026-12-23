@@ -15,6 +15,12 @@ export type Remittance = {
   marketplace: string; paymentNumber: string; uniquePaymentId: string; date: string; amount: number; currency: string;
   country: string; method: string; status: string; lineCount: number;
 };
+// Devolución de un descuento anterior de Amazon: su nº es el del descuento + "R" ("7505595773R1 - Payback…" devuelve el
+// 7505595773; "CRZ-SI26-03188SCR" la reclamación "CRZ-SI26-03188SC"). Devuelve el nº del descuento, o '' si no lo es
+export const reversedNumber = (no: string) => (/\d/.test(no) ? no.match(/^(.*\d(?:[A-Z]*))R\d*$/)?.[1] || '' : '');
+// ¿Lleva este apunte ese nº de Amazon? En el External Document No. o al principio de la descripción (los que sube la app)
+export const carriesNumber = (no: string, ext: string, description: string) => ext === no || description.split(/\s/)[0] === no;
+
 export type RemittanceItem = {
   invoiceNumber: string; invoiceDate: string; invoiceType: string; description: string;
   total: number; withholding: number; netPaid: number; currency: string;

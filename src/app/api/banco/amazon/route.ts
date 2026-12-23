@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { bcFetchAll, getBcContext, odataUrl } from '@/lib/bcClient';
 import { bankLedgerEntries, batchLines, journalByCode, openEntries, type MovementResult, type OpenEntry, type SuggestedLine } from '@/lib/banco';
-import { amazonCompany, remittanceItems, vendorRemittances, type Remittance, type RemittanceItem } from '@/lib/amazonVendor';
+import { amazonCompany, carriesNumber, remittanceItems, reversedNumber, vendorRemittances, type Remittance, type RemittanceItem } from '@/lib/amazonVendor';
 import { readSetting, writeSetting } from '@/lib/reporting/cache';
 
 export const runtime = 'nodejs';
@@ -104,6 +104,30 @@ export async function POST(req: Request) {
       }
       return Array.from(m.entries()).sort((a, b) => b[1] - a[1])[0][0];
     };
+    // Devoluciones de descuentos (Payback "…R1"): a la cuenta del descuento original, liquidando su pago si sigue abierto;
+    // sin él, la cuenta más usada para las devoluciones de ese país (en Francia el proveedor 7300440, en Italia el cliente
+    // 300017). Antes todo lo positivo iba al cliente (feedback de Jordi Osorio 23.12.2026)
+    const countryOf = new Map(all.map(r => [r.paymentNumber, r.country]));
+    const backs = new Map<string, Map<string, number>>();
+    for (const e of entries) {
+      const country = countryOf.get(e.docNo);
+      if (!country || (e.balType !== 'Customer' && e.balType !== 'Vendor') || !/^\d{8,}R\d*$/.test(e.description.split(/\s/)[0])) continue;
+      const m = backs.get(country) || new Map<string, number>();
+      m.set(`${e.balType}|${e.balNo}`, (m.get(`${e.balType}|${e.balNo}`) || 0) + 1);
+      backs.set(country, m);
+    }
+    const paidOpen = open.filter(o => /payment|refund/i.test(o.docType));
+    const reversal = (country: string, invoiceNumber: string, amount: number) => {
+      const base = reversedNumber(invoiceNumber);
+      if (!base) return null;
+      const same = paidOpen.filter(o => Math.sign(o.remaining) === Math.sign(amount) && carriesNumber(base, o.extDocNo, o.description || ''));
+      const o = same.find(x => cents(x.remaining) === cents(amount)) || same.find(x => Math.abs(x.remaining) > Math.abs(amount));
+      if (o) return { side: o.side, no: o.no, open: o };
+      const orig = entries.find(e => (e.balType === 'Customer' || e.balType === 'Vendor') && Math.sign(e.amount) === -Math.sign(amount) && carriesNumber(base, '', e.description));
+      const [side, no] = orig ? [orig.balType, orig.balNo]
+        : /^\d{8,}$/.test(base) ? (Array.from(backs.get(country)?.entries() || []).sort((a, b) => b[1] - a[1])[0]?.[0] || '|').split('|') : ['', ''];
+      return no ? { side: side as 'Customer' | 'Vendor', no, open: null } : null;
+    };
     const nameOf = new Map(open.map(o => [`${o.side}|${o.no}`, o.name]));
     // Solo facturas y abonos (no pagos abiertos que lleven ese nº como documento externo)
     const docs = open.filter(o => /invoice|credit/i.test(o.docType));
@@ -120,7 +144,7 @@ export async function POST(req: Request) {
         items = await remittanceItems(r);
         store.items[r.uniquePaymentId] = items;
       }
-      let applied = 0, byCountry = 0, empty = 0;
+      let applied = 0, returned = 0, byCountry = 0, empty = 0;
       const lines: SuggestedLine[] = items.map(i => {
         const amount = r2(i.netPaid);
         // Factura abierta con ese nº: de cliente (nuestras facturas de venta) o de proveedor (notas de cargo de Amazon)
@@ -136,6 +160,14 @@ export async function POST(req: Request) {
             appliesToDocType: /credit/i.test(o.docType) ? 'Credit Memo' : 'Invoice', appliesToDocNo: o.docNo,
           } as SuggestedLine;
         }
+        const back = reversal(r.country, i.invoiceNumber, amount);
+        if (back) {
+          returned++;
+          return {
+            accountType: back.side, accountNo: back.no, accountName: back.open?.name || nameOf.get(`${back.side}|${back.no}`) || '', description, amount,
+            ...(back.open ? { appliesToDocType: /refund/i.test(back.open.docType) ? 'Refund' : 'Payment', appliesToDocNo: back.open.docNo } : {}),
+          } as SuggestedLine;
+        }
         const side = amount >= 0 ? 'Customer' : 'Vendor';
         const no = usual(r.country, side);
         if (no) byCountry++; else empty++;
@@ -148,6 +180,7 @@ export async function POST(req: Request) {
       const note = [
         items.length === 1 ? 'Remittance with 1 invoice' : `Remittance with ${items.length} invoices`,
         applied ? `Open invoices applied for ${applied} items` : '',
+        returned ? `Refunds of earlier deductions for ${returned} items (account of the deduction, applied when still open)` : '',
         byCountry ? `Usual ${r.country} account for ${byCountry} items (no open invoice with that no.)` : '',
         empty ? `No account for ${empty} items` : '',
         Math.abs(diff) >= 0.01 ? `The detail does not add up to the payment (${diff.toFixed(2)})` : '',

@@ -53,6 +53,9 @@ export function expenseReport(text: string): ExpenseReport | null {
     let lead = line.slice(0, amounts[0].index).trim();
     // El total bajo la última fila ("11.933,16 €" solo, = el Saldo acumulado) no es una fila (feedback 22.12.2026)
     const rowsSum = r2(rows.reduce((a, x) => a + x.amount, 0));
+    // (con ruido de Tesseract delante, "E S ” ez 11.933,16", si no empieza por una fecha y es la suma de 3 filas o más,
+    // feedback 23.12.2026)
+    if (amounts.length === 1 && rows.length >= 3 && !/^\d/.test(lead) && [saldo, lastBal, rowsSum].some(v => Math.abs(first - v) <= 0.01)) continue;
     if (amounts.length === 1 && rows.length && !/\p{L}{2}/u.test(lead) && [saldo, lastBal, rowsSum].some(v => Math.abs(first - v) <= 0.01)) continue;
     // Betrag sin coma ("easypark 103€ 521,22€"): el único importe es el Saldo y el Betrag son los dígitos de delante
     // (1,03 = 521,22 − 520,19)
