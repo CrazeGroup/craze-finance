@@ -111,7 +111,7 @@ export async function intercompanyReport(source: string, from: string, requested
   const to = open ? today() : requestedTo;
   const old = to < shift(today(), -60);
   const maxAge = old ? 30 * 24 * HOUR : open ? HOUR : 12 * HOUR;
-  return cached(`intercompany17:${source}:${from}:${open ? 'hoy' : to}`, maxAge, async () => {
+  return cached(`intercompany18:${source}:${from}:${open ? 'hoy' : to}`, maxAge, async () => {
     const ctx = await getBcContext(source);
     const sales = (await bcFetchAll(odataUrl(`${ctx.apiBase}/salesInvoices`, {
       $filter: `postingDate ge ${from} and postingDate le ${to}`,
@@ -556,6 +556,10 @@ async function proposeSolutions(source: string, target: string, rows: IcRow[], p
     }
     const poL = po ? poLines.get(s(po.no)) || [] : [];
     const poDrop = poL.some((l: any) => l.dropShipment === true);
+    // Lo que falta por recepcionar del pedido: sin recepción no se puede facturar ni la venta (drop shipment) ni la compra
+    const poQty = poL.reduce((a: number, l: any) => a + n(l.quantity), 0);
+    const poReceived = poL.reduce((a: number, l: any) => a + n(l.quantityReceived), 0);
+    const toReceive = poL.some((l: any) => n(l.quantity) - n(l.quantityReceived) > 0.0001);
     // Pedido de venta (drop shipment)
     let so: any = null;
     if (dropShip && !(r.final?.found)) {
@@ -570,9 +574,10 @@ async function proposeSolutions(source: string, target: string, rows: IcRow[], p
       if (po) {
         found(!poDiff.length, poDiff.length ? 'Purchase order {po} ({vendor}) differs from {no}: {diff}' : 'Purchase order {po} ({vendor}): same items, quantities and amounts as {no} ({amount})', { po: s(po.no), vendor: s(po.buyFromVendorName), no: r.invoiceNo, diff: poDiff.join(' · '), amount: total });
         if (poDiff.length) block('Purchase order {po} must have exactly the items, quantities and prices of {no} before invoicing it', { po: s(po.no), no: r.invoiceNo });
-        if (poDrop) found(true, 'Drop shipment lines in {po}: receiving them is done by shipping the sales order', { po: s(po.no) });
+        found(!toReceive, !toReceive ? 'Purchase order {po} is fully received' : poReceived ? 'Purchase order {po} is only partly received ({got} of {qty} units): post the receipt first' : 'Nothing has been received in purchase order {po} (0 of {qty} units): post the receipt first', { po: s(po.no), got: poReceived, qty: poQty });
         const vin = s(po.vendorInvoiceNo);
         step(vin === r.invoiceNo ? 'In {po}: Posting Date {posting}, Document Date {doc}, Due Date {due} (Vendor Invoice No. {no} already set)' : 'In {po}: Vendor Invoice No. {no}, Posting Date {posting}, Document Date {doc}, Due Date {due}', { po: s(po.no), no: r.invoiceNo, ...D });
+        if (toReceive) step('Post the receipt of {po} (Post > Receive): Posting Date {posting}', { po: s(po.no), ...D });
         if (vin && vin !== r.invoiceNo) block('{po} already has Vendor Invoice No. {vin}: check it is not for another invoice', { po: s(po.no), vin });
       }
       for (const d of drafts) {
@@ -616,7 +621,7 @@ async function proposeSolutions(source: string, target: string, rows: IcRow[], p
       }
     }
 
-    // 2) Venta final (drop shipment): se registra antes que la compra, porque el envío recibe el pedido de compra
+    // 2) Venta final (drop shipment): se factura antes que la compra, pero después de recepcionar el pedido de compra (la recepción envía el pedido de venta enlazado)
     const soLinesSrc = (x: any) => byItem((x?.salesOrderLines || []).filter((l: any) => s(l.lineObjectNumber) && n(l.quantity)).map((l: any) => ({ no: s(l.lineObjectNumber), qty: n(l.quantity) - n(l.invoicedQuantity), amount: 0 })).filter((l: any) => l.qty > 0));
     if (dropShip && !(r.final?.found)) {
       const dSI = siDrafts.get(norm(r.externalDocNo)) || [];
@@ -625,12 +630,13 @@ async function proposeSolutions(source: string, target: string, rows: IcRow[], p
         const shipped = (so.salesOrderLines || []).some((l: any) => n(l.shippedQuantity) > n(l.invoicedQuantity));
         found(!dd.length, dd.length ? 'Sales order {so} ({customer}) differs from {no}: {diff}' : 'Sales order {so} ({customer}) with the same items and quantities as {no}', { so: s(so.number), customer: s(so.customerName), no: r.invoiceNo, diff: dd.join(' · ') });
         if (dd.length) block('Sales order {so} must have exactly the items and quantities of {no} before shipping it', { so: s(so.number), no: r.invoiceNo });
-        const ins = steps0(sol);
-        sol.steps.splice(ins, 0, {
-          text: shipped ? 'Post {so} with Invoice: Posting Date {posting}, Document Date {doc}' : 'Post {so} with Ship and Invoice: Posting Date {posting}, Document Date {doc}',
+        // La recepción del pedido de compra en drop shipment registra también el envío del pedido de venta enlazado
+        const byReceipt = !shipped && toReceive && poL.some((l: any) => l.dropShipment === true && s(l.salesOrderNo) === s(so.number));
+        if (byReceipt) step('Check that the receipt has also shipped {so} (linked drop shipment)', { so: s(so.number) });
+        sol.steps.push({
+          text: shipped || byReceipt ? 'Post {so} with Invoice: Posting Date {posting}, Document Date {doc}' : 'Post {so} with Ship and Invoice: Posting Date {posting}, Document Date {doc}',
           params: { so: s(so.number), ...D },
         });
-        if (!shipped && (poDrop || r.purchase)) sol.steps.splice(ins + 1, 0, { text: 'Shipping {so} receives the drop shipment purchase order {po}', params: { so: s(so.number), po: s(po?.no || r.purchase?.no || '–') } });
         for (const d of dSI) step('Delete the draft sales invoice {draft} ({customer}): duplicate of {so}', { draft: s(d.number), customer: s(d.customerName), so: s(so.number) });
       } else if (dSI.length) {
         found(true, 'Draft sales invoice {drafts} with External Document No. {ext}', { drafts: dSI.map((d: any) => s(d.number)).join(', '), ext: r.externalDocNo });
@@ -666,7 +672,7 @@ async function proposeSolutions(source: string, target: string, rows: IcRow[], p
     // Compra con pedido: adjuntar el PDF y facturar (después de la venta en drop shipment)
     if (!r.purchase && po) {
       step('Attach the printed PDF of {no} to {po}', { no: r.invoiceNo, po: s(po.no) });
-      step(poDrop ? 'Post {po} with Invoice (already received by the shipment): Posting Date {posting}, Document Date {doc}' : 'Post {po} with Receive and Invoice: Posting Date {posting}, Document Date {doc}', { po: s(po.no), ...D });
+      step('Post {po} with Invoice: Posting Date {posting}, Document Date {doc}', { po: s(po.no), ...D });
       step('Check that the posted purchase invoice is {amount}', { amount: total });
       for (const d of draftPI.get(norm(r.invoiceNo)) || []) {
         step(s(d.postingNo) ? 'Delete the draft purchase invoice {draft} (IC inbox; posting it would duplicate the purchase). It has Posting No. {pn}: BC will leave a posted 0.00 invoice "Gelöschter Beleg"' : 'Delete the draft purchase invoice {draft} (IC inbox; posting it would duplicate the purchase)', { draft: s(d.no), pn: s(d.postingNo) });
@@ -675,5 +681,3 @@ async function proposeSolutions(source: string, target: string, rows: IcRow[], p
     if (sol.found.length || sol.steps.length || sol.blockers.length) r.solution = sol;
   }
 }
-// Posición donde va el paso de la venta: después de preparar el pedido de compra (primer paso), si lo hay
-const steps0 = (sol: IcSolution) => (sol.steps.length && /^In /.test(sol.steps[0].text) ? 1 : 0);
