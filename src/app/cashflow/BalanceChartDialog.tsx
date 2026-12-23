@@ -4,7 +4,7 @@
 // Todo en la divisa del consolidado y en un solo eje. Se recorre arrastrando, con la rueda horizontal, las flechas o la
 // barra de abajo; al pulsar un periodo se listan sus movimientos. Se calcula en la página, sin API.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, MailCheck, X } from 'lucide-react';
 import { useT } from '@/contexts/LanguageContext';
 import { useSortable } from '@/components/useSortable';
 
@@ -36,9 +36,9 @@ const niceStep = (range: number, count: number) => {
   return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * pow;
 };
 
-export default function BalanceChartDialog({ onClose, movements, opening, min, currency, symbol, claimedExcluded }: {
+export default function BalanceChartDialog({ onClose, movements, opening, min, currency, symbol, claimedExcluded, onToggleClaimed }: {
   onClose: () => void; movements: ChartMovement[]; opening: number; min: number | null; currency: string;
-  symbol: (currency: string) => string; claimedExcluded: boolean;
+  symbol: (currency: string) => string; claimedExcluded: boolean; onToggleClaimed: () => void;
 }) {
   const { t, locale } = useT();
   const [level, setLevel] = useState<Level>('day');
@@ -207,6 +207,10 @@ export default function BalanceChartDialog({ onClose, movements, opening, min, c
               {visible[0].from.toLocaleDateString(locale)} – {visible[visible.length - 1].to.toLocaleDateString(locale)}
             </span>
           </div>
+          <button type="button" onClick={onToggleClaimed} aria-pressed={claimedExcluded} title={t('Include or exclude from the balance the receipts already claimed from the customer')}
+            className={`inline-flex items-center gap-2 whitespace-nowrap px-3 py-1.5 rounded-lg border text-sm font-bold ${claimedExcluded ? 'bg-amber-500/20 text-amber-800 border-amber-500/50' : 'bg-white text-gray-900 border-gray-200 hover:bg-amber-500/10 hover:text-amber-800'}`}>
+            <MailCheck size={16} /> {claimedExcluded ? t('Claimed excluded from balance') : t('Exclude claimed from balance')}
+          </button>
           <div className="flex flex-wrap items-center gap-4 text-xs text-gray-700 md:ml-auto">
             <span className="inline-flex items-center gap-1.5" title={t('Green: positive. Yellow, orange and red: the closer to the minimum.')}><svg width="32" height="8">{[RISK.ok, RISK.near, RISK.mid, RISK.limit].map((c, i) => <rect key={c} x={i * 8} y="2.5" width="8" height="3" fill={c} />)}</svg>{t('Closing balance')}</span>
             <span className="inline-flex items-center gap-1.5"><svg width="10" height="10"><circle cx="5" cy="5" r="4" fill={COLOR.in} /></svg>{t('Inflows')}</span>

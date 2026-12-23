@@ -1856,7 +1856,7 @@ export default function CashflowPage() {
           </div>
         )}
           {showChart && <BalanceChartDialog onClose={closeChart} {...chartData()} min={minInConsolidated} currency={consolidatedCurrency}
-            symbol={getCurrencySymbol} claimedExcluded={excludeClaimed} />}
+            symbol={getCurrencySymbol} claimedExcluded={excludeClaimed} onToggleClaimed={() => setExcludeClaimed(v => !v)} />}
           <AmazonForecastDialog open={showAmazon} onClose={() => setShowAmazon(false)} company={selectedCompany} currency={currentCurrency}
           rates={exchangeRates} onApplied={fetchCashflow} />
     </div>
