@@ -14,7 +14,9 @@ type Period = { from: Date; to: Date; items: ChartMovement[]; inflow: number; ou
 
 const LEVELS: { id: Level; label: string }[] = [{ id: 'day', label: 'Day' }, { id: 'week', label: 'Week' }, { id: 'month', label: 'Month' }];
 const WINDOW: Record<Level, number> = { day: 42, week: 26, month: 12 };
-const COLOR = { line: '#24305E', in: '#059669', out: '#D97706', min: '#DC2626' };
+const COLOR = { in: '#059669', out: '#D97706', min: '#DC2626' };
+// Color de la línea según el saldo: verde en positivo; por debajo, de amarillo a naranja y rojo al acercarse al mínimo
+const RISK = { ok: '#16A34A', near: '#EAB308', mid: '#F97316', limit: '#DC2626' };
 const M = { top: 18, right: 20, bottom: 40, left: 76 };
 const HEIGHT = 380;
 
@@ -122,6 +124,11 @@ export default function BalanceChartDialog({ onClose, movements, opening, min, c
   const y = (v: number) => M.top + ((hi - v) / (hi - lo)) * plotH;
   const x = (i: number) => M.left + (i + 0.5) * slot;
 
+  // Degradado vertical en coordenadas del gráfico: de `safe` (0, o el doble del mínimo si éste es positivo) al mínimo.
+  // Sin mínimo fijado: verde en positivo y rojo en negativo.
+  const limit = min ?? 0, safe = limit > 0 ? limit * 2 : 0;
+  const gradTop = y(safe), gradBottom = Math.max(y(limit), gradTop + 0.01);
+
   const money = (v: number, c = currency) => `${symbol(c)}${v.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   const short = (v: number) => v.toLocaleString(locale, { notation: 'compact', maximumFractionDigits: 2 });
   const dm = (d: Date) => d.toLocaleDateString(locale, { day: '2-digit', month: '2-digit' });
@@ -201,7 +208,7 @@ export default function BalanceChartDialog({ onClose, movements, opening, min, c
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-4 text-xs text-gray-700 md:ml-auto">
-            <span className="inline-flex items-center gap-1.5"><svg width="18" height="8"><line x1="0" x2="18" y1="4" y2="4" stroke={COLOR.line} strokeWidth="2" /></svg>{t('Closing balance')}</span>
+            <span className="inline-flex items-center gap-1.5" title={t('Green: positive. Yellow, orange and red: the closer to the minimum.')}><svg width="32" height="8">{[RISK.ok, RISK.near, RISK.mid, RISK.limit].map((c, i) => <rect key={c} x={i * 8} y="2.5" width="8" height="3" fill={c} />)}</svg>{t('Closing balance')}</span>
             <span className="inline-flex items-center gap-1.5"><svg width="10" height="10"><circle cx="5" cy="5" r="4" fill={COLOR.in} /></svg>{t('Inflows')}</span>
             <span className="inline-flex items-center gap-1.5"><svg width="10" height="10"><circle cx="5" cy="5" r="3.5" fill="#fff" stroke={COLOR.out} strokeWidth="2" /></svg>{t('Outflows')}</span>
             {min !== null && <span className="inline-flex items-center gap-1.5"><svg width="18" height="8"><line x1="0" x2="18" y1="4" y2="4" stroke={COLOR.min} strokeWidth="2" /></svg>{t('Min. Consolidated Balance')}</span>}
@@ -212,6 +219,12 @@ export default function BalanceChartDialog({ onClose, movements, opening, min, c
           onPointerDown={e => { if (e.button !== 0) return; drag.current = { x: e.clientX, start, moved: false }; e.currentTarget.setPointerCapture(e.pointerId); }}
           onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={() => { drag.current = null; }} onPointerLeave={() => setHover(null)}>
           <svg width={width} height={HEIGHT} className="block" role="img" aria-label={t('Consolidated balance over time')}>
+            <defs>
+              <linearGradient id="cashflow-risk" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1={gradTop} y2={gradBottom}>
+                <stop offset="0" stopColor={RISK.ok} /><stop offset="0" stopColor={RISK.near} />
+                <stop offset="0.5" stopColor={RISK.mid} /><stop offset="1" stopColor={RISK.limit} />
+              </linearGradient>
+            </defs>
             {ticks.map(v => (
               <g key={v}>
                 <line x1={M.left} x2={width - M.right} y1={y(v)} y2={y(v)} stroke={v === 0 ? '#9CA3AF' : '#EEF0F3'} />
@@ -237,14 +250,14 @@ export default function BalanceChartDialog({ onClose, movements, opening, min, c
                 <text x={width - M.right - 4} y={y(min) - 6} textAnchor="end" fontSize="11" fontWeight="700" fill="#374151" stroke="#fff" strokeWidth="3" paintOrder="stroke">{t('Minimum: {amount}', { amount: money(min) })}</text>
               </g>
             )}
-            <polyline points={visible.map((p, i) => `${x(i)},${y(p.closing)}`).join(' ')} fill="none" stroke={COLOR.line} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+            <polyline points={visible.map((p, i) => `${x(i)},${y(p.closing)}`).join(' ')} fill="none" stroke="url(#cashflow-risk)" strokeWidth="3" strokeLinejoin="round" strokeLinecap="round" />
             {visible.map((p, i) => (
               <g key={p.from.getTime()}>
                 {p.inflow > 0 && <circle cx={x(i)} cy={y(p.inflow)} r={hover === start + i ? 6 : 4.5} fill={COLOR.in} stroke="#fff" strokeWidth="1.5" />}
                 {p.outflow < 0 && <circle cx={x(i)} cy={y(p.outflow)} r={hover === start + i ? 5.5 : 4} fill="#fff" stroke={COLOR.out} strokeWidth="2" />}
               </g>
             ))}
-            {hovered && <circle cx={tipLeft} cy={y(hovered.closing)} r="4" fill={COLOR.line} stroke="#fff" strokeWidth="2" />}
+            {hovered && <circle cx={tipLeft} cy={y(hovered.closing)} r="5" fill="url(#cashflow-risk)" stroke="#fff" strokeWidth="2" />}
           </svg>
           {hovered && (
             <div className="absolute top-6 z-10 pointer-events-none bg-white border border-gray-200 rounded-lg shadow-lg px-3 py-2 text-xs w-72"

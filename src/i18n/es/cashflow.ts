@@ -273,6 +273,7 @@ const es: Record<string, string> = {
   'Chart of the consolidated balance by day, week or month': 'Gráfico del saldo consolidado por día, semana o mes',
   'Consolidated balance over time': 'Evolución del saldo consolidado',
   'Closing balance of all accounts with today\'s rates, and the inflows and outflows of each period. Drag the chart to move, click a period to see its lines.': 'Saldo al cierre de todas las cuentas con los tipos de hoy, y las entradas y salidas de cada periodo. Arrastra el gráfico para moverte y pulsa un periodo para ver sus líneas.',
+  'Green: positive. Yellow, orange and red: the closer to the minimum.': 'Verde: positivo. Amarillo, naranja y rojo: cuanto más cerca del mínimo.',
   'Page back': 'Página anterior',
   'Page forward': 'Página siguiente',
   'One period back': 'Un periodo atrás',
