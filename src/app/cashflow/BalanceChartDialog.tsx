@@ -31,13 +31,17 @@ const isoWeek = (monday: Date) => {
   const thu = new Date(Date.UTC(monday.getFullYear(), monday.getMonth(), monday.getDate() + 3));
   return Math.ceil(((thu.getTime() - Date.UTC(thu.getUTCFullYear(), 0, 1)) / 86400000 + 1) / 7);
 };
+// Intervalo del eje por empresa (pedido por el usuario); el resto de empresas, automático. Si no caben las líneas
+// (p. ej. los totales por mes de GmbH), se dobla hasta que quepan.
+const AXIS_STEP: Record<string, number> = { 'CRAZE': 250_000, 'CRAZE Group AG': 50_000, 'Craze Iberia SL': 100_000 };
+const MAX_TICKS = 20;
 const niceStep = (range: number, count: number) => {
   const raw = range / count, pow = 10 ** Math.floor(Math.log10(raw)), f = raw / pow;
   return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * pow;
 };
 
-export default function BalanceChartDialog({ onClose, movements, opening, min, currency, symbol, claimedExcluded, onToggleClaimed }: {
-  onClose: () => void; movements: ChartMovement[]; opening: number; min: number | null; currency: string;
+export default function BalanceChartDialog({ company, onClose, movements, opening, min, currency, symbol, claimedExcluded, onToggleClaimed }: {
+  company: string; onClose: () => void; movements: ChartMovement[]; opening: number; min: number | null; currency: string;
   symbol: (currency: string) => string; claimedExcluded: boolean; onToggleClaimed: () => void;
 }) {
   const { t, locale } = useT();
@@ -118,7 +122,8 @@ export default function BalanceChartDialog({ onClose, movements, opening, min, c
   // Escala: los datos visibles, el 0 y el mínimo
   const values = [0, ...(min !== null ? [min] : []), ...visible.flatMap(p => [p.closing, p.inflow, p.outflow])];
   const rawLo = Math.min(...values), rawHi = Math.max(...values);
-  const tick = niceStep(rawHi - rawLo || 1000, 6);
+  let tick = AXIS_STEP[company] ?? niceStep(rawHi - rawLo || 1000, 8);
+  while ((rawHi - rawLo) / tick > MAX_TICKS) tick *= 2;
   const lo = Math.floor((rawLo - tick * 0.15) / tick) * tick, hi = Math.ceil((rawHi + tick * 0.15) / tick) * tick;
   const ticks = Array.from({ length: Math.round((hi - lo) / tick) + 1 }, (_, i) => Math.round(lo + i * tick));
   const y = (v: number) => M.top + ((hi - v) / (hi - lo)) * plotH;
