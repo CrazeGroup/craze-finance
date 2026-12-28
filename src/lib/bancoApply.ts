@@ -5,13 +5,13 @@ import type { AppliedDoc, SuggestedLine } from '@/lib/banco';
 // BANCO: una sola línea de pago que liquida varios documentos (petición del usuario, 28.12.2026), como "Apply Entries" de
 // BC: la línea del diario lleva un Applies-to ID y cada movimiento abierto el mismo ID y su Amount to Apply.
 // - Proveedores: custom API vendorLedgerEntries (appliesToID, amountToApply).
-// - Clientes: custLedgerEntries es de solo lectura en la custom API; hace falta la página 232 "Apply Customer Entries"
-//   publicada como servicio web. Mientras no lo esté, se envía una línea por documento, como antes.
-export const APPLY_CUSTOMER_SERVICE = 'Apply_Customer_Entries';
+// - Clientes: custom API custLedgerEntries, mismos campos, pero de solo lectura el 28.12.2026 ("Entity does not support
+//   modifying data"): la tiene que abrir el desarrollador de BC. Hasta entonces, una línea por documento, como antes.
+//   La página 232 "Apply Customer Entries" no sirve como servicio web: al abrirse busca el cliente del cobro ("The
+//   Customer does not exist. No.=''") con cualquier filtro o clave.
 
 type Side = 'Customer' | 'Vendor';
 export type EntryToApply = { entryNo: number; docNo: string; remaining: number };
-type CustomerService = { idField: string; amountField: string };
 
 const cents = (v: number) => Math.round(v * 100);
 const q = (s: string) => s.replace(/'/g, "''");
@@ -76,19 +76,19 @@ export async function entriesToApply(ctx: BcContext, lines: SuggestedLine[]): Pr
   return { entries: out, taken };
 }
 
-// La página 232 publicada, con los nombres que OData da a sus campos. null = no está
-export async function customerApplyService(ctx: BcContext): Promise<CustomerService | null> {
+// ¿Deja BC modificar los movimientos de cliente? Se prueba reescribiendo en uno el valor que ya tiene
+export async function customerApplyAllowed(ctx: BcContext, entryNo: number): Promise<boolean> {
   try {
-    const row = (await bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/${APPLY_CUSTOMER_SERVICE}`, { $top: '1' }), ctx.token))[0];
-    const field = (re: RegExp) => Object.keys(row || {}).find(k => re.test(k));
-    const idField = field(/^applies_?to_?id$/i), amountField = field(/^amount_?to_?apply$/i);
-    return idField && amountField ? { idField, amountField } : null;
+    const url = `${ctx.customApiBase}/custLedgerEntries(${entryNo})`;
+    const e = await bcRequest('GET', url, ctx.token);
+    await bcRequest('PATCH', url, ctx.token, { amountToApply: Number(e.amountToApply) || 0 });
+    return true;
   } catch {
-    return null;
+    return false;
   }
 }
 
-// Una línea por documento (sin el servicio de clientes). La diferencia con el importe de la línea va a la última; si eso
+// Una línea por documento (clientes, si BC no deja marcar sus movimientos). La diferencia con el importe de la línea va a la última; si eso
 // la dejara a cero o con el signo cambiado, null
 export function splitByDocument(l: SuggestedLine): SuggestedLine[] | null {
   const docs = l.applies!;
@@ -101,12 +101,9 @@ export function splitByDocument(l: SuggestedLine): SuggestedLine[] | null {
 }
 
 // Marca los movimientos con el ID de la línea y lo comprueba leyéndolos otra vez; si algo falla, los desmarca y da el error
-export async function markEntries(ctx: BcContext, side: Side, entries: EntryToApply[], id: string, service: CustomerService | null) {
-  const write = async (e: EntryToApply, appliesTo: string, amount: number) => {
-    if (side === 'Vendor') return bcRequest('PATCH', `${ctx.customApiBase}/vendorLedgerEntries(${e.entryNo})`, ctx.token, { appliesToID: appliesTo, amountToApply: amount });
-    if (!service) throw new Error(`the web service ${APPLY_CUSTOMER_SERVICE} is not published`);
-    return bcRequest('PATCH', `${ctx.odataCompanyBase}/${APPLY_CUSTOMER_SERVICE}(${e.entryNo})`, ctx.token, { [service.idField]: appliesTo, [service.amountField]: amount });
-  };
+export async function markEntries(ctx: BcContext, side: Side, entries: EntryToApply[], id: string) {
+  const write = async (e: EntryToApply, appliesTo: string, amount: number) =>
+    bcRequest('PATCH', `${ctx.customApiBase}/${entity(side)}(${e.entryNo})`, ctx.token, { appliesToID: appliesTo, amountToApply: amount });
   const touched: EntryToApply[] = [];
   try {
     for (const e of entries) { touched.push(e); await write(e, id, e.remaining); }

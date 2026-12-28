@@ -1,7 +1,7 @@
 import { bcFetchAll, odataUrl, type BcContext } from '@/lib/bcClient';
 import { bcRequest } from '@/lib/bcWrite';
 import * as XLSX from 'xlsx';
-import { APPLY_CUSTOMER_SERVICE, customerApplyService, entriesToApply, isMulti, markEntries, mergeApplied, splitByDocument, type EntryToApply } from '@/lib/bancoApply';
+import { customerApplyAllowed, entriesToApply, isMulti, markEntries, mergeApplied, splitByDocument, type EntryToApply } from '@/lib/bancoApply';
 
 // BANCO: extracto del banco en CSV (CSV-CAMT de Sparkasse…) o Excel (.xls/.xlsx: Sabadell…) → movimientos que aún no están en las Bank Account Ledger
 // Entries de la cuenta → sugerencia de líneas para el General Journal (lote con esa cuenta de banco como contrapartida).
@@ -1511,10 +1511,10 @@ export async function sendToBatch(ctx: BcContext, journal: { id: string; code: s
   const warnings: string[] = [];
   // Líneas que liquidan varios documentos: se comprueban antes de crear nada
   const { entries: toApply, taken } = await entriesToApply(ctx, movements.flatMap(mv => mv.lines));
-  const custService = [...toApply.keys()].some(l => l.accountType === 'Customer') ? await customerApplyService(ctx) : null;
-  if (!custService && [...toApply.keys()].some(l => l.accountType === 'Customer')) {
+  const firstCustomer = [...toApply].find(([l]) => l.accountType === 'Customer')?.[1][0];
+  if (firstCustomer && !(await customerApplyAllowed(ctx, firstCustomer.entryNo))) {
     movements = movements.map(mv => ({ ...mv, lines: mv.lines.flatMap(l => (isMulti(l) && l.accountType === 'Customer' ? splitByDocument(l) || [l] : [l])) }));
-    warnings.push(`Customer receipts that apply several invoices were sent as one line per invoice: to send a single line, publish page 232 "Apply Customer Entries" in BC as web service ${APPLY_CUSTOMER_SERVICE}.`);
+    warnings.push('Customer receipts that apply several invoices were sent as one line per invoice: BC does not allow marking customer entries yet (custom API custLedgerEntries is read-only).');
   }
   const nextNo = movements.some(mv => !mv.documentNo.trim()) ? await seriesNumbers(ctx, journal) : null;
   try {
@@ -1567,7 +1567,7 @@ export async function sendToBatch(ctx: BcContext, journal: { id: string; code: s
     ids.add(`${line.accountType}|${line.accountNo}|${id}`);
     try {
       await bcRequest('PATCH', key(c.lineNumber), ctx.token, { Applies_to_ID: id });
-      await markEntries(ctx, line.accountType as 'Customer' | 'Vendor', entries, id, custService);
+      await markEntries(ctx, line.accountType as 'Customer' | 'Vendor', entries, id);
     } catch (e: any) {
       await bcRequest('PATCH', key(c.lineNumber), ctx.token, { Applies_to_ID: '' }).catch(() => {});
       warnings.push(`${c.documentNumber || line.accountNo}: the line was created but its ${entries.length} documents could not be marked (${String(e?.message || e).substring(0, 240)}). Apply them in BC (Apply Entries) before posting.`);
