@@ -3,7 +3,7 @@ import { cookies } from 'next/headers';
 import prisma from '@/lib/prisma';
 import { bcFetchAll, getBcContext, odataUrl } from '@/lib/bcClient';
 import {
-  bankBalanceBefore, balanceCutoff, statementOpensAt, bankLedgerEntries, glLedgerEntries, cardCatchAll, normName, batchLines, journalByCode, matchBatch, matchLoose, matchMovements, openEntries, partyChecker, ibanOwners, parseBankFile, collapseGroups, suggest,
+  bankBalanceBefore, balanceCutoff, statementOpensAt, bankLedgerEntries, glLedgerEntries, cardCatchAll, normName, batchLines, journalByCode, matchBatch, matchLoose, matchMovements, accountNamesOf, openEntries, partyChecker, ibanOwners, parseBankFile, collapseGroups, suggest,
   type Movement, type MovementResult, type Party, type Suggestion,
 } from '@/lib/banco';
 import { amazonCompany, vendorRemittances, type Remittance } from '@/lib/amazonVendor';
@@ -170,11 +170,12 @@ export async function POST(req: Request) {
     // Criterios de "ya está en BC" (17.12.2026, P1–P5): 1º un cuadre sin comprobar contrapartida, solo para aprender a qué
     // cuenta va cada contrapartida (IBAN / nombre); 2º el cuadre de verdad con esa contrapartida (P3) y los candidatos
     // ambiguos apuntados (P4), en orden de confianza (P5): exacto → otra fecha / agrupado → otro importe
+    const accNames = accountNamesOf(parties);
     const party = partyChecker(parsed, matchMovements(parsed, entries), owners);
     const info = { weak: new Set<number>(), alternatives: new Map<number, typeof entries>() };
-    const matched = matchMovements(parsed, entries, party, info);
+    const matched = matchMovements(parsed, entries, party, info, accNames);
     // Lo que BC tiene con otra fecha, céntimos de diferencia o agrupado (misma contrapartida)
-    const loose = matchLoose(parsed, entries, matched, party);
+    const loose = matchLoose(parsed, entries, matched, party, accNames);
     const movements = collapseGroups(parsed, matched);
     const unposted = movements.filter(m => !matched.has(m.idx));
     const batched = matchBatch(unposted, inBatch, party);

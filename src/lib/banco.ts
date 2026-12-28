@@ -607,7 +607,8 @@ export type MatchInfo = { weak: Set<number>; alternatives: Map<number, LedgerEnt
 // Devuelve, por movimiento, los movimientos de banco con los que cuadra. Con party (P3): un apunte de otra contrapartida
 // no vale y, si alguno es de la contrapartida, solo esos; con varios candidatos igual de buenos sin saber la
 // contrapartida se apunta en info.alternatives (P4) y el cuadre queda como débil (info.weak)
-export function matchMovements(movements: Movement[], entries: LedgerEntry[], party?: PartyCheck, info?: MatchInfo) {
+// accountNames: nombre en BC de cada cuenta de cliente / proveedor (accountNamesOf)
+export function matchMovements(movements: Movement[], entries: LedgerEntry[], party?: PartyCheck, info?: MatchInfo, accountNames?: Map<string, string>) {
   const used = new Set<number>();
   const result = new Map<number, LedgerEntry[]>();
   const dist = (m: Movement, d: string) => Math.min(days(m.date, d), m.valueDate ? days(m.valueDate, d) : Infinity);
@@ -735,7 +736,40 @@ export function matchMovements(movements: Movement[], entries: LedgerEntry[], pa
       }
     }
   }
+
+  // 5b. Lo mismo con líneas de cliente y de proveedor en días o documentos distintos, o sin el nombre en la descripción
+  //     (dm "CRZ-PI26-06518"): cuenta el nombre de la cuenta en BC (petición del usuario, 28.12.2026)
+  for (const m of pending()) {
+    const found = mixedNet(m, entries.filter(e => !used.has(e.entryNo) && dist(m, e.date) <= WINDOW_DAYS), dist, party, accountNames);
+    if (found) { result.set(m.idx, found); found.forEach(e => used.add(e.entryNo)); }
+  }
   return result;
+}
+
+export const accountNamesOf = (parties: Party[]) => new Map(parties.map(p => [`${p.side}|${p.no}`, p.name]));
+// ¿Es la cuenta de la contrapartida del movimiento, por su nombre en BC? ("dm-drogerie markt GmbH" del extracto = cliente
+// 909291 y proveedores 7300281 / 7300438 "dm drogerie markt GmbH")
+function accountOfParty(m: Movement, type: string, no: string, names?: Map<string, string>) {
+  const a = normName(m.name), b = normName(names?.get(`${type}|${no}`) || '');
+  return !!a && !!b && a.length >= 2 && (a === b || a.startsWith(`${b} `) || b.startsWith(`${a} `));
+}
+// Cobro o pago neto: líneas de cliente Y de proveedor de la misma contrapartida que suman justo el importe. Entre las 14
+// más cercanas en fecha, el grupo con menos líneas (como mucho 6) y, a igualdad, el más cercano
+function mixedNet(m: Movement, entries: LedgerEntry[], dist: (m: Movement, d: string) => number, party?: PartyCheck, names?: Map<string, string>) {
+  const group = entries.filter(e => (e.balType === 'Customer' || e.balType === 'Vendor')
+    && (accountOfParty(m, e.balType, e.balNo, names) || party?.entry(m, e) === 'yes'))
+    .sort((a, b) => dist(m, a.date) - dist(m, b.date)).slice(0, 14);
+  if (!group.some(e => e.balType === 'Customer') || !group.some(e => e.balType === 'Vendor')) return null;
+  const target = cents(m.amount);
+  let best: { es: LedgerEntry[]; d: number } | null = null;
+  for (let mask = 3; mask < (1 << group.length); mask++) {
+    const es = group.filter((_, i) => mask & (1 << i));
+    if (es.length < 2 || es.length > 6 || (best && es.length > best.es.length)) continue;
+    if (es.reduce((t, e) => t + cents(e.amount), 0) !== target || new Set(es.map(e => e.balType)).size < 2) continue;
+    const d = Math.max(...es.map(e => dist(m, e.date)));
+    if (!best || es.length < best.es.length || d < best.d) best = { es, d };
+  }
+  return best?.es || null;
 }
 
 // Cuadre flexible, después del exacto: movimientos de la misma contrapartida (una palabra de ≥ 4 letras del nombre en la
@@ -745,7 +779,7 @@ export function matchMovements(movements: Movement[], entries: LedgerEntry[], pa
 // = 660,80, Handelsregisteramt 29 días antes…). Rellena `result` y devuelve, por movimiento, en qué difiere de BC.
 const LOOSE_DAYS = 31;
 export type LooseNote = { kind: 'date' | 'amount' | 'group'; bcAmount: number; bcDate: string; diff: number; others: number };
-export function matchLoose(movements: Movement[], entries: LedgerEntry[], result: Map<number, LedgerEntry[]>, party?: PartyCheck) {
+export function matchLoose(movements: Movement[], entries: LedgerEntry[], result: Map<number, LedgerEntry[]>, party?: PartyCheck, accountNames?: Map<string, string>) {
   const notes = new Map<number, LooseNote>();
   const used = new Set(Array.from(result.values()).flat().map(e => e.entryNo));
   // Misma contrapartida: el nombre en la descripción de BC o la cuenta a la que ya se le registra (P3)
@@ -759,6 +793,14 @@ export function matchLoose(movements: Movement[], entries: LedgerEntry[], result
   const exact = pending().flatMap(m => free().filter(e => cents(e.amount) === cents(m.amount) && days(m.date, e.date) <= LOOSE_DAYS && ofParty(m, e)).map(e => ({ m, e, d: days(m.date, e.date) })));
   exact.sort((a, b) => a.d - b.d);
   for (const { m, e } of exact) if (!result.has(m.idx) && !used.has(e.entryNo)) take(m, e, { kind: 'date', bcAmount: e.amount, bcDate: e.date, diff: 0, others: 0 });
+
+  // 1b. Cobro neto con líneas de cliente y de proveedor (mixedNet), hasta un mes
+  for (const m of pending()) {
+    const es = mixedNet(m, free().filter(e => days(m.date, e.date) <= LOOSE_DAYS), (x, d) => days(x.date, d), party, accountNames);
+    if (!es) continue;
+    result.set(m.idx, es); es.forEach(e => used.add(e.entryNo));
+    notes.set(m.idx, { kind: 'date', bcAmount: m.amount, bcDate: es.reduce((a, e) => (Math.abs(e.amount) > Math.abs(a.amount) ? e : a), es[0]).date, diff: 0, others: 0 });
+  }
 
   // 2. Varios movimientos registrados juntos en BC (un apunte por la suma)
   for (const e of free()) {
@@ -889,6 +931,19 @@ export function matchBatch(movements: Movement[], lines: BatchLine[], party?: Pa
       .filter(c => !used.has(c.j) && cents(c.l.bankAmount) === cents(m.amount) && days(c.l.date, m.date) <= WINDOW_DAYS)
       .sort((a, b) => rank[a.p] - rank[b.p] || days(a.l.date, m.date) - days(b.l.date, m.date));
     if (cands.length) { used.add(cands[0].j); result.set(m.idx, cands[0].l); }
+  }
+  // Un movimiento repartido en varias líneas del lote (cliente − proveedor, o una por factura): el documento entero suma
+  // el importe (28.12.2026: solo se miraba línea a línea y volvía a salir como pendiente)
+  const docs = new Map<string, number[]>();
+  lines.forEach((l, j) => { if (l.docNo && !used.has(j)) docs.set(`${l.docNo}|${l.date}`, [...(docs.get(`${l.docNo}|${l.date}`) || []), j]); });
+  for (const m of movements) {
+    if (result.has(m.idx)) continue;
+    const hit = [...docs.values()].filter(js => js.length > 1 && !js.some(j => used.has(j)) && days(lines[js[0]].date, m.date) <= WINDOW_DAYS
+      && js.reduce((t, j) => t + cents(lines[j].bankAmount), 0) === cents(m.amount))
+      .sort((a, b) => days(lines[a[0]].date, m.date) - days(lines[b[0]].date, m.date))[0];
+    if (!hit) continue;
+    hit.forEach(j => used.add(j));
+    result.set(m.idx, { ...lines[hit[0]], bankAmount: m.amount, description: hit.map(j => lines[j].description).join(' + ').substring(0, 200) });
   }
   return result;
 }
