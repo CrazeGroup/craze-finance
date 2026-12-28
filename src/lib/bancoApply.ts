@@ -135,8 +135,8 @@ export function mergeApplied(lines: SuggestedLine[], description: string): Sugge
     if (same.length < 2 || !total) { out.push(l); continue; }
     if (done.has(k)) continue;
     done.add(k);
-    const applies: AppliedDoc[] = same.map(x => ({ docType: x.appliesToDocType || 'Invoice', docNo: x.appliesToDocNo!, amount: x.amount }));
-    out.push({ ...l, amount: total / 100, applies, appliesToDocType: undefined, appliesToDocNo: undefined, description: (description || applies.map(a => a.docNo).join(', ')).substring(0, 100) });
+    const applies: AppliedDoc[] = same.map(x => ({ docType: x.appliesToDocType || 'Invoice', docNo: x.appliesToDocNo!, amount: x.amount, disc: x.disc, late: x.late }));
+    out.push({ ...l, amount: total / 100, applies, appliesToDocType: undefined, appliesToDocNo: undefined, disc: undefined, late: undefined, description: (description || applies.map(a => a.docNo).join(', ')).substring(0, 100) });
   }
   return out;
 }

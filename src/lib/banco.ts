@@ -2,6 +2,7 @@ import { bcFetchAll, odataUrl, type BcContext } from '@/lib/bcClient';
 import { bcRequest } from '@/lib/bcWrite';
 import * as XLSX from 'xlsx';
 import { customerApplyAllowed, entriesToApply, isMulti, markEntries, mergeApplied, splitByDocument, type EntryToApply } from '@/lib/bancoApply';
+import { discAt, discLate, exactDiscounts } from '@/lib/pmtDisc';
 
 // BANCO: extracto del banco en CSV (CSV-CAMT de Sparkasse…) o Excel (.xls/.xlsx: Sabadell…) → movimientos que aún no están en las Bank Account Ledger
 // Entries de la cuenta → sugerencia de líneas para el General Journal (lote con esa cuenta de banco como contrapartida).
@@ -26,11 +27,12 @@ export type LedgerEntry = {
 export type AppliesType = 'Invoice' | 'Credit Memo' | 'Payment' | 'Refund';
 export type AccountType = 'G/L Account' | 'Customer' | 'Vendor' | 'Bank Account';
 // Documento que liquida una línea junto con otros: amount = su parte de la línea (pendiente − descuento)
-export type AppliedDoc = { docType: AppliesType; docNo: string; amount: number };
+// disc = descuento por pronto pago ya restado; late = tomado fuera de fecha (BC no lo concede solo)
+export type AppliedDoc = { docType: AppliesType; docNo: string; amount: number; disc?: number; late?: boolean };
 export type SuggestedLine = {
   accountType: AccountType | ''; accountNo: string; accountName: string; description: string;
   // Un documento: Applies-to Doc. Type / No.; varios con una sola línea de pago: applies (Applies-to ID, bancoApply.ts)
-  amount: number; appliesToDocType?: AppliesType; appliesToDocNo?: string; applies?: AppliedDoc[];
+  amount: number; appliesToDocType?: AppliesType; appliesToDocNo?: string; applies?: AppliedDoc[]; disc?: number; late?: boolean;
 };
 export type Suggestion = { documentNo: string; source: string; note: string; lines: SuggestedLine[] };
 export type MovementResult = Movement & {
@@ -1161,16 +1163,9 @@ function citedEntries(m: Movement, open: OpenEntry[], side: 'Customer' | 'Vendor
   });
 }
 
-// Descuento por pronto pago que el cliente puede haber descontado a la fecha del movimiento: hasta 7 días después de
-// la fecha de descuento, porque el cobro llega al banco días después de que el cliente lo ordena (VEDES, 22.12.2026:
-// Skonto de CRZ-SI26-04158 con fecha 19.12 en un cobro del 22.12). Pasada la fecha BC no lo concede solo: lo avisa la nota
-const PMT_DISC_GRACE_DAYS = 7;
-function pmtDiscAt(m: Movement, c: OpenEntry) {
-  if (!c.pmtDisc || !c.pmtDiscDate) return 0;
-  return Date.parse(m.date) - Date.parse(c.pmtDiscDate) <= PMT_DISC_GRACE_DAYS * 86400000 ? c.pmtDisc : 0;
-}
-function lateDiscNote(m: Movement, entries: OpenEntry[]) {
-  const late = entries.filter(c => pmtDiscAt(m, c) && m.date > c.pmtDiscDate!);
+// Descuentos tomados (taken, uno por documento) fuera de su fecha: BC no los concede solo
+function lateDiscNote(m: Movement, entries: OpenEntry[], taken: number[]) {
+  const late = entries.filter((c, i) => taken[i] && discLate(m.date, c));
   return late.length
     ? ` · Cash discount taken after its date on ${late.map(c => `${c.docNo} (${c.pmtDiscDate!.split('-').reverse().join('.')}, ${r2(c.pmtDisc!).toFixed(2)})`).join(', ')}: BC will not grant it on its own, adjust the Pmt. Disc. Tolerance Date or post the difference`
     : '';
@@ -1199,6 +1194,9 @@ function applyWithinAccount(m: Movement, side: 'Customer' | 'Vendor', no: string
     const tail = d.match(/(\d{4,})\D*$/)?.[1].replace(/^0+/, '') || '';
     return (c.length >= 4 && compact.includes(c)) || (!!tail && runs.has(tail));
   });
+  const discFields = (o: OpenEntry, disc: number) => (disc ? { disc, ...(discLate(m.date, o) ? { late: true } : {}) } : {});
+  const withDisc = (docs: OpenEntry[], taken: number[]) => docs.map((o, i) => ({ ...lineFor(o, o.remaining - taken[i]), ...discFields(o, taken[i]) }));
+  const discText = (taken: number[]) => `with cash discount (${r2(taken.reduce((t, v) => t + v, 0)).toFixed(2)})`;
   const lineFor = (o: OpenEntry, amount = o.remaining): SuggestedLine => ({
     accountType: side, accountNo: no, accountName: name, description: `${name} ${o.docNo}`.substring(0, 100), amount: r2(amount),
     appliesToDocType: docType(o.docType), appliesToDocNo: o.docNo,
@@ -1208,10 +1206,18 @@ function applyWithinAccount(m: Movement, side: 'Customer' | 'Vendor', no: string
   if (cited.length) {
     const total = cents(cited.reduce((t, o) => t + o.remaining, 0));
     if (total === target) return { lines: cited.map(o => lineFor(o)), note: `The description cites ${cited.map(o => o.docNo).join(', ')} (same amount)` };
+    const taken = exactDiscounts(m.date, cited, m.amount);
+    if (taken) return { lines: withDisc(cited, taken), note: `The description cites ${cited.map(o => o.docNo).join(', ')} ${discText(taken)} (same amount)${lateDiscNote(m, cited, taken)}` };
     if (cited.length === 1) return { lines: [lineFor(cited[0], m.amount)], note: `The description cites ${cited[0].docNo}, with ${r2(cited[0].remaining).toFixed(2)} outstanding: check the difference` };
   }
   const same = own.filter(o => cents(o.remaining) === target);
   if (same.length) return { lines: [lineFor(same[0])], note: `Document ${same[0].docNo} has the same amount outstanding${same.length > 1 ? ` (and ${same.length - 1} more)` : ''}` };
+  // Una sola con el descuento por pronto pago (petición del usuario, 28.12.2026)
+  const net = own.filter(o => discAt(m.date, o) && cents(o.remaining) - cents(discAt(m.date, o)) === target);
+  if (net.length) {
+    const taken = [discAt(m.date, net[0])];
+    return { lines: withDisc([net[0]], taken), note: `Document ${net[0].docNo} ${discText(taken)} matches the amount${net.length > 1 ? ` (and ${net.length - 1} more)` : ''}${lateDiscNote(m, [net[0]], taken)}` };
+  }
   // Varias que suman el importe: solo facturas / abonos (sin pagos sueltos), como mucho 4, y en una cuenta con pocas
   // partidas abiertas (en el proveedor de tickets VE-00078, con decenas, 7 partidas mezcladas sumaban por casualidad
   // los 73,08 de un ticket de CONSUM; feedback 10.12.2026)
@@ -1219,6 +1225,14 @@ function applyWithinAccount(m: Movement, side: 'Customer' | 'Vendor', no: string
   const found = own.length >= 2 && own.length <= 14 ? subsetIndexes(docs.map(o => cents(o.remaining)), target) : null;
   const idx = found && found.length <= 4 ? found.map(i => own.indexOf(docs[i])) : null;
   if (idx) return { lines: idx.map(i => lineFor(own[i])), note: `Documents ${idx.map(i => own[i].docNo).join(' + ')} add up to the amount` };
+  // Lo mismo restando a cada una su descuento
+  if (docs.some(o => discAt(m.date, o)) && own.length >= 2 && own.length <= 14) {
+    const hit = subsetIndexes(docs.map(o => cents(o.remaining) - cents(discAt(m.date, o))), target);
+    if (hit && hit.length <= 4) {
+      const chosen = hit.map(i => docs[i]), taken = chosen.map(o => discAt(m.date, o));
+      return { lines: withDisc(chosen, taken), note: `Documents ${chosen.map(o => o.docNo).join(' + ')} ${discText(taken)} add up to the amount${lateDiscNote(m, chosen, taken)}` };
+    }
+  }
   const refs = m.purpose.toUpperCase().match(/\b(?:[A-Z]{2,5}-)?[A-Z]{2,5}\d{2}-\d{4,6}\b/g);
   return refs ? { lines: null, note: `The description cites ${Array.from(new Set(refs)).join(', ')}, with nothing outstanding on this account` } : null;
 }
@@ -1295,18 +1309,15 @@ export function suggest(
     const citedOther = citedEntries(m, open, m.amount > 0 ? 'Vendor' : 'Customer');
     if (cited.length && (citedParties.size > 1 || citedOther.length)) {
       const all = [...cited, ...citedOther];
-      const discOf = (c: OpenEntry) => pmtDiscAt(m, c);
-      const plain = cents(all.reduce((t, c) => t + c.remaining, 0));
-      const withDisc = cents(all.reduce((t, c) => t + c.remaining - discOf(c), 0));
-      const useDisc = plain !== cents(m.amount) && withDisc === cents(m.amount) && withDisc !== plain;
-      if (plain === cents(m.amount) || useDisc) {
-        const lines = all.map((c): SuggestedLine => {
+      const taken = exactDiscounts(m.date, all, m.amount);
+      if (taken) {
+        const lines = all.map((c, i): SuggestedLine => {
           const name = c.name || partyName.get(`${c.side}|${c.no}`) || m.name;
-          return { ...line(c.side, c.no, `${name} ${c.docNo}`, c.remaining - (useDisc ? discOf(c) : 0)), accountName: name, appliesToDocType: docType(c.docType), appliesToDocNo: c.docNo };
+          return { ...line(c.side, c.no, `${name} ${c.docNo}`, c.remaining - taken[i]), accountName: name, appliesToDocType: docType(c.docType), appliesToDocNo: c.docNo, ...(taken[i] ? { disc: taken[i], late: discLate(m.date, c) || undefined } : {}) };
         });
-        const disc = useDisc ? r2(all.reduce((t, c) => t + discOf(c), 0)) : 0;
+        const disc = r2(taken.reduce((t, v) => t + v, 0));
         const less = citedOther.length ? ` less ${citedOther.map(c => `${c.docNo} (${c.extDocNo || c.docNo}) from ${c.name}`).join(', ')}` : '';
-        const late = useDisc ? lateDiscNote(m, all) : '';
+        const late = lateDiscNote(m, all, taken);
         out.set(m.idx, { documentNo, source: 'Invoice', note: `Invoices ${cited.map(c => c.docNo).join(', ')}${disc ? ` with cash discount (${disc.toFixed(2)})` : ''}${less} match the amount${late}`, lines });
         continue;
       }
@@ -1318,12 +1329,12 @@ export function suggest(
       const applied = (c: OpenEntry): SuggestedLine => ({ ...line(o.side, o.no, `${name} ${c.docNo}`, c.remaining), accountName: name, appliesToDocType: docType(c.docType), appliesToDocNo: c.docNo });
       // La diferencia puede ser una factura abierta del otro lado con nombre parecido (cobro neto de una factura de compra)
       const other = open.find(c => c.side !== o.side && cents(c.remaining) === cents(m.amount) - total && firstWord(c.name) === firstWord(name));
-      const discOf = (c: OpenEntry) => pmtDiscAt(m, c);
-      const disc = r2(cited.reduce((t, c) => t + discOf(c), 0));
+      const taken = exactDiscounts(m.date, cited, m.amount);
+      const disc = r2((taken || []).reduce((t, v) => t + v, 0));
       if (total === cents(m.amount)) {
         out.set(m.idx, { documentNo, source: 'Invoice', note: `Invoices ${cited.map(c => c.docNo).join(', ')} match the amount`, lines: cited.map(applied) });
-      } else if (disc && total - cents(disc) === cents(m.amount)) {
-        out.set(m.idx, { documentNo, source: 'Invoice', note: `Invoices ${cited.map(c => c.docNo).join(', ')} with cash discount (${disc.toFixed(2)}) match the amount${lateDiscNote(m, cited)}`, lines: cited.map(c => ({ ...applied(c), amount: r2(c.remaining - discOf(c)) })) });
+      } else if (taken) {
+        out.set(m.idx, { documentNo, source: 'Invoice', note: `Invoices ${cited.map(c => c.docNo).join(', ')} with cash discount (${disc.toFixed(2)}) match the amount${lateDiscNote(m, cited, taken)}`, lines: cited.map((c, i) => ({ ...applied(c), amount: r2(c.remaining - taken[i]), ...(taken[i] ? { disc: taken[i], late: discLate(m.date, c) || undefined } : {}) })) });
       } else if (other) {
         const otherLine: SuggestedLine = { ...line(other.side, other.no, `${other.name} ${other.docNo}`, other.remaining), accountName: other.name, appliesToDocType: docType(other.docType), appliesToDocNo: other.docNo };
         out.set(m.idx, { documentNo, source: 'Invoice', note: `Invoices ${cited.map(c => c.docNo).join(', ')} less ${other.docNo} from ${other.name} match the amount`, lines: [...cited.map(applied), otherLine] });

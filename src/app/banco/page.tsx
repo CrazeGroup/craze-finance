@@ -6,6 +6,7 @@ import { companyLabel, useCompany } from '@/contexts/CompanyContext';
 import { useT } from '@/contexts/LanguageContext';
 import FeedbackButton, { sendFeedback, type FeedbackIssue } from '@/components/FeedbackButton';
 import ApplyPicker from './ApplyPicker';
+import { discLate } from '@/lib/pmtDisc';
 import type { AccountType, AppliedDoc, AppliesType, MovementResult, SuggestedLine } from '@/lib/banco';
 
 // BANCO: sube el extracto del banco (CSV o Excel), cuadra los movimientos con las Bank Account Ledger Entries de la cuenta elegida
@@ -29,6 +30,7 @@ const lineText = (l: SuggestedLine) => `${l.accountType || '—'} ${l.accountNo 
 const setApplied = (docs: AppliedDoc[]): Partial<SuggestedLine> => ({
   applies: docs.length > 1 ? docs : undefined,
   appliesToDocType: docs.length === 1 ? docs[0].docType : undefined, appliesToDocNo: docs.length === 1 ? docs[0].docNo : undefined,
+  disc: docs.length === 1 ? docs[0].disc : undefined, late: docs.length === 1 ? docs[0].late : undefined,
 });
 const rowChange = (r: Row) => {
   const proposed = (r.suggestion?.lines || []).filter(l => l.accountNo);
@@ -477,10 +479,13 @@ function LinesEditor({ row, bankNo, file, input, names, lists, setLine, setDoc, 
               className="w-28 text-right text-gray-500 border border-dashed border-gray-300 rounded px-1.5 py-1 hover:border-gray-500 hover:text-gray-800">{fmt(l.amount)}</button>
           )}
           {(l.accountType === 'Customer' || l.accountType === 'Vendor') && !!l.accountNo.trim() && (
-            <ApplyPicker side={l.accountType} no={l.accountNo.trim()} amount={l.amount} applied={appliedNos(l)}
-              onApply={docs => {
+            <ApplyPicker side={l.accountType} no={l.accountNo.trim()} amount={l.amount} date={row.date} applied={appliedNos(l)}
+              onApply={(docs, discounts) => {
                 const party = (names[`${l.accountType}|${l.accountNo.trim()}`] || l.accountName || l.description).replace(/\s+\S*\d\S*$/, '');
-                const applied = docs.map((d): AppliedDoc => ({ docType: appliesType(d.docType), docNo: d.docNo, amount: Math.round(d.remaining * 100) / 100 }));
+                const applied = docs.map((d, j): AppliedDoc => ({
+                  docType: appliesType(d.docType), docNo: d.docNo, amount: Math.round((d.remaining - discounts[j]) * 100) / 100,
+                  ...(discounts[j] ? { disc: discounts[j], late: discLate(row.date, d) || undefined } : {}),
+                }));
                 // Una sola línea aunque sean varios documentos; la única línea lleva siempre el importe del movimiento
                 setLine(i, {
                   ...setApplied(applied),
@@ -491,7 +496,7 @@ function LinesEditor({ row, bankNo, file, input, names, lists, setLine, setDoc, 
           )}
           {l.appliesToDocNo && (
             <button onClick={() => setLine(i, setApplied([]))} title={t('Remove the application')}
-              className="text-[11px] bg-sky-50 text-sky-700 border border-sky-200 rounded px-1.5 py-0.5 whitespace-nowrap hover:line-through">{t('appl. {doc}', { doc: l.appliesToDocNo })}</button>
+              className="text-[11px] bg-sky-50 text-sky-700 border border-sky-200 rounded px-1.5 py-0.5 whitespace-nowrap hover:line-through">{t('appl. {doc}', { doc: l.appliesToDocNo })}{l.disc ? ` · ${t('disc. {d}', { d: fmt(l.disc) })}` : ''}</button>
           )}
           {row.lines.length > 1 && <button onClick={() => removeLine(i)} className="text-gray-400 hover:text-red-600"><Trash2 size={14} /></button>}
           </div>
@@ -501,7 +506,7 @@ function LinesEditor({ row, bankNo, file, input, names, lists, setLine, setDoc, 
               {l.applies.map(d => (
                 <button key={`${d.docType}|${d.docNo}`} type="button" title={t('Remove the application')}
                   onClick={() => setLine(i, setApplied(l.applies!.filter(x => x !== d)))}
-                  className="bg-sky-50 text-sky-700 border border-sky-200 rounded px-1.5 py-0.5 whitespace-nowrap hover:line-through">{d.docNo} · {fmt(d.amount)}</button>
+                  className="bg-sky-50 text-sky-700 border border-sky-200 rounded px-1.5 py-0.5 whitespace-nowrap hover:line-through">{d.docNo} · {fmt(d.amount)}{d.disc ? ` (${t('disc. {d}', { d: fmt(d.disc) })})` : ''}</button>
               ))}
               {(() => {
                 const rest = l.amount - l.applies.reduce((s, d) => s + d.amount, 0);
@@ -511,6 +516,9 @@ function LinesEditor({ row, bankNo, file, input, names, lists, setLine, setDoc, 
           )}
         </div>
       ))}
+      {row.lines.some(l => l.late || l.applies?.some(d => d.late)) && (
+        <p className="text-[11px] text-amber-700">{t('Cash discount taken after its date: BC will not grant it on its own. Extend the Pmt. Disc. Tolerance Date of the invoice in BC, or post the difference.')}</p>
+      )}
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <input value={row.documentNo} onChange={e => setDoc(e.target.value)} placeholder={t('Document no. (auto)')} className={`${input} w-40 text-xs`} />
         <button onClick={addLine} className="flex items-center gap-1 font-semibold text-gray-600 hover:text-gray-900"><Plus size={12} /> {t('Line')}</button>
