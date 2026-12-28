@@ -35,7 +35,10 @@ export type SuggestedLine = {
   amount: number; appliesToDocType?: AppliesType; appliesToDocNo?: string; applies?: AppliedDoc[]; disc?: number; late?: boolean;
 };
 export type Suggestion = { documentNo: string; source: string; note: string; lines: SuggestedLine[] };
+// Pago de Amazon Vendor: país que da la API (countryCode) y marketplace con cuyo acceso se ha leído (DE, FR, UK…)
+export type AmazonOrigin = { country: string; marketplace: string };
 export type MovementResult = Movement & {
+  amazon?: AmazonOrigin;
   status: 'posted' | 'batch' | 'new';
   matched: { docNo: string; date: string; description: string; balType: string; balNo: string; amount: number }[];
   suggestion: Suggestion | null;

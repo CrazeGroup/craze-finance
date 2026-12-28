@@ -103,6 +103,8 @@ const es: Record<string, string> = {
   'Choose the account type first': 'Elige antes el tipo de cuenta',
   'No results. Enter to use "{q}".': 'Sin resultados. Enter para usar "{q}".',
   'No accounts.': 'Sin cuentas.',
+  'Country of the payment according to the Amazon API': 'País del pago según la API de Amazon',
+  'Marketplace whose API access returned this payment': 'Marketplace cuyo acceso a la API ha devuelto este pago',
   'First 200: type to narrow down.': 'Primeros 200: escribe para afinar.',
 };
 export default es;

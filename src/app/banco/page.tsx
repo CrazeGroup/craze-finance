@@ -7,7 +7,7 @@ import { useT } from '@/contexts/LanguageContext';
 import FeedbackButton, { sendFeedback, type FeedbackIssue } from '@/components/FeedbackButton';
 import ApplyPicker from './ApplyPicker';
 import { discLate } from '@/lib/pmtDisc';
-import type { AccountType, AppliedDoc, AppliesType, MovementResult, SuggestedLine } from '@/lib/banco';
+import type { AccountType, AmazonOrigin, AppliedDoc, AppliesType, MovementResult, SuggestedLine } from '@/lib/banco';
 
 // BANCO: sube el extracto del banco (CSV o Excel), cuadra los movimientos con las Bank Account Ledger Entries de la cuenta elegida
 // y sugiere las líneas del General Journal de los que faltan, para enviarlas al lote del banco (p. ej. SPARKASSE).
@@ -69,6 +69,28 @@ function bancoIssues(t: Tr, r: Row, names: Record<string, string>): FeedbackIssu
   return out;
 }
 
+// Origen de un pago de Amazon: bandera y país que da la API, y el marketplace cuyo acceso lo ha devuelto
+const AMAZON_SITES: Record<string, string> = {
+  DE: 'Amazon.de', FR: 'Amazon.fr', IT: 'Amazon.it', ES: 'Amazon.es', UK: 'Amazon.co.uk', NL: 'Amazon.nl', SE: 'Amazon.se', PL: 'Amazon.pl', BE: 'Amazon.com.be',
+};
+function AmazonBadge({ origin }: { origin: AmazonOrigin }) {
+  const { t, locale } = useT();
+  const iso = origin.country.toUpperCase() === 'UK' ? 'GB' : origin.country.toUpperCase();
+  const valid = /^[A-Z]{2}$/.test(iso);
+  const flag = valid ? String.fromCodePoint(...[...iso].map(c => 0x1f1e6 + c.charCodeAt(0) - 65)) : '';
+  const country = valid ? new Intl.DisplayNames([locale], { type: 'region' }).of(iso) || iso : origin.country || '—';
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1 text-xs font-semibold">
+      <span title={t('Country of the payment according to the Amazon API')} className="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-1.5 py-0.5 text-gray-800">
+        {flag && <span className="text-base leading-none">{flag}</span>}{country}{valid ? ` (${origin.country.toUpperCase()})` : ''}
+      </span>
+      <span title={t('Marketplace whose API access returned this payment')} className="rounded-md border border-orange-200 bg-orange-50 px-1.5 py-0.5 text-orange-800">
+        {t('Marketplace')}: {AMAZON_SITES[origin.marketplace] || origin.marketplace}
+      </span>
+    </span>
+  );
+}
+
 const linesOk = (r: Row) => r.lines.length > 0 && r.lines.every(l => l.accountType && l.accountNo.trim() && l.amount)
   && cents(r.lines.reduce((t, l) => t + l.amount, 0)) === cents(r.amount);
 
@@ -90,7 +112,7 @@ export default function BancoPage() {
   const [journalCode, setJournalCode] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [rows, setRows] = useState<Row[]>([]);
-  const [info, setInfo] = useState<{ warning: string; entries: number; from: string; cutoff: { until: string; balance: number; last: { date: string; bank: number; bc: number } } | null; check: { from: string; gap: number; explained: number; residual: number } | null; held: { date: string; valueDate: string; name: string; purpose: string; amount: number }[] } | null>(null);
+  const [info, setInfo] = useState<{ warning: string; entries: number; from: string; cutoff: { until: string; balance: number; last: { date: string; bank: number; bc: number } } | null; check: { from: string; gap: number; explained: number; residual: number } | null; held: { date: string; valueDate: string; name: string; purpose: string; amount: number; amazon?: AmazonOrigin }[] } | null>(null);
   const [filter, setFilter] = useState<Filter>('new');
   const [loading, setLoading] = useState('');
   const [error, setError] = useState('');
@@ -305,7 +327,7 @@ export default function BancoPage() {
                 : (info.held.length === 1 ? t('{n} vorgemerkt movement (held, not yet charged to the account): not suggested ·', { n: 1 }) : t('{n} vorgemerkt movements (held, not yet charged to the account): not suggested ·', { n: info.held.length }))} {fmt(info.held.reduce((s, m) => s + m.amount, 0))}
             </p>
             <ul className="mt-1 ml-6 text-xs text-gray-500 space-y-0.5">
-              {info.held.map((m, i) => <li key={i}>{m.valueDate || m.date} · {m.name || '—'} · {m.purpose.slice(0, 90)} · <span className="font-mono">{fmt(m.amount)}</span></li>)}
+              {info.held.map((m, i) => <li key={i}>{m.valueDate || m.date} · {m.amazon && <><AmazonBadge origin={m.amazon} /> · </>}{m.name || '—'} · {m.purpose.slice(0, 90)} · <span className="font-mono">{fmt(m.amount)}</span></li>)}
             </ul>
           </div>
         )}
@@ -369,6 +391,7 @@ export default function BancoPage() {
                       </td>
                       <td className="px-3 py-2 max-w-md">
                         <p className="font-medium text-gray-900">{r.name || r.text}</p>
+                        {r.amazon && <p className="my-1"><AmazonBadge origin={r.amazon} /></p>}
                         <p className="text-xs text-gray-500 break-words">{r.purpose}</p>
                         {r.iban && <p className="text-[11px] text-gray-400">{r.iban}</p>}
                       </td>

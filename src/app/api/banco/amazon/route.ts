@@ -195,6 +195,7 @@ export async function POST(req: Request) {
         idx, date: r.date, valueDate: r.date, text: `Amazon Vendor · ${r.country} (${r.marketplace}) · ${r.method}`,
         purpose: `PAYMENT-NUM ${r.paymentNumber} · ID ${r.uniquePaymentId} · ${r.lineCount} ${r.lineCount === 1 ? 'invoice' : 'invoices'}${r.currency && r.currency !== 'EUR' ? ` · ${r.currency}` : ''}`,
         name: 'Amazon', iban: '', endToEnd: r.uniquePaymentId, amount: r2(r.amount), pending: false, account: '',
+        amazon: { country: r.country, marketplace: r.marketplace },
       };
       const posted = byDoc.get(r.paymentNumber);
       if (posted?.length) {
@@ -232,7 +233,7 @@ export async function POST(req: Request) {
       bankNo, journalCode: journal?.code || '', from, warning, entries: entries.length, movements,
       amazon: { readFrom: from, oldDone, checkedUntil: store.checkedUntil },
       // Pagos que Amazon aún está procesando: se muestran aparte, no se registran
-      held: held.map(r => ({ date: r.date, valueDate: r.date, name: `Amazon ${r.country} · ${r.status}`, purpose: `PAYMENT-NUM ${r.paymentNumber} · ${r.lineCount} invoices`, amount: r2(r.amount) })),
+      held: held.map(r => ({ date: r.date, valueDate: r.date, name: `Amazon ${r.country} · ${r.status}`, purpose: `PAYMENT-NUM ${r.paymentNumber} · ${r.lineCount} invoices`, amount: r2(r.amount), amazon: { country: r.country, marketplace: r.marketplace } })),
     });
   } catch (error: any) {
     console.error('BANCO Amazon:', error);
