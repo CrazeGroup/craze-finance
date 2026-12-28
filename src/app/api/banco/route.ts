@@ -210,7 +210,7 @@ export async function POST(req: Request) {
         if (matched.has(m.idx) || m.iban) continue;
         const known = aliases[cardKey(m.purpose)];
         const sg = suggestions.get(m.idx);
-        if (!known || sg?.lines.some(l => l.appliesToDocNo) || (sg?.lines.length === 1 && sg.lines[0].accountNo === known.no)) continue;
+        if (!known || sg?.lines.some(l => l.appliesToDocNo || l.applies?.length) || (sg?.lines.length === 1 && sg.lines[0].accountNo === known.no)) continue;
         suggestions.set(m.idx, { documentNo: '', source: 'History', note: `${m.purpose} was posted to ${known.no} on ${known.date.split('-').reverse().join('.')}`, lines: [{ accountType: known.type as any, accountNo: known.no, accountName: '', description: m.purpose.substring(0, 100), amount: m.amount }] });
       }
     }
@@ -261,7 +261,7 @@ export async function POST(req: Request) {
           suggestions.set(m.idx, sg);
           cardDoubt.add(m.idx);
         }
-        if (sg?.lines.length === 1 && !sg.lines[0].appliesToDocNo) sg.lines[0].description = [m.purpose, m.text.split(' · ')[1]].filter(Boolean).join(' ').substring(0, 100);
+        if (sg?.lines.length === 1 && !sg.lines[0].appliesToDocNo && !sg.lines[0].applies?.length) sg.lines[0].description = [m.purpose, m.text.split(' · ')[1]].filter(Boolean).join(' ').substring(0, 100);
       }
     }
     if (isBank && amazonCompany(companyId)) await amazonPaymentNumbers(companyId, movements, matched, suggestions, history);

@@ -1,6 +1,7 @@
 import { bcFetchAll, odataUrl, type BcContext } from '@/lib/bcClient';
 import { bcRequest } from '@/lib/bcWrite';
 import * as XLSX from 'xlsx';
+import { APPLY_CUSTOMER_SERVICE, customerApplyService, entriesToApply, isMulti, markEntries, mergeApplied, splitByDocument, type EntryToApply } from '@/lib/bancoApply';
 
 // BANCO: extracto del banco en CSV (CSV-CAMT de Sparkasse…) o Excel (.xls/.xlsx: Sabadell…) → movimientos que aún no están en las Bank Account Ledger
 // Entries de la cuenta → sugerencia de líneas para el General Journal (lote con esa cuenta de banco como contrapartida).
@@ -24,9 +25,12 @@ export type LedgerEntry = {
 };
 export type AppliesType = 'Invoice' | 'Credit Memo' | 'Payment' | 'Refund';
 export type AccountType = 'G/L Account' | 'Customer' | 'Vendor' | 'Bank Account';
+// Documento que liquida una línea junto con otros: amount = su parte de la línea (pendiente − descuento)
+export type AppliedDoc = { docType: AppliesType; docNo: string; amount: number };
 export type SuggestedLine = {
   accountType: AccountType | ''; accountNo: string; accountName: string; description: string;
-  amount: number; appliesToDocType?: AppliesType; appliesToDocNo?: string;
+  // Un documento: Applies-to Doc. Type / No.; varios con una sola línea de pago: applies (Applies-to ID, bancoApply.ts)
+  amount: number; appliesToDocType?: AppliesType; appliesToDocNo?: string; applies?: AppliedDoc[];
 };
 export type Suggestion = { documentNo: string; source: string; note: string; lines: SuggestedLine[] };
 export type MovementResult = Movement & {
@@ -1435,6 +1439,8 @@ export function suggest(
   // 21.12.2026; deshace el cambio del 04.11.2026 que lo quitaba)
   for (const [idx, sug] of out) {
     const m = movements.find(x => x.idx === idx)!;
+    // Un pago que liquida varias facturas de la misma cuenta: una sola línea (petición del usuario, 28.12.2026)
+    sug.lines = mergeApplied(sug.lines, m.purpose);
     for (const l of sug.lines) {
       if (l.accountType !== 'Customer' && l.accountType !== 'Vendor') continue;
       const own = partyName.get(`${l.accountType}|${l.accountNo}`) || '';
@@ -1501,7 +1507,15 @@ async function seriesNumbers(ctx: BcContext, journal: { id: string; code: string
 
 export async function sendToBatch(ctx: BcContext, journal: { id: string; code: string }, bankNo: string, movements: SendMovement[], bankType: AccountType = 'Bank Account') {
   const base = `${ctx.apiBase}/journals(${journal.id})/journalLines`;
-  const created: { id: string; lineNumber: number; documentNumber: string; docType: string; applies?: { type: string; no: string } }[] = [];
+  const created: { id: string; lineNumber: number; documentNumber: string; docType: string; applies?: { type: string; no: string }; multi?: { line: SuggestedLine; entries: EntryToApply[] } }[] = [];
+  const warnings: string[] = [];
+  // Líneas que liquidan varios documentos: se comprueban antes de crear nada
+  const { entries: toApply, taken } = await entriesToApply(ctx, movements.flatMap(mv => mv.lines));
+  const custService = [...toApply.keys()].some(l => l.accountType === 'Customer') ? await customerApplyService(ctx) : null;
+  if (!custService && [...toApply.keys()].some(l => l.accountType === 'Customer')) {
+    movements = movements.map(mv => ({ ...mv, lines: mv.lines.flatMap(l => (isMulti(l) && l.accountType === 'Customer' ? splitByDocument(l) || [l] : [l])) }));
+    warnings.push(`Customer receipts that apply several invoices were sent as one line per invoice: to send a single line, publish page 232 "Apply Customer Entries" in BC as web service ${APPLY_CUSTOMER_SERVICE}.`);
+  }
   const nextNo = movements.some(mv => !mv.documentNo.trim()) ? await seriesNumbers(ctx, journal) : null;
   try {
     for (const mv of movements) {
@@ -1518,6 +1532,7 @@ export async function sendToBatch(ctx: BcContext, journal: { id: string; code: s
         created.push({
           id: r.id, lineNumber: r.lineNumber, documentNumber: String(r.documentNumber || ''), docType: party && refund ? 'Refund' : 'Payment',
           applies: party && l.appliesToDocNo ? { type: l.appliesToDocType || 'Invoice', no: l.appliesToDocNo } : undefined,
+          multi: toApply.has(l) ? { line: l, entries: toApply.get(l)! } : undefined,
         });
       }
     }
@@ -1527,7 +1542,6 @@ export async function sendToBatch(ctx: BcContext, journal: { id: string; code: s
     throw e;
   }
 
-  const warnings: string[] = [];
   const template = await templateName(ctx, journal.id);
   const key = (n: number) => `${ctx.odataCompanyBase}/General_Journals_Excel(Journal_Template_Name='${encodeURIComponent(q(template))}',Journal_Batch_Name='${encodeURIComponent(q(journal.code))}',Line_No=${n})`;
   for (const c of created) {
@@ -1539,6 +1553,24 @@ export async function sendToBatch(ctx: BcContext, journal: { id: string; code: s
     } catch (e: any) {
       warnings.push(`Could not set the document type or the application on the lines (${String(e?.message || e).substring(0, 160)}): check it in BC.`);
       break;
+    }
+  }
+  // Una línea que liquida varios documentos: el Applies-to ID es el nº de documento de la línea, como en BC (con sufijo si
+  // otra línea de la misma cuenta ya lo usa). Si no se puede, la línea queda sin liquidar y se avisa
+  const ids = taken;
+  for (const c of created) {
+    if (!c.multi) continue;
+    const { line, entries } = c.multi;
+    const base = c.documentNumber || `BANCO-${c.lineNumber}`;
+    let id = base;
+    for (let n = 2; ids.has(`${line.accountType}|${line.accountNo}|${id}`); n++) id = `${base}-${n}`;
+    ids.add(`${line.accountType}|${line.accountNo}|${id}`);
+    try {
+      await bcRequest('PATCH', key(c.lineNumber), ctx.token, { Applies_to_ID: id });
+      await markEntries(ctx, line.accountType as 'Customer' | 'Vendor', entries, id, custService);
+    } catch (e: any) {
+      await bcRequest('PATCH', key(c.lineNumber), ctx.token, { Applies_to_ID: '' }).catch(() => {});
+      warnings.push(`${c.documentNumber || line.accountNo}: the line was created but its ${entries.length} documents could not be marked (${String(e?.message || e).substring(0, 240)}). Apply them in BC (Apply Entries) before posting.`);
     }
   }
   if (created.some(c => !c.documentNumber)) warnings.push('Some lines have no document no.: set it in BC before posting.');

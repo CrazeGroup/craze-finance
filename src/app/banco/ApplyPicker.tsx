@@ -5,14 +5,14 @@ import { Link2, Loader2 } from 'lucide-react';
 import { useT } from '@/contexts/LanguageContext';
 
 // Movimientos abiertos del cliente / proveedor de una línea de BANCO para liquidarlos (Applies-to): uno o varios; con
-// varios la línea se divide en una por documento con su importe pendiente
-export type OpenDoc = { entryNo: number; docType: string; docNo: string; extDocNo: string; postingDate: string; dueDate: string; description: string; currency: string; remaining: number };
+// varios sigue siendo una sola línea de pago que los liquida todos (28.12.2026). Se abre con los ya elegidos marcados
+export type OpenDoc = { entryNo: number; docType: string; docNo: string; extDocNo: string; postingDate: string; dueDate: string; description: string; currency: string; remaining: number; appliesToId?: string };
 
 const fmtNum = (v: number, locale = 'es-ES') => v.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const fdate = (d: string) => (d && !d.startsWith('0001') ? d.split('-').reverse().join('.') : '');
 
 export default function ApplyPicker({ side, no, amount, applied, onApply }: {
-  side: 'Customer' | 'Vendor'; no: string; amount: number; applied?: string; onApply: (docs: OpenDoc[]) => void;
+  side: 'Customer' | 'Vendor'; no: string; amount: number; applied?: string[]; onApply: (docs: OpenDoc[]) => void;
 }) {
   const { t, tx, locale } = useT();
   const [open, setOpen] = useState(false);
@@ -24,6 +24,7 @@ export default function ApplyPicker({ side, no, amount, applied, onApply }: {
   const btn = useRef<HTMLButtonElement>(null);
   const pop = useRef<HTMLDivElement>(null);
   const loadedFor = useRef('');
+  const current = (list: OpenDoc[]) => new Set(list.filter(d => applied?.includes(d.docNo)).map(d => d.entryNo));
 
   useEffect(() => {
     if (!open) return;
@@ -36,15 +37,15 @@ export default function ApplyPicker({ side, no, amount, applied, onApply }: {
     const r = btn.current!.getBoundingClientRect();
     const up = r.bottom + 380 > window.innerHeight && r.top > 380;
     setPos({ left: Math.max(8, Math.min(r.left - 300, window.innerWidth - 620)), top: up ? r.top - 4 : r.bottom + 4, up });
-    setSel(new Set()); setQ(''); setOpen(true);
+    setSel(current(docs || [])); setQ(''); setOpen(true);
     const key = `${side}|${no}`;
     if (loadedFor.current === key && docs) return;
-    setDocs(null); setError('');
+    setDocs(null); setSel(new Set()); setError('');
     try {
       const res = await fetch(`/api/banco/open?side=${side}&no=${encodeURIComponent(no)}`);
       const d = await res.json();
       if (!res.ok) throw new Error(d.error || 'Error');
-      setDocs(d.entries); loadedFor.current = key;
+      setDocs(d.entries); setSel(current(d.entries)); loadedFor.current = key;
     } catch (e: any) { setError(e.message); }
   };
 
@@ -58,7 +59,7 @@ export default function ApplyPicker({ side, no, amount, applied, onApply }: {
     <>
       <button ref={btn} type="button" onClick={() => (open ? setOpen(false) : show())} title={t('Apply open entries of this customer / vendor')}
         className="flex items-center gap-1 text-[11px] font-semibold text-sky-700 hover:text-sky-900 whitespace-nowrap">
-        <Link2 size={12} /> {applied ? t('Change') : t('Apply…')}
+        <Link2 size={12} /> {applied?.length ? t('Change') : t('Apply…')}
       </button>
       {open && (
         <div ref={pop} style={{ left: pos.left, top: pos.top, transform: pos.up ? 'translateY(-100%)' : undefined }}
@@ -85,7 +86,8 @@ export default function ApplyPicker({ side, no, amount, applied, onApply }: {
                     <tr key={d.entryNo} onClick={() => toggle(d.entryNo)}
                       className={`cursor-pointer border-t border-gray-100 ${sel.has(d.entryNo) ? 'bg-sky-50' : 'hover:bg-gray-50'} ${Math.round(d.remaining * 100) === Math.round(amount * 100) ? 'font-semibold' : ''}`}>
                       <td className="px-1.5 py-1"><input type="checkbox" readOnly checked={sel.has(d.entryNo)} /></td>
-                      <td className="px-1.5" title={d.description}>{d.docNo}<span className="text-gray-400"> · {tx(d.docType)}</span></td>
+                      <td className="px-1.5" title={d.description}>{d.docNo}<span className="text-gray-400"> · {tx(d.docType)}</span>
+                        {d.appliesToId && <span title={t('Already being applied by another journal line in BC')} className="ml-1 text-[10px] bg-amber-50 text-amber-700 rounded px-1">{d.appliesToId}</span>}</td>
                       <td className="px-1.5 truncate max-w-[120px]" title={d.extDocNo}>{d.extDocNo}</td>
                       <td className="px-1.5">{fdate(d.postingDate)}</td>
                       <td className="px-1.5">{fdate(d.dueDate)}</td>

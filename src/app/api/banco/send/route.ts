@@ -28,6 +28,9 @@ export async function POST(req: Request) {
       if (bad) return NextResponse.json({ error: `A line of ${m.date} is missing the account or the amount (${bad.description || 'no description'}).` }, { status: 400 });
     }
 
+    if (body.movements.some(m => m.lines.some(l => l.applies && (!Array.isArray(l.applies) || l.applies.some(d => !d?.docNo || !Number.isFinite(d.amount))))))
+      return NextResponse.json({ error: 'A line has an invalid list of documents to apply.' }, { status: 400 });
+
     const ctx = await getBcContext(companyId);
     const journal = await journalByCode(ctx, body.journalCode);
     // Contrapartida: la cuenta de banco, o la cuenta contable de la tarjeta (lote C.C.ASCHEN → 4600998)

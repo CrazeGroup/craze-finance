@@ -6,7 +6,7 @@ import { companyLabel, useCompany } from '@/contexts/CompanyContext';
 import { useT } from '@/contexts/LanguageContext';
 import FeedbackButton, { sendFeedback, type FeedbackIssue } from '@/components/FeedbackButton';
 import ApplyPicker from './ApplyPicker';
-import type { AccountType, AppliesType, MovementResult, SuggestedLine } from '@/lib/banco';
+import type { AccountType, AppliedDoc, AppliesType, MovementResult, SuggestedLine } from '@/lib/banco';
 
 // BANCO: sube el extracto del banco (CSV o Excel), cuadra los movimientos con las Bank Account Ledger Entries de la cuenta elegida
 // y sugiere las líneas del General Journal de los que faltan, para enviarlas al lote del banco (p. ej. SPARKASSE).
@@ -23,7 +23,13 @@ const fmtNum = (v: number, locale = 'es-ES') => v.toLocaleString(locale, { minim
 const fdate = (d: string) => d.split('-').reverse().join('.');
 const cents = (v: number) => Math.round(v * 100);
 // Feedback: la línea propuesta y la enviada, para ver qué se ha corregido
-const lineText = (l: SuggestedLine) => `${l.accountType || '—'} ${l.accountNo || '—'}${l.appliesToDocNo ? ` appl. ${l.appliesToDocNo}` : ''} ${fmtNum(l.amount)}`;
+const appliedNos = (l: SuggestedLine) => l.applies?.map(a => a.docNo) || (l.appliesToDocNo ? [l.appliesToDocNo] : []);
+const lineText = (l: SuggestedLine) => `${l.accountType || '—'} ${l.accountNo || '—'}${appliedNos(l).length ? ` appl. ${appliedNos(l).join(', ')}` : ''} ${fmtNum(l.amount)}`;
+// Documentos que liquida la línea: ninguno, uno (Applies-to Doc. No.) o varios con una sola línea (applies)
+const setApplied = (docs: AppliedDoc[]): Partial<SuggestedLine> => ({
+  applies: docs.length > 1 ? docs : undefined,
+  appliesToDocType: docs.length === 1 ? docs[0].docType : undefined, appliesToDocNo: docs.length === 1 ? docs[0].docNo : undefined,
+});
 const rowChange = (r: Row) => {
   const proposed = (r.suggestion?.lines || []).filter(l => l.accountNo);
   if (!proposed.length) return null;
@@ -48,8 +54,8 @@ function bancoIssues(t: Tr, r: Row, names: Record<string, string>): FeedbackIssu
   const changed = proposed.length > 0 && proposed.map(acc).join('+') !== r.lines.map(acc).join('+');
   if (proposed.length) for (const l of proposed) out.push({ label: t('Wrong account: {account}', { account: acc(l) }), checked: changed });
   else out.push({ label: t('No proposal: it should have found the account'), checked: r.lines.some(l => l.accountNo) });
-  const applied = proposed.filter(l => l.appliesToDocNo);
-  if (applied.length) out.push({ label: t('Wrong invoice applied: {doc}', { doc: applied.map(l => l.appliesToDocNo).join(', ') }), checked: !r.lines.some(l => l.appliesToDocNo) });
+  const applied = proposed.filter(l => appliedNos(l).length);
+  if (applied.length) out.push({ label: t('Wrong invoice applied: {doc}', { doc: applied.flatMap(appliedNos).join(', ') }), checked: applied.flatMap(appliedNos).join() !== r.lines.flatMap(appliedNos).join() });
   else if (proposed.some(l => l.accountType === 'Vendor' || l.accountType === 'Customer') || r.lines.some(l => l.accountType === 'Vendor' || l.accountType === 'Customer')) out.push({ label: t('It should be applied to an open invoice') });
   if (proposed.length > 1 || r.lines.length > 1) out.push({ label: t('Wrong split between the lines'), checked: proposed.length !== r.lines.length });
   if (r.suggestion?.note && /Already posted\?/.test(r.suggestion.note)) {
@@ -394,8 +400,7 @@ export default function BancoPage() {
                           <LinesEditor row={r} bankNo={bankNo} file={file} input={input} names={names} lists={accountLists} setLine={(i, p) => setLine(r.idx, i, p)}
                             setDoc={v => update(r.idx, x => ({ ...x, documentNo: v }))}
                             addLine={() => update(r.idx, x => ({ ...x, lines: [...x.lines, { accountType: x.lines[0]?.accountType || '', accountNo: x.lines[0]?.accountNo || '', accountName: '', description: x.lines[0]?.description || '', amount: Math.round((x.amount - x.lines.reduce((t, l) => t + l.amount, 0)) * 100) / 100 }] }))}
-                            removeLine={i => update(r.idx, x => ({ ...x, lines: x.lines.filter((_, j) => j !== i) }))}
-                            replaceLine={(i, ls) => update(r.idx, x => ({ ...x, lines: [...x.lines.slice(0, i), ...ls, ...x.lines.slice(i + 1)] }))} />
+                            removeLine={i => update(r.idx, x => ({ ...x, lines: x.lines.filter((_, j) => j !== i) }))} />
                         )}
                       </td>
                     </tr>
@@ -436,9 +441,9 @@ function withParty(l: SuggestedLine, no: string, names: Record<string, string>) 
   return `${name} ${rest}`.trim().substring(0, 100);
 }
 
-function LinesEditor({ row, bankNo, file, input, names, lists, setLine, setDoc, addLine, removeLine, replaceLine }: {
+function LinesEditor({ row, bankNo, file, input, names, lists, setLine, setDoc, addLine, removeLine }: {
   row: Row; bankNo: string; file: File | null; input: string; names: Record<string, string>; lists: Record<string, [string, string][]>; setLine: (i: number, patch: Partial<SuggestedLine>) => void; setDoc: (v: string) => void;
-  addLine: () => void; removeLine: (i: number) => void; replaceLine: (i: number, lines: SuggestedLine[]) => void;
+  addLine: () => void; removeLine: (i: number) => void;
 }) {
   const { t, tx, locale } = useT();
   const fmt = (v: number) => fmtNum(v, locale);
@@ -447,12 +452,13 @@ function LinesEditor({ row, bankNo, file, input, names, lists, setLine, setDoc, 
   return (
     <div className="space-y-1.5 min-w-[560px]">
       {row.lines.map((l, i) => (
-        <div key={i} className="flex items-center gap-1.5">
-          <select value={l.accountType} onChange={e => setLine(i, { accountType: e.target.value as AccountType })} className={`${input} w-28 ${!l.accountType ? 'border-red-300' : ''}`}>
+        <div key={i}>
+          <div className="flex items-center gap-1.5">
+          <select value={l.accountType} onChange={e => setLine(i, { accountType: e.target.value as AccountType, ...setApplied([]) })} className={`${input} w-28 ${!l.accountType ? 'border-red-300' : ''}`}>
             <option value="">—</option>
             {TYPES.map(o => <option key={o.value} value={o.value}>{t(o.label)}</option>)}
           </select>
-          <AccountPicker value={l.accountNo} options={lists[l.accountType] || []} onChange={no => setLine(i, { accountNo: no, accountName: '', description: withParty(l, no, names) })}
+          <AccountPicker value={l.accountNo} options={lists[l.accountType] || []} onChange={no => setLine(i, { accountNo: no, accountName: '', ...(no.trim() !== l.accountNo.trim() ? setApplied([]) : {}), description: withParty(l, no, names) })}
             className={`${input} w-32 ${!l.accountNo.trim() ? 'border-red-300' : ''}`} />
           {(() => {
             const key = `${l.accountType}|${l.accountNo.trim()}`;
@@ -471,18 +477,38 @@ function LinesEditor({ row, bankNo, file, input, names, lists, setLine, setDoc, 
               className="w-28 text-right text-gray-500 border border-dashed border-gray-300 rounded px-1.5 py-1 hover:border-gray-500 hover:text-gray-800">{fmt(l.amount)}</button>
           )}
           {(l.accountType === 'Customer' || l.accountType === 'Vendor') && !!l.accountNo.trim() && (
-            <ApplyPicker side={l.accountType} no={l.accountNo.trim()} amount={l.amount} applied={l.appliesToDocNo}
-              onApply={docs => replaceLine(i, docs.map(d => ({
-                ...l, appliesToDocType: appliesType(d.docType), appliesToDocNo: d.docNo,
-                description: `${(names[`${l.accountType}|${l.accountNo.trim()}`] || l.accountName || l.description).replace(/\s+\S*\d\S*$/, '')} ${d.docNo}`.trim().substring(0, 100),
-                amount: docs.length === 1 && row.lines.length === 1 ? l.amount : Math.round(d.remaining * 100) / 100,
-              })))} />
+            <ApplyPicker side={l.accountType} no={l.accountNo.trim()} amount={l.amount} applied={appliedNos(l)}
+              onApply={docs => {
+                const party = (names[`${l.accountType}|${l.accountNo.trim()}`] || l.accountName || l.description).replace(/\s+\S*\d\S*$/, '');
+                const applied = docs.map((d): AppliedDoc => ({ docType: appliesType(d.docType), docNo: d.docNo, amount: Math.round(d.remaining * 100) / 100 }));
+                // Una sola línea aunque sean varios documentos; la única línea lleva siempre el importe del movimiento
+                setLine(i, {
+                  ...setApplied(applied),
+                  ...(docs.length === 1 ? { description: `${party} ${docs[0].docNo}`.trim().substring(0, 100) } : {}),
+                  amount: row.lines.length === 1 ? l.amount : Math.round(applied.reduce((s, d) => s + d.amount, 0) * 100) / 100,
+                });
+              }} />
           )}
           {l.appliesToDocNo && (
-            <button onClick={() => setLine(i, { appliesToDocNo: undefined, appliesToDocType: undefined })} title={t('Remove the application')}
+            <button onClick={() => setLine(i, setApplied([]))} title={t('Remove the application')}
               className="text-[11px] bg-sky-50 text-sky-700 border border-sky-200 rounded px-1.5 py-0.5 whitespace-nowrap hover:line-through">{t('appl. {doc}', { doc: l.appliesToDocNo })}</button>
           )}
           {row.lines.length > 1 && <button onClick={() => removeLine(i)} className="text-gray-400 hover:text-red-600"><Trash2 size={14} /></button>}
+          </div>
+          {!!l.applies?.length && (
+            <div className="flex flex-wrap items-center gap-1 mt-1 text-[11px]">
+              <span className="text-gray-500">{t('One payment line applying {n} documents:', { n: l.applies.length })}</span>
+              {l.applies.map(d => (
+                <button key={`${d.docType}|${d.docNo}`} type="button" title={t('Remove the application')}
+                  onClick={() => setLine(i, setApplied(l.applies!.filter(x => x !== d)))}
+                  className="bg-sky-50 text-sky-700 border border-sky-200 rounded px-1.5 py-0.5 whitespace-nowrap hover:line-through">{d.docNo} · {fmt(d.amount)}</button>
+              ))}
+              {(() => {
+                const rest = l.amount - l.applies.reduce((s, d) => s + d.amount, 0);
+                return cents(rest) !== 0 && <span className="text-amber-700 font-semibold">{t('difference {d}', { d: fmt(rest) })}</span>;
+              })()}
+            </div>
+          )}
         </div>
       ))}
       <div className="flex flex-wrap items-center gap-2 text-xs">
