@@ -42,6 +42,10 @@ async function renderPage(pdf: Pdf, p: number) {
 // 55–85 derechos, feedback 17.12.2026). Con confianza baja se prueba la página girada 180° (y, si sigue baja, 90° y
 // 270°) y se queda la lectura más fiable
 const LOW_CONFIDENCE = 60;
+// Una captura de lado puede dar letras sueltas con confianza 69 (Canva, girada 90°: "g (+) (+) 2 [=] o"; derecha, 93): además
+// de la confianza, la lectura tiene que tener palabras (feedback 24.12.2026)
+const readable = (t: string) => { const w = t.split(/\s+/).filter(Boolean); return w.length > 0 && w.filter(x => /[\p{L}\d]{3,}/u.test(x)).length / w.length >= 0.3; };
+const quality = (d: { text: string; confidence: number }) => d.confidence - (readable(d.text) ? 0 : 50);
 function rotated(src: HTMLCanvasElement, deg: 90 | 180 | 270) {
   const c = document.createElement('canvas');
   const side = deg !== 180;
@@ -58,9 +62,9 @@ async function readPage(w: Worker, pdf: Pdf, p: number) {
   const canvas = await renderPage(pdf, p);
   let best = (await w.recognize(canvas)).data;
   for (const deg of [180, 90, 270] as const) {
-    if (best.confidence >= LOW_CONFIDENCE) break;
+    if (quality(best) >= LOW_CONFIDENCE) break;
     const r = (await w.recognize(rotated(canvas, deg))).data;
-    if (r.confidence > best.confidence) best = r;
+    if (quality(r) > quality(best)) best = r;
   }
   canvas.width = canvas.height = 0;
   return best.text;

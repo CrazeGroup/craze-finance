@@ -43,6 +43,8 @@ export type MovementResult = Movement & {
 };
 export type OpenEntry = { side: 'Customer' | 'Vendor'; no: string; name: string; docType: string; docNo: string; extDocNo: string; remaining: number;
   description?: string;
+  // Partida en otra divisa: lo pendiente en la moneda de la empresa (al cambio de la factura)
+  currency?: string; remainingLCY?: number;
   // Descuento por pronto pago aún posible y hasta cuándo (Pmt. Disc. Tolerance Date, si no Pmt. Discount Date)
   pmtDisc?: number; pmtDiscDate?: string };
 export type Party = { side: 'Customer' | 'Vendor'; no: string; name: string };
@@ -521,9 +523,11 @@ export function balanceCutoff(movements: Movement[], history: LedgerEntry[], ope
 }
 
 export async function openEntries(ctx: BcContext): Promise<OpenEntry[]> {
+  const foreign = (r: any) => (r.currencyCode && Number(r.amount)
+    ? { currency: String(r.currencyCode), remainingLCY: r2((Number(r.remainingAmount) || 0) * Number(r.amountLCY) / Number(r.amount)) } : {});
   const [cust, vend] = await Promise.all([
     bcFetchAll(odataUrl(`${ctx.customApiBase}/custLedgerEntries`, { $filter: 'open eq true', $select: 'customerNo,customerName,documentType,documentNo,externalDocumentNo,description,remainingAmount,remainingPmtDiscPossible,pmtDiscountDate,pmtDiscToleranceDate' }), ctx.token),
-    bcFetchAll(odataUrl(`${ctx.customApiBase}/vendorLedgerEntries`, { $filter: 'open eq true', $select: 'vendorNo,vendorName,documentType,documentNo,externalDocumentNo,description,remainingAmount,remainingPmtDiscPossible,pmtDiscountDate,pmtDiscToleranceDate' }), ctx.token),
+    bcFetchAll(odataUrl(`${ctx.customApiBase}/vendorLedgerEntries`, { $filter: 'open eq true', $select: 'vendorNo,vendorName,documentType,documentNo,externalDocumentNo,description,currencyCode,amount,amountLCY,remainingAmount,remainingPmtDiscPossible,pmtDiscountDate,pmtDiscToleranceDate' }), ctx.token),
   ]);
   const docType = (t: string) => String(t || '').replace(/_x0020_/g, ' ');
   const realDate = (d: any) => (d && !String(d).startsWith('0001') ? String(d).slice(0, 10) : '');
@@ -534,7 +538,7 @@ export async function openEntries(ctx: BcContext): Promise<OpenEntry[]> {
   };
   return [
     ...cust.map((r: any) => ({ side: 'Customer' as const, no: r.customerNo, name: r.customerName, description: String(r.description || ''), docType: docType(r.documentType), docNo: String(r.documentNo || ''), extDocNo: String(r.externalDocumentNo || ''), remaining: Number(r.remainingAmount) || 0, ...disc(r) })),
-    ...vend.map((r: any) => ({ side: 'Vendor' as const, no: r.vendorNo, name: r.vendorName, description: String(r.description || ''), docType: docType(r.documentType), docNo: String(r.documentNo || ''), extDocNo: String(r.externalDocumentNo || ''), remaining: Number(r.remainingAmount) || 0, ...disc(r) })),
+    ...vend.map((r: any) => ({ side: 'Vendor' as const, no: r.vendorNo, name: r.vendorName, description: String(r.description || ''), docType: docType(r.documentType), docNo: String(r.documentNo || ''), extDocNo: String(r.externalDocumentNo || ''), remaining: Number(r.remainingAmount) || 0, ...foreign(r), ...disc(r) })),
   ];
 }
 
@@ -1215,6 +1219,24 @@ function applyWithinAccount(m: Movement, side: 'Customer' | 'Vendor', no: string
   return refs ? { lines: null, note: `The description cites ${Array.from(new Set(refs)).join(', ')}, with nothing outstanding on this account` } : null;
 }
 
+// Pago con el nombre del proveedor en el concepto, también pegado ("COMPRA TARJ. … ELEVENLABS.IO-NEW YORK" = Eleven Labs
+// Inc.), y una factura suya abierta por ese importe; en otra divisa (11 USD = 10,30 €, cargo de 10,71 € con el cambio de la
+// tarjeta), hasta un 5 % de diferencia. Solo si es un único proveedor (feedback 24.12.2026: salía VE-00078 por un tiket
+// de CONSUM)
+const FX_TOLERANCE = 0.05;
+function namedInvoice(m: Movement, open: OpenEntry[]) {
+  if (m.amount >= 0) return null;
+  const text = normName(`${m.name} ${m.purpose}`).replace(/ /g, '');
+  const diff = (o: OpenEntry) => Math.abs((o.remainingLCY ?? o.remaining) - m.amount);
+  const hits = open.filter(o => {
+    if (o.side !== 'Vendor' || !/invoice/i.test(o.docType) || !(o.remaining < 0)) return false;
+    const name = normName(o.name).replace(/ /g, '');
+    if (name.length < 8 || !text.includes(name)) return false;
+    return o.remainingLCY != null ? diff(o) <= Math.abs(m.amount) * FX_TOLERANCE : cents(o.remaining) === cents(m.amount);
+  }).sort((a, b) => diff(a) - diff(b));
+  return new Set(hits.map(o => o.no)).size === 1 ? hits[0] : null;
+}
+
 function matchParty(m: Movement, parties: Party[]) {
   const name = normName(m.name);
   if (name.length < 3) return null;
@@ -1313,6 +1335,14 @@ export function suggest(
     if (back) {
       const applied = withApply(line(back.balType, back.balNo, back.via || back.description));
       out.set(m.idx, { documentNo, source: 'History', note: [`Returned payment: the ${back.date.split('-').reverse().join('.')} payment of the same amount "${back.description.substring(0, 40)}"`, applied.note].filter(Boolean).join(' · '), lines: applied.lines });
+      continue;
+    }
+
+    const named = namedInvoice(m, open);
+    if (named) {
+      const fx = named.remainingLCY != null ? ` (${r2(-named.remaining).toFixed(2)} ${named.currency} = ${r2(-named.remainingLCY).toFixed(2)} at the invoice rate)` : '';
+      out.set(m.idx, { documentNo, source: 'Invoice', note: `${named.name} is named in the statement and ${named.docNo} is open for this amount${fx}`,
+        lines: [{ ...line('Vendor', named.no, `${named.name} ${named.docNo}`), accountName: named.name, appliesToDocType: docType(named.docType), appliesToDocNo: named.docNo }] });
       continue;
     }
 

@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { getDocumentProxy, extractText } from 'unpdf';
 import { bcFetchAll, BcContext, odataUrl } from '@/lib/bcClient';
 import { wolffstoreRules } from '@/lib/ocrWolffstore';
-import { expenseReportRules, expenseZone } from '@/lib/ocrExpenses';
+import { expenseReportRules, expenseZone, isExpenseReport } from '@/lib/ocrExpenses';
 import { attachFile, bcRequest } from '@/lib/bcWrite';
 import { cached, readSetting, writeSetting, HOUR } from '@/lib/reporting/cache';
 import { companyCurrency } from '@/lib/royalties';
@@ -179,7 +179,7 @@ async function freshVendors<T>(ctx: BcContext, pick: (vendors: VendorRow[]) => T
 }
 
 // Palabras que no distinguen a un proveedor
-const STOP = new Set(['gmbh', 'co', 'kg', 'ltd', 'limited', 'llc', 'inc', 'sl', 'slu', 'sa', 'sas', 'sarl', 'srl', 'ag', 'se', 'bv', 'nv', 'ab', 'oy', 'as',
+const STOP = new Set(['gmbh', 'aktiengesellschaft', 'co', 'kg', 'ltd', 'limited', 'llc', 'inc', 'sl', 'slu', 'sa', 'sas', 'sarl', 'srl', 'ag', 'se', 'bv', 'nv', 'ab', 'oy', 'as',
   'the', 'and', 'und', 'de', 'del', 'la', 'el', 'les', 'der', 'die', 'das', 'en', 'et', 'of', 'for', 'mbh', 'ohg', 'ug', 'plc', 'spa',
   'eur', 'usd', 'gbp', 'chf', 'cny', 'rmb', 'sepa', 'lastschrift', 'credit', 'card', 'paypal', 'kreditkarte', 'craze', 'eg', 'ev', 'ek']);
 // Palabras de nombre que solas no identifican: "deutsche Umsatzsteuer" en la factura de Spielwarenmesse eG daba Deutsche
@@ -210,7 +210,7 @@ function withoutPassenger(t: string) {
   // La línea con la etiqueta y, si la etiqueta va al principio sin valor detrás (el valor va delante), la anterior
   return lines.filter((l, i) => !PASSENGER.test(l) && !(ATTENTION.test(l) && /^\s*craze\b/i.test(lines[i + 1] || '')) && !(i + 1 < lines.length && /^\s*(travel data for|reisedaten)/i.test(lines[i + 1]) && !/[:]\s*\S/.test(lines[i + 1]))).join('\n');
 }
-const PAY_LINE = /\b(IBAN|BIC|SWIFT|BLZ|Bankverbindung|Kontonummer|Konto-?Nr)\b/i;
+const PAY_LINE = /\bBank ?:|\b(IBAN|BIC|SWIFT|BLZ|Bankverbindung|Kontonummer|Konto-?Nr)\b/i;
 type Hints = Record<string, string | null>;
 const hintsKey = (company: string) => `ocr:hints:${company}`;
 // NIF de las sociedades del grupo (companyInformation de cada una, 15.12.2026): salen en los PDF como destinatario y nunca
@@ -268,7 +268,7 @@ export async function matchVendors(ctx: BcContext, text: string, ids: string[], 
     if (hit.length && hit.some(w => w.length >= 4 && !WEAK_NAME.has(w))) {
       // Más palabras coincidentes = nombre más concreto ("Amazon EU SARL, Niederlassung Deutschland" frente a "Amazon EU SARL")
       score += 3 * hit.length / nw.length + 0.5 * (hit.length - 1);
-      const full = norm(v.name.replace(/\([^)]*\)/g, ' ')).replace(/[^a-z0-9]+/g, ' ').trim();
+      const full = norm(v.name.replace(/\([^)]*\)/g, ' ')).replace(/\baktiengesellschaft\b/g, 'ag').replace(/[^a-z0-9]+/g, ' ').trim();
       if (full.split(' ').length > 1 && (bank ? payFlat : flat).includes(full)) score += 1;
       reasons.push(`name (${hit.length}/${nw.length} words)`);
     }
@@ -286,7 +286,10 @@ export async function matchVendors(ctx: BcContext, text: string, ids: string[], 
   // Dos proveedores con el mismo nombre: el que casi no tiene facturas en el último año cede ante el que se usa (M+F Spedition en
   // Craze UK: 7300325, replicado de CRAZE GmbH y sin uso desde 2025, frente a VE-00192, el de todas las facturas de 2026)
   for (const c of out) {
-    const twin = out.find(o => o !== c && o.invoices >= 5 && c.invoices * 5 < o.invoices && nameKey(o.name) === nameKey(c.name));
+    const twin = out.find(o => o !== c && o.invoices >= 5 && c.invoices * 5 < o.invoices && (nameKey(o.name) === nameKey(c.name)
+      // (la misma razón social con otra forma jurídica escrita: "Deutsche Lufthansa AG" sin facturas en Iberia y "Deutsche
+      // Lufthansa Aktiengesellschaft", la que se usa; feedback 24.12.2026. No si el PDF lleva el NIF de este)
+      || (nameWords(o.name).join(' ') === nameWords(c.name).join(' ') && nameWords(c.name).length > 1 && !c.reasons.some(r => /^(VAT \w|recognised)/.test(r) && !r.startsWith('VAT in BC')))));
     if (twin) { c.score = Math.round((c.score - 3) * 100) / 100; c.reasons.push(`${c.invoices} invoices in the last year; ${twin.number} has the same name and is the one in use (${twin.invoices})`); }
   }
   return out.sort((a, b) => b.score - a.score || b.invoices - a.invoices).slice(0, 8);
@@ -959,7 +962,10 @@ export function propose(text: string, history: HistoryInvoice[], examples: Examp
   // factura con IVA 21 SERVICIOS en vez de las de IVA TICKET, feedback 15.12.2026)
   const closest = byItem ? scored.find(x => x.e.number === byItem.number) ?? null
     : scored.reduce<{ e: Example; s: number } | null>((a, b) => (!a || b.s > a.s + 0.02 ? b : a), null);
-  const best = closest && (byItem || closest.s >= 0.1) ? closest : null;
+  // Escaneo: si la última factura del proveedor tampoco tiene texto (otra captura, sin PDF que comparar), un PDF antiguo poco
+  // parecido no le gana (Canva: 34 % con una de octubre en AA-00044, y las últimas van en AA-00058; feedback 24.12.2026)
+  const newestUnread = ocr && !byItem && !examples.some(e => e.number === history[0].number) && !!closest && closest.s < 0.5;
+  const best = closest && !newestUnread && (byItem || closest.s >= 0.1) ? closest : null;
   // Sin PDF parecido, la más reciente (sin facturas de acuerdo si noAgreements: las de un artículo de los ejemplos de acuerdo)
   const agreementItems = new Set(examples.map(e => ownItem(history.find(h => h.number === e.number), flat(e.text))).filter(Boolean));
   const newest = noAgreements ? history.find(h => !h.lines.some(l => agreementItems.has(l.number))) : history[0];
@@ -1206,11 +1212,38 @@ function ticketVatRule(s: OcrSuggestion, text: string) {
   s.net = s.total; s.vat = 0;
 }
 
+// METRO International AG (MIAG): el aviso "Remittance advice" es la factura de su comisión, no del cobro. El importe es el de
+// su propia línea del resumen ("METRO International AG -15.87"), no el de los clientes ("SPAR-ZENTRALEN 1,587.27", que se
+// proponía; feedback 24.12.2026). Comprobado en 13 facturas registradas; sin esa línea (06987) sigue el modelo
+export function metroRules(s: OcrSuggestion, text: string, vendorName: string) {
+  if (!/metro international/i.test(vendorName)) return;
+  const m = text.match(/^\s*METRO International AG\s+(-?)([\d,]+\.\d{2})\s*$/m);
+  const line = s.lines.find(l => l.lineType !== 'Comment');
+  if (!m || !line) return;
+  const fee = parseFloat(m[2].replace(/,/g, ''));
+  s.lines = [{ ...line, quantity: 1, unitCost: fee }];
+  s.net = s.total = fee; s.vat = 0;
+}
+
+// Billetes de Lufthansa / Swiss: fecha de registro = la del último vuelo (la fecha justo antes de "Date / Datum"; la del modelo cogía
+// el primero), como en todos los registrados; y el transporte internacional exento (§ 26 (3) UStG) va en EXENTO donde
+// existe ese grupo (Iberia), no en IVA 21 SERVICIOS (feedback 23–24.12.2026)
+const AIR_MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+export function airTicketRules(s: OcrSuggestion, text: string, vendorName: string, rates: Record<string, number>) {
+  if (!/lufthansa|swiss inter/i.test(vendorName)) return;
+  const flights = [...text.matchAll(/\b(\d{2})([A-Z]{3})(\d{2})\s+Date ?\/ ?Datum\b/g)].filter(m => AIR_MONTHS.includes(m[2]))
+    .map(m => `20${m[3]}-${String(AIR_MONTHS.indexOf(m[2]) + 1).padStart(2, '0')}-${m[1]}`).sort();
+  if (flights.length) s.postingDate = flights[flights.length - 1];
+  if (rates.EXENTO === 0 && /GRENZUEBERSCHREITENDE BEFOERDERUNG[\s\S]{0,80}26 ?\(3\)/i.test(text)) {
+    for (const l of s.lines) if (l.lineType !== 'Comment') l.taxCode = 'EXENTO';
+  }
+}
+
 // Fecha de una Spesenabrechnung: la de su entrega, como se registran las del empleado (fecha de factura = registro =
 // vencimiento = el día que llega, no la del último gasto; feedback de Ramon 22.12.2026, "DEZEMBER 2026" enviada el
-// 22.12 con gastos hasta el 18.12): "Datum der Freigabe" si está rellena, si no la fecha del nombre del archivo
-// ("22122026_… Spesenabrechnung.pdf"), si no hoy; nunca antes de la última fila
-export function expenseReportDate(text: string, fileName: string, lastDate: string, today = new Date().toISOString().slice(0, 10)) {
+// 22.12 con gastos hasta el 18.12): la fecha del nombre del archivo ("22122026_… Spesenabrechnung.pdf"), si no hoy; nunca
+// antes de la última fila. La fecha de aprobación no cuenta (una aprobada el 21.12 se registró el 24.12)
+export function expenseReportDate(fileName: string, lastDate: string, today = new Date().toISOString().slice(0, 10)) {
   const valid = (y: number, m: number, d: number) => {
     if (y < 100) y += 2000;
     const iso = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
@@ -1218,20 +1251,19 @@ export function expenseReportDate(text: string, fileName: string, lastDate: stri
     return m >= 1 && m <= 12 && d >= 1 && d <= 31 && !isNaN(t) && new Date(t).getUTCDate() === d
       && Math.abs(t - Date.parse(today)) <= 120 * 86400000 ? iso : '';
   };
-  const fr = text.match(/Datum der Freigabe\D{0,40}?(\d{1,2})\s*[.\/]\s*(\d{1,2})\s*[.\/]\s*(\d{2,4})/i);
   const base = fileName.replace(/^.*[\/]/, '');
   const dmy = base.match(/(?<!\d)(\d{2})(\d{2})(20\d{2})(?!\d)/);
   const ymd = base.match(/(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)/);
-  const date = (fr && valid(+fr[3], +fr[2], +fr[1])) || (dmy && valid(+dmy[3], +dmy[2], +dmy[1])) || (ymd && valid(+ymd[1], +ymd[2], +ymd[3])) || today;
+  const date = (dmy && valid(+dmy[3], +dmy[2], +dmy[1])) || (ymd && valid(+ymd[1], +ymd[2], +ymd[3])) || today;
   return lastDate && date < lastDate ? lastDate : date;
 }
 
-function expenseRuleFields(s: OcrSuggestion, h: { help: FieldHelp; values: { invoiceNo: string; invoiceDate: string } }, text: string, fileName: string) {
+function expenseRuleFields(s: OcrSuggestion, h: { help: FieldHelp; values: { invoiceNo: string; invoiceDate: string } }, fileName: string) {
   // (los valores de la regla se guardaron antes de que fieldHelpFor los sustituyera)
   const r = s as OcrSuggestion & { expense?: { invoiceNo: string; invoiceDate: string } };
   if (!r.expense) return;
   if (r.expense.invoiceNo) { s.invoiceNo = h.values.invoiceNo = r.expense.invoiceNo; delete h.help.invoiceNo; }
-  r.expense.invoiceDate = expenseReportDate(text, fileName, r.expense.invoiceDate);
+  r.expense.invoiceDate = expenseReportDate(fileName, r.expense.invoiceDate);
   s.invoiceDate = s.postingDate = s.dueDate = h.values.invoiceDate = r.expense.invoiceDate; delete h.help.invoiceDate;
   s.source = { invoiceNo: r.expense.invoiceNo ? 'rule' : s.source?.invoiceNo || 'guess', invoiceDate: r.expense.invoiceDate ? 'rule' : s.source?.invoiceDate || 'guess' };
   delete r.expense;
@@ -1696,7 +1728,8 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
   // desconocido: eso es una factura de un proveedor por dar de alta
   // (un NIF desconocido en un ticket no lo impide: todos los tickets españoles llevan el NIF del comercio, Correos)
   const ticketDoc = /simplificada|\bticket\b|\btiquet\b|total compra/i.test(text);
-  const ticketsVendor = !vendorNo && text && (!unknownVat || ticketDoc) ? TICKETS_VENDOR[ctx.companyName] : undefined;
+  // (ni en una nota de gastos: el proveedor es el empleado, aunque no tenga facturas; feedback 24.12.2026)
+  const ticketsVendor = !vendorNo && text && !isExpenseReport(text) && (!unknownVat || ticketDoc) ? TICKETS_VENDOR[ctx.companyName] : undefined;
   let ticketFallback = false;
   // También cuando el nombre coincide entero pero sin ningún identificador y el proveedor casi no factura (< 3 facturas en
   // el último año): solo van a su propio proveedor los emisores claros o que se repiten (regla del usuario 10.12.2026)
@@ -1781,7 +1814,21 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
   if (suggestion && vendor && text) ticketTotalRule(suggestion, text, vendor.name, history, rates, warnings);
   if (suggestion && vendor && text) await sparkasseLoanRules(ctx, suggestion, text, vendor.name, history, warnings);
   if (suggestion && vendor && text) wolffstoreRules(suggestion, text, vendor.name, warnings);
-  const expenseDoc = !!suggestion && !!vendor && !!text && expenseReportRules(suggestion, text, history, warnings);
+  if (suggestion && vendor && text) { metroRules(suggestion, text, vendor.name); airTicketRules(suggestion, text, vendor.name, rates); }
+  const isExpense = !!suggestion && !!vendor && !!text && isExpenseReport(text);
+  const expenseDoc = isExpense && expenseReportRules(suggestion!, text, history, warnings, {
+    services: history.length < 3 ? await serviceItems(ctx).catch(() => []) : [],
+    zeroTax: ['IVA TICKET', 'OHNE MWST'].find(k => rates[k] === 0) || Object.keys(rates).find(k => rates[k] === 0),
+    exempt: rates.EXENTO === 0,
+  });
+  if (expenseDoc) {
+    // (lo que avisó la propuesta genérica ya no vale: los importes salen de las filas)
+    for (const w of ['No totals found in the PDF', 'This vendor has no posted invoices']) {
+      const i = warnings.findIndex(x => x.startsWith(w));
+      if (i >= 0) warnings.splice(i, 1);
+    }
+    suggestion!.generic = undefined;
+  } else if (isExpense) warnings.push('Expense report whose summary table could not be read: the lines below are not reliable, enter one line per row of the summary.');
   if (suggestion?.documentType === 'credit_note') warnings.push('This is a credit note: it will be created as a Purchase Credit Memo (change the document type if it is an invoice).');
   // La divisa del PDF manda aunque el proveedor no tenga facturas en ella (Uber en Macao: MOP; el modelo puede estar en
   // CHF); la local va vacía al crearla. Se avisa si no existe en BC
@@ -1806,7 +1853,7 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
       if (ocr && suggestion.invoiceNo) suggestion.invoiceNo = ocrFitShape(suggestion.invoiceNo, history.map(x => x.vendorInvoiceNumber));
       if (vendor) { ticketRules(suggestion, text, vendor.name, h); dbCreditRules(suggestion, text, vendor.name, h); }
       // Spesenabrechnung: nº = "<MES> <AÑO>" de la cabecera y fecha = la de entrega (expenseReportDate), sin dudas
-      if (expenseDoc) expenseRuleFields(suggestion, h, text, file);
+      if (expenseDoc) expenseRuleFields(suggestion, h, file);
       monthSuffixRule(suggestion, history, h);
       dateNumberRule(suggestion, history, text, h);
       // Proveedores de tarjeta ("… (Credit Card)"): se paga al momento, vence el día de la factura
