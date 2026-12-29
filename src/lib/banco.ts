@@ -616,6 +616,21 @@ export function matchMovements(movements: Movement[], entries: LedgerEntry[], pa
   const result = new Map<number, LedgerEntry[]>();
   const dist = (m: Movement, d: string) => Math.min(days(m.date, d), m.valueDate ? days(m.valueDate, d) : Infinity);
 
+  // Un apunte anterior al primer día del extracto, a una cuenta de cliente/proveedor cuyo nombre encabeza su descripción y que
+  // no tiene nada que ver con el movimiento, es de un extracto anterior: en un extracto de un solo día se
+  // cuadraba con el mismo importe de otra contrapartida del día anterior (feedback 29.12.2026). Dentro de las fechas del extracto la
+  // contrapartida sigue siendo solo una preferencia
+  const first = movements.reduce((a, m) => [a, m.date, m.valueDate || m.date].sort()[0], movements[0]?.date || '');
+  const foreign = (m: Movement, e: LedgerEntry) => {
+    if (!party || !accountNames || e.date >= first || !m.name || party.entry(m, e) === 'yes') return false;
+    const account = normName(accountNames.get(`${e.balType}|${e.balNo}`) || ''), text = normName(e.description);
+    if (!account || !text.startsWith(account)) return false;
+    const mine = normName(`${m.name} ${m.purpose}`);
+    if (account.split(' ').some(w => w.length >= 4 && !GENERIC.has(w) && !PLACES.has(w) && mine.includes(w))) return false;
+    const refs = m.purpose.match(/\d{6,}/g) || [];
+    return !refs.some(r => e.description.includes(r));
+  };
+
   // Asigna a cada movimiento el candidato más cercano en fecha que siga libre. Con party: fuera los de otra contrapartida,
   // los de la contrapartida primero, y si hay otro candidato sin contrapartida conocida a la misma distancia, ambiguo
   const assign = (candidates: { m: Movement; es: LedgerEntry[]; d: number }[]) => {
@@ -625,7 +640,7 @@ export function matchMovements(movements: Movement[], entries: LedgerEntry[], pa
     // Rainbow registradas al 7300277 Sparkasse Karlsruhe), así que primero los apuntes de la contrapartida, luego los de
     // contrapartida desconocida y al final los de otra cuenta
     const rank = { yes: 0, unknown: 1, no: 2 } as const;
-    const list = candidates.map(c => ({ ...c, p: check(c.m, c.es) }));
+    const list = candidates.filter(c => c.es.length !== 1 || !foreign(c.m, c.es[0])).map(c => ({ ...c, p: check(c.m, c.es) }));
     list.sort((a, b) => rank[a.p] - rank[b.p] || a.d - b.d || a.es[0].entryNo - b.es[0].entryNo);
     for (const { m, es, d, p } of list) {
       if (result.has(m.idx) || es.some(e => used.has(e.entryNo))) continue;

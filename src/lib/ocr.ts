@@ -3,6 +3,7 @@ import { getDocumentProxy, extractText } from 'unpdf';
 import { bcFetchAll, BcContext, odataUrl } from '@/lib/bcClient';
 import { wolffstoreRules } from '@/lib/ocrWolffstore';
 import { expenseReportRules, expenseZone, isExpenseReport } from '@/lib/ocrExpenses';
+import { AMAZON_RETAIL_VENDOR, amazonRetail, amazonRetailRules } from '@/lib/ocrAmazonRetail';
 import { attachFile, bcRequest } from '@/lib/bcWrite';
 import { cached, readSetting, writeSetting, HOUR } from '@/lib/reporting/cache';
 import { companyCurrency } from '@/lib/royalties';
@@ -185,6 +186,7 @@ const STOP = new Set(['gmbh', 'aktiengesellschaft', 'co', 'kg', 'ltd', 'limited'
 // Palabras de nombre que solas no identifican: "deutsche Umsatzsteuer" en la factura de Spielwarenmesse eG daba Deutsche
 // Lufthansa AG (feedback 22.12.2026)
 const WEAK_NAME = new Set(['deutsche', 'deutscher', 'deutschland', 'international', 'group', 'holding', 'services', 'service', 'europe', 'management']);
+const OUR_CITIES = new Set(['karlsruhe', 'sabadell', 'barcelona']);
 const nameWords = (name: string) => norm(name.replace(/\([^)]*\)/g, ' ')).split(/[^a-z0-9]+/).filter(w => w.length >= 2 && !STOP.has(w));
 const vendorCurrency = (v: VendorRow) => v.currency || v.name.match(/\((USD|EUR|GBP|CHF|CNY|AED)\)/i)?.[1]?.toUpperCase() || '';
 
@@ -265,6 +267,8 @@ export async function matchVendors(ctx: BcContext, text: string, ids: string[], 
     const nw = nameWords(v.name);
     const bank = BANK_NAME.test(v.name);
     const hit = nw.filter(w => (bank ? payWords : words).has(w));
+    // Solo la ciudad del destinatario (feedback 29.12.2026) no es el nombre del emisor
+    if (hit.length < nw.length && hit.every(w => OUR_CITIES.has(w))) hit.length = 0;
     if (hit.length && hit.some(w => w.length >= 4 && !WEAK_NAME.has(w))) {
       // Más palabras coincidentes = nombre más concreto ("Amazon EU SARL, Niederlassung Deutschland" frente a "Amazon EU SARL")
       score += 3 * hit.length / nw.length + 0.5 * (hit.length - 1);
@@ -743,6 +747,15 @@ function totalsOf(t: string, model: HistoryInvoice | undefined, rate?: number, p
   const fin = finalTotals(t);
   if (fin && (rate == null ? true : rate === 0 ? !fin.vat : Math.abs(fin.vat - fin.net * rate) <= Math.max(0.05, fin.vat * 0.01))) {
     return { net: fin.net, vat: fin.vat, total: fin.total, taxable: fin.net, free: 0 };
+  }
+  // Factura española con retención de IRPF: el total rotulado es base + IVA − retención (feedback
+  // 29.12.2026). La factura se registra por base + IVA
+  if (/\bI\.?R\.?P\.?F\b/i.test(t) && rate !== 0) {
+    const all = new Set(amounts(t)), has = (v: number) => [...all].some(a => Math.abs(a - v) <= 0.011);
+    for (const base of [...all].sort((a, b) => b - a)) for (const r of rate ? [rate] : [0.21, 0.1, 0.04]) for (const w of [0.15, 0.07, 0.19]) {
+      const vat = r2(base * r), ret = r2(base * w);
+      if (base > 0 && has(vat) && has(ret) && has(r2(base + vat - ret))) return { net: base, vat, total: r2(base + vat), taxable: base, free: 0 };
+    }
   }
   const list = amounts(t);
   const set = [...new Set(list)].filter(v => v > 0).sort((a, b) => b - a);
@@ -1421,7 +1434,8 @@ function foreignVatRules(s: OcrSuggestion, text: string, rates: Record<string, n
     if (lab && lab > x.total && all.some(a => Math.abs(r2(lab - x.total!) - a) <= 0.01)) x.total = lab;
     // Total rotulado menor: el IVA extranjero encontrado es de otra cosa (Motel One Wien, Nichtanreisegebühr 0 % 224,14 =
     // "Total 224.14"; el 10 % era el depósito descontado "-226,40 -22,64 -249,04", feedback 22.12.2026)
-    else if (lab && lab < x.total - 0.01) x.total = lab;
+    // (no si es el neto, de la fila "Total" de la tabla de impuestos, feedback 29.12.2026)
+    else if (lab && lab < x.total - 0.01 && Math.abs(lab - x.net) > 0.01) x.total = lab;
     const sum = ls.reduce((a, l) => a + l.quantity * l.unitCost, 0);
     let rest = x.total;
     ls.forEach((l, k) => {
@@ -1497,6 +1511,36 @@ async function amazonSiblings(ctx: BcContext, exclude: string) {
   }).then(list => list.filter(v => v.number !== exclude));
 }
 
+// Motel One Alemania: las líneas salen de la tabla "Umsatzsteuer Detail" (neto, IVA y bruto por tipo), sin las filas
+// "Deposit MwSt." que descuentan el anticipo ya pagado; "MwSt. 0%" (Übernachtungssteuer) va en OHNE MWST. El modelo
+// daba el total sin IVA o repartía en las líneas de otra estancia (feedback 29.12.2026)
+export function motelOneRules(s: OcrSuggestion, text: string, vendorName: string, rates: Record<string, number>) {
+  if (!/motel one/i.test(vendorName) || s.documentType === 'credit_note') return;
+  const code: Record<string, string> = { '0': 'OHNE MWST', '7': '7% SERVICE', '19': '19% SERVICES' };
+  const rows = [...text.matchAll(/^\s*MwSt\.?\s+(\d{1,2})\s?%\s+([\d.,]+)\s+([\d.,]+)\s+([\d.,]+)\s*$/gm)]
+    .map(m => ({ pct: m[1], net: amounts(m[2])[0], vat: amounts(m[3])[0], gross: amounts(m[4])[0] })).filter(r => r.gross > 0);
+  if (!rows.length || rows.some(r => rates[code[r.pct]] !== +r.pct || Math.abs(r.net + r.vat - r.gross) > 0.011)) return;
+  const total = r2(rows.reduce((a, r) => a + r.gross, 0));
+  if (!amounts(text).some(a => Math.abs(a - total) <= 0.01)) return;
+  const item = s.lines.find(l => l.lineType !== 'Comment');
+  if (!item) return;
+  s.lines = rows.map(r => ({ ...item, quantity: 1, unitCost: r.net, taxCode: code[r.pct] }));
+  s.net = r2(rows.reduce((a, r) => a + r.net, 0)); s.total = total; s.vat = r2(total - s.net);
+  s.comment += ' · Motel One: one line per VAT rate of its VAT table.';
+}
+
+// Nº corto correlativo ("Factura nº 41" tras la 40): los nº de 1–3 cifras no se buscan en general, solo si el
+// proveedor ya los usa y el nuevo es mayor (feedback 29.12.2026). Tesseract lee "nº" como "n*"
+export function shortNumberRule(s: Pick<OcrSuggestion, 'invoiceNo' | 'invoiceDate' | 'source'>, history: Pick<HistoryInvoice, 'vendorInvoiceNumber'>[], text: string, h: { help: FieldHelp; values: { invoiceNo: string; invoiceDate: string } }) {
+  const last = Math.max(0, ...history.slice(0, 5).map(x => x.vendorInvoiceNumber).filter(n => /^\d{1,3}$/.test(n)).map(Number));
+  if (!last || s.source?.invoiceNo === 'rule') return;
+  const no = flat(text).match(/\b(?:factura|rechnung|invoice|facture)\s*(?:n[º°o*."']{0,2}|nr\.?|no\.?|#)\s*:?\s*(\d{1,3})(?![\d.,\/-])/i)?.[1];
+  if (!no || +no <= last) return;
+  s.invoiceNo = h.values.invoiceNo = no;
+  s.source = { ...(s.source || { invoiceDate: 'guess' }), invoiceNo: 'rule' };
+  delete h.help.invoiceNo;
+}
+
 // Todo el proceso para un PDF. vendorNo: proveedor elegido a mano (si no, el mejor candidato)
 // ocrText: el texto de la imagen leído con Tesseract en la página, si el PDF no trae texto
 // ---------- Artículo sugerido sin historial del proveedor (aprendido de todos los proveedores) ----------
@@ -1514,6 +1558,7 @@ const DOC_STOP = new Set(('rechnung invoice factura facture fattura datum date f
   'kunde customer cliente nummer number numero número bestell order pedido artikel article articulo menge quantity cantidad preis price precio ' +
   'zahlung payment pago bank iban konto account cuenta zwischensumme subtotal sehr geehrte damen herren dear regards gracias danke vielen ' +
   'straße strasse calle street road allee platz deutschland germany españa spain uhr adresse address dirección telefon phone telefono email mail ' +
+  'info firma moltkestr oberallmendstr geschaftsfuhrer rechnungsbetrag rate this that with from paid payments must subject ' +
   'zeitraum period periodo leistung service servicio beschreibung description descripción kontakt contact handelsregister amtsgericht ' +
   'group alle europe schweiz switzerland zurich oberallmendstrasse ' +
   'geschäftsführer director registro mercantil verwendungszweck bankverbindung swift kinder einhorn spielzeug adventskalender figuren').split(' '));
@@ -1532,6 +1577,9 @@ const CONCEPTS: [RegExp, RegExp][] = [
   [/\b(geb[uü]hr\w*|fee|fees|tarifa|cuota)\b/i, /fee/i],
   [/\b(lager\w*|storage|almac[eé]n\w*|warehous\w*|einlagerung)\b/i, /storage|warehous|lager/i],
   [/\b(druck\w*|printing|impresi[oó]n|imprenta)\b/i, /print/i],
+  // (garantía mínima de licencia, "Garantie 3. Rate"; reparaciones del edificio. Feedback 29.12.2026)
+  [/\b(minimum guarantee|minimumgarantie|mindestgarantie|garantie \d\. rate|royalt\w*)\b/i, /minimum guarantee/i],
+  [/\b(dachdecker\w*|dachrinne\w*|reparatur\w*|instandhaltung\w*|handwerkskammer|sanit[aä]r\w*|reparaci[oó]n\w*)\b/i, /building repair/i],
 ];
 const FALSE_FRIENDS = new Set(['provision', 'provisions', 'conditions', 'services', 'external', 'expenses', 'costs']);
 const docWords = (text: string) => {
@@ -1679,7 +1727,9 @@ export function fixImplausibleYears(s: Pick<OcrSuggestion, 'invoiceDate' | 'post
   const post = fix(s.postingDate, today, -365, 60);
   if (post) s.postingDate = post;
   const base = parse(s.invoiceDate) ? Date.UTC(+s.invoiceDate.slice(0, 4), +s.invoiceDate.slice(5, 7) - 1, +s.invoiceDate.slice(8, 10)) : today;
-  const due = fix(s.dueDate, base, 0, 365);
+  // (solo si también estaba mal la fecha de factura o vence antes que ella: los plazos de una garantía mínima de licencia vencen de
+  // verdad a 2–3 años, feedback 29.12.2026)
+  const due = inv || s.dueDate < s.invoiceDate ? fix(s.dueDate, base, 0, 365) : null;
   if (due) { warnings.push(`The document says ${show(s.dueDate)} as due date: year corrected to ${show(due)}.`); s.dueDate = due; }
   return fixed;
 }
@@ -1722,6 +1772,15 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
     && !(await vendorIndex(ctx)).vendors.some(v => norm(v.name).split(/[^a-z0-9]+/).includes(issuerWord)) ? issuerName : '';
   const dropTop = (!!unknownVat || !!unknownIssuer) && nameOnly(candidates[0]) && (partialName(candidates[0]) || candidates[0].reasons.some(r => r.startsWith('VAT in BC')));
   let vendor = vendorNo ? await vendorByNumber(ctx, vendorNo) : dropTop ? null : candidates[0] || null;
+  // Compra en amazon.de / amazon.es: siempre el mismo proveedor, sea quien sea el vendedor o el destinatario del envío
+  // (feedback 29.12.2026)
+  const retail = text && !einv ? amazonRetail(text, dates) : null;
+  const retailVendor = retail && AMAZON_RETAIL_VENDOR[ctx.companyName];
+  let retailFound = false;
+  if (retailVendor && !vendorNo) {
+    const v = await vendorByNumber(ctx, retailVendor);
+    if (v) { vendor = { ...v, reasons: ['rule: Amazon purchases'] }; retailFound = true; }
+  }
   // Empresas cuyos tickets van a un proveedor común (Craze Iberia: VE-00078 Expenses Credit Card (Tickets)): si el
   // emisor no se reconoce (ningún candidato, o uno que solo comparte parte del nombre: "Creu Alta" → Neteges Creu Alta,
   // "Auth. Code" → QR-Code_Generator), se propone ese (feedback 10.12.2026). No si el PDF trae un NIF de proveedor
@@ -1734,7 +1793,7 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
   // También cuando el nombre coincide entero pero sin ningún identificador y el proveedor casi no factura (< 3 facturas en
   // el último año): solo van a su propio proveedor los emisores claros o que se repiten (regla del usuario 10.12.2026)
   const rareName = (c: VendorCandidate) => nameOnly(c) && (c.invoices || 0) < TICKETS_MIN_INVOICES;
-  if (ticketsVendor && ticketsVendor !== vendor?.number && (!vendor || (nameOnly(vendor as VendorCandidate) && partialName(vendor as VendorCandidate)) || rareName(vendor as VendorCandidate))) {
+  if (!retailFound && ticketsVendor && ticketsVendor !== vendor?.number && (!vendor || (nameOnly(vendor as VendorCandidate) && partialName(vendor as VendorCandidate)) || rareName(vendor as VendorCandidate))) {
     const tv = await vendorByNumber(ctx, ticketsVendor);
     if (tv) {
       const partial = !vendor ? '' : partialName(vendor as VendorCandidate) ? `; ${vendor.number} ${vendor.name} only shares part of the name`
@@ -1744,14 +1803,14 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
       ticketFallback = true;
     }
   }
-  if (unknownIssuer && dropTop && !ticketFallback) warnings.push(`The issuer ${unknownIssuer} is not a vendor in BC: if it is a new vendor, create it; ${candidates[0].number} ${candidates[0].name} only shares a word of the name.`);
-  if (unknownVat && (!vendor || nameOnly(vendor as VendorCandidate))) {
+  if (unknownIssuer && dropTop && !ticketFallback && !retailFound) warnings.push(`The issuer ${unknownIssuer} is not a vendor in BC: if it is a new vendor, create it; ${candidates[0].number} ${candidates[0].name} only shares a word of the name.`);
+  if (unknownVat && !retailFound && (!vendor || nameOnly(vendor as VendorCandidate))) {
     const issuer = (text.match(/^\s*([^\n]{3,60}?(?:GmbH|AG|KG|S\.?L\.?U?|S\.?A\.?|Ltd\.?|Limited|SARL|S\.?r\.?l\.?|B\.?V\.?|Inc\.?)[^\n]{0,20})$/m)?.[1] || '').trim();
     warnings.push(`The PDF's VAT ID ${unknownVat}${issuer ? ` (${issuer})` : ''} is not on any vendor in BC: if it is a new vendor, create it with that VAT ID${vendor ? '; the proposed vendor only matches by name, check it' : ' and choose it here'}.`);
   }
   if (vendorNo && !vendor) warnings.push(`Vendor ${vendorNo} does not exist in ${ctx.companyName}.`);
   if (!vendor && text) warnings.push('The vendor was not recognised: choose it manually.');
-  else if (vendor && !vendorNo && !ticketFallback && candidates[1] && candidates[1].score >= candidates[0].score - 0.5) {
+  else if (vendor && !vendorNo && !ticketFallback && !retailFound && candidates[1] && candidates[1].score >= candidates[0].score - 0.5) {
     warnings.push(`Uncertain vendor: ${candidates[1].number} ${candidates[1].name} also fits. Check it.`);
   }
 
@@ -1801,7 +1860,9 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
     suggestion = await genericSuggestion(ctx, text, currency || '', itemOptions);
     if (suggestion.net == null) warnings.push('No totals found in the PDF: enter the amounts.');
   }
-  const amazonReturnDoc = !!suggestion && !!vendor && amazonRules(suggestion, text, vendor.name, warnings, ctx.companyName);
+  const retailDoc = !!suggestion && !!retail && vendor?.number === retailVendor
+    && amazonRetailRules(suggestion, retail, ctx.companyName, history, await serviceItems(ctx).catch(() => []), warnings);
+  const amazonReturnDoc = !retailDoc && !!suggestion && !!vendor && amazonRules(suggestion, text, vendor.name, warnings, ctx.companyName);
   if (suggestion && vendor) uberRules(suggestion, text, vendor.name);
   // Importes con el % de IVA de los grupos de IVA propuestos (y los % para recalcular en la página al cambiar de grupo)
   const rates = vendor ? await vatRates(ctx, vendor.number, suggestion?.vatBusPostingGroup).catch(() => ({} as Record<string, number>)) : {};
@@ -1810,14 +1871,15 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
     // Sin facturas del proveedor: las líneas de la factura electrónica, sin cuenta (se elige en la página)
     if (!suggestion) suggestion = fromEInvoiceLines(einv.invoice);
     applyEInvoice(suggestion, einv.invoice, rates, warnings);
-  } else if (suggestion && text && !amazonReturnDoc) { applyVatRates(suggestion, text, rates); foreignVatRules(suggestion, text, rates, warnings); }
+  } else if (suggestion && text && !amazonReturnDoc && !retailDoc) { applyVatRates(suggestion, text, rates); foreignVatRules(suggestion, text, rates, warnings); }
   if (suggestion && vendor && text) ticketTotalRule(suggestion, text, vendor.name, history, rates, warnings);
   if (suggestion && vendor && text) await sparkasseLoanRules(ctx, suggestion, text, vendor.name, history, warnings);
   if (suggestion && vendor && text) wolffstoreRules(suggestion, text, vendor.name, warnings);
+  if (suggestion && vendor && text) motelOneRules(suggestion, text, vendor.name, rates);
   if (suggestion && vendor && text) { metroRules(suggestion, text, vendor.name); airTicketRules(suggestion, text, vendor.name, rates); }
   const isExpense = !!suggestion && !!vendor && !!text && isExpenseReport(text);
   const expenseDoc = isExpense && expenseReportRules(suggestion!, text, history, warnings, {
-    services: history.length < 3 ? await serviceItems(ctx).catch(() => []) : [],
+    services: await serviceItems(ctx).catch(() => []),
     zeroTax: ['IVA TICKET', 'OHNE MWST'].find(k => rates[k] === 0) || Object.keys(rates).find(k => rates[k] === 0),
     exempt: rates.EXENTO === 0,
   });
@@ -1854,6 +1916,7 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
       if (vendor) { ticketRules(suggestion, text, vendor.name, h); dbCreditRules(suggestion, text, vendor.name, h); }
       // Spesenabrechnung: nº = "<MES> <AÑO>" de la cabecera y fecha = la de entrega (expenseReportDate), sin dudas
       if (expenseDoc) expenseRuleFields(suggestion, h, file);
+      shortNumberRule(suggestion, history, text, h);
       monthSuffixRule(suggestion, history, h);
       dateNumberRule(suggestion, history, text, h);
       // Proveedores de tarjeta ("… (Credit Card)"): se paga al momento, vence el día de la factura
@@ -1874,9 +1937,9 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
   const conf: OcrResult['confidence'] = {};
   if (ticketFallback) conf.vendor = { level: 'medium', why: 'issuer not recognised: default vendor for tickets' };
   else if (vendor) {
-    const strong = vendor.reasons.some(r => /^(recognised|VAT |domain|chosen manually)/.test(r));
+    const strong = vendor.reasons.some(r => /^(recognised|VAT |domain|chosen manually|rule)/.test(r));
     const uncertain = warnings.some(w => w.startsWith('Uncertain vendor'));
-    conf.vendor = strong && !uncertain ? { level: 'high', why: vendor.reasons.filter(r => /^(recognised|VAT |domain|chosen)/.test(r)).join(', ') }
+    conf.vendor = strong && !uncertain ? { level: 'high', why: vendor.reasons.filter(r => /^(recognised|VAT |domain|chosen|rule)/.test(r)).join(', ') }
       : { level: uncertain ? 'low' : 'medium', why: uncertain ? 'another vendor also fits' : 'only by name' };
   } else conf.vendor = { level: 'low', why: 'not recognised' };
   const fieldConf = (k: 'invoiceNo' | 'invoiceDate'): Confidence => {
@@ -1894,6 +1957,7 @@ export async function processPdf(ctx: BcContext, file: string, data: Uint8Array,
     const sim = suggestion.modelSimilarity;
     conf.lines = einv ? { level: 'high', why: 'e-invoice' }
       : expenseDoc ? { level: 'medium', why: 'one line per row of the expense report: check the items' }
+      : retailDoc ? { level: 'medium', why: 'Amazon purchase: item by the product' }
       : suggestion.generic ? { level: 'low', why: 'no previous invoices of this vendor: suggested item' }
       : sim != null && sim >= 0.6 ? { level: 'high', why: `model invoice ${Math.round(sim * 100)} % similar` }
       : { level: 'medium', why: sim != null ? `model invoice only ${Math.round(sim * 100)} % similar` : 'most recent invoice as model' };
@@ -1977,6 +2041,8 @@ function noOptions(t: string, history: HistoryInvoice[], ids: string[]) {
   for (const m of t.matchAll(NO_TOKEN)) {
     const v = m[0].replace(/[._\-\/]+$/, '').replace(UNGLUE, '$1');
     if (v.length < 4 || !/\d/.test(v) || idSet.has(squash(v))) continue;
+    // Un teléfono ("+34…") no es un nº de factura (feedback 29.12.2026)
+    if (t[m.index! - 1] === '+') continue;
     // Principio de un IBAN escrito en grupos ("ES16 2100 0812 …", Estudio Fenix, feedback 17.12.2026)
     if (/^[A-Z]{2}\d{2}$/.test(v) && /^\s\d{4}\s/.test(t.slice(m.index! + m[0].length))) continue;
     // Código postal británico ("SO15 1GA", "RH20 3EW": dirección de Cox Consultancy, feedback 21.12.2026)
@@ -2034,6 +2100,8 @@ function dateOptions(t: string) {
     if (DATE_BAD.test(adj) && !after) score -= 4;
     // "Fecha:" de un pedido o albarán ("Ref. Pedido: 1050044824 Fecha: 03/12/2026", Technogym, feedback 21.12.2026)
     else if (/(pedido|albar[aá]n|order|bestell|auftrag|lieferschein|delivery note)\W+\S+\W+(fecha|datum|date|data)\W*$/i.test(win)) score -= 4;
+    // Justo detrás del nº de factura ("FACTURA <nº> <fecha>", feedback 29.12.2026)
+    if (/(?:^|\s)(factura|rechnung|invoice|facture|fattura)\s+(?=\S*\d{4})[\w\-\/.]+\s+$/i.test(win)) score += 7;
     const prev = best.get(d.iso);
     if (!prev || score > prev.score) best.set(d.iso, { value: d.iso, score, context: contextAt(t, d.index, d.raw.length) });
   });

@@ -48,6 +48,9 @@ export function expenseReport(text: string): ExpenseReport | null {
   if (head < 0) head = text.search(/^.*\b(?:Datum|Date)\b.*\b(?:Betrag|Amount)\b.*$/im);
   if (head < 0) return null;
   const start = text.indexOf('\n', head) + 1;
+  // Los decimales de una fórmula en la descripción ("charge electric vehicle 3,2kWh*0,31") no son importes: salían
+  // todas las filas a 0,31 (feedback 29.12.2026). Se cambia la coma por ‚ (misma longitud) y vuelve al leer la fila
+  text = text.slice(0, start) + text.slice(start).replace(/(?<=[*×]\s?)\d+,\d+|\d+,\d+(?=\s?k?Wh\b)/gi, x => x.replace(',', '‚'));
   // Importes con punto decimal (Excel en formato inglés, "75.45"): a la forma alemana, con la misma longitud para no mover
   // las posiciones
   const table = text.slice(start);
@@ -61,7 +64,9 @@ export function expenseReport(text: string): ExpenseReport | null {
   const months = [...header.matchAll(/\p{L}+/gu)].map(m => m[0]).filter(w => monthOf(w));
   const years = [...header.matchAll(/\b(20\d{2})\b/g)].map(m => +m[1]);
   const short = months.length ? null : shortPeriod(header);
-  const year = short ? short.year : years.length ? Math.max(...years) : null;
+  // (cabecera solo con el mes, "Oktober": el año de la primera fila con fecha completa)
+  const rowYear = text.slice(start, end).match(/^\s*\d{1,2}[.\/]\d{1,2}[.\/](?:20)?(\d{2})\b/m)?.[1];
+  const year = short ? short.year : years.length ? Math.max(...years) : rowYear ? 2000 + +rowYear : null;
   const period = short ? `${MONTH_NAMES[short.month - 1]} ${short.year}` : months.length && year
     ? `${[...new Set(months.map(m => m.toUpperCase()))].join(' - ')} ${year}` : '';
   const rows: ExpenseRow[] = [];
@@ -90,7 +95,7 @@ export function expenseReport(text: string): ExpenseReport | null {
     const amounts = [...line.matchAll(AMOUNT)].filter(m => !(m.index! <= 2 && /^\s+\p{L}/u.test(line.slice(m.index! + m[0].length))));
     if (!amounts.length) continue;
     const first = num(amounts[0][0]);
-    let lead = line.slice(0, amounts[0].index).trim();
+    let lead = line.slice(0, amounts[0].index).replace(/\s(?:EUR|€)\s*$/, '').replace(/^[_\s]+(?:EUR|€)?\s*$/, '').trim();
     // El total bajo la última fila ("11.933,16 €" solo, = el Saldo acumulado) no es una fila (feedback 22.12.2026)
     const rowsSum = r2(rows.reduce((a, x) => a + x.amount, 0));
     // (con ruido de Tesseract delante, "E S ” ez 11.933,16", si no empieza por una fecha y es la suma de 3 filas o más,
@@ -140,7 +145,8 @@ export function expenseReport(text: string): ExpenseReport | null {
       }
     }
     // Empfänger: el texto antes del importe sin la fecha; "/////" (leído "71111") = sin nombre
-    let payee = (dm ? lead.slice(dm[0].length) : lead).replace(/[€|]/g, ' ').replace(/\s+/g, ' ').trim();
+    // (sin la columna "Hospitality Receipt" del Excel "Bill of expenses": Yes added / Not needed)
+    let payee = (dm ? lead.slice(dm[0].length) : lead).replace(/\s(?:yes,? added|not needed)\s*$/i, ' ').replace(/[€|]/g, ' ').replace(/‚/g, ',').replace(/\s+/g, ' ').trim();
     if (!/\p{L}{2}/u.test(payee) || (!dm && DITTO.test(payee))) payee = '';
     // Sin nombre ni fecha: los de la fila de arriba (así se registran, feedback 24.12.2026)
     if (!payee && !date && rows.length) { payee = rows[rows.length - 1].payee; date = rows[rows.length - 1].date; }
@@ -162,6 +168,8 @@ export function expenseZone(text: string) {
 const payeeKey = (s: string) => plain(s).replace(/\d{1,2}[.,]\d{1,2}\.?/g, ' ').replace(/[^a-z0-9]+/g, ' ').replace(/\b\d+\b/g, ' ').replace(/\s+/g, ' ').trim();
 // Tipo de gasto por el nombre del Empfänger (artículos OPERATING de CRAZE; solo se usan si el empleado ya los tiene)
 const KINDS: [RegExp, string][] = [
+  // Carga del coche eléctrico en casa ("charge electric vehicle 21kWh*0,31")
+  [/\b(electric vehicle|kwh|ladestation|ladesaule|charging)\b/, 'AA-00091'],
   // Muestras de producto (Iberia, "… - Essence Samples"): antes que la tienda o la ciudad
   [/\b(samples?|muestras?|muster)\b/, 'AA-00048'],
   [/\b(aral|shell|esso|jet|avia|agip|eni|omv|tank\w*|tankstelle|parken|parking|park\w*haus|garage|porsche|werkstatt|reifen|adac|maut|vignette|waschanlage|car ?wash|voi|tier|lime|efa|easy ?par\w|parkster|paybyphone|park ?now)\b/, 'AA-00091'],
@@ -336,11 +344,13 @@ export function expenseReportRules(s: OcrSuggestion, text: string, history: Hist
   let fromHistory = 0, byKind = 0, fallback = 0;
   const pick = (payee: string): OcrLine | undefined => {
     const k = payeeKey(payee);
-    const seen = k ? byPayee.get(k) : undefined;
+    // El Empfänger puede llevar detrás la descripción (Excel: "Uber Fahrt zum SRTL Event" = "uber" de antes)
+    const head = k ? [...byPayee.keys()].filter(x => x.length >= 4 && k.startsWith(`${x} `)).sort((a, b) => b.length - a.length)[0] : undefined;
+    const seen = k ? byPayee.get(k) || (head ? byPayee.get(head) : undefined) : undefined;
     if (seen) { fromHistory++; return used.get([...seen.entries()].sort((a, b) => b[1] - a[1])[0][0])?.line; }
     const kind = KINDS.find(([re]) => re.test(k))?.[1];
     // (un artículo que el empleado no usa, solo si casi no tiene historial)
-    const known = kind ? used.get(kind)?.line || (history.length < 3 ? service(kind) : undefined) : undefined;
+    const known = kind ? used.get(kind)?.line || (history.length < 3 || kind === 'AA-00048' ? service(kind) : undefined) : undefined;
     if (known) { byKind++; return known; }
     fallback++;
     return top || model;
