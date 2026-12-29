@@ -82,7 +82,7 @@ const es: Record<string, string> = {
   '{doc} is no longer open on {side} {no}. Nothing has been sent.': '{doc} ya no está abierto en {side} {no}. No se ha enviado nada.',
   '{doc} ({side} {no}) is already being applied by another journal line (Applies-to ID {id}). Nothing has been sent.': '{doc} ({side} {no}) ya lo liquida otra línea de diario (Applies-to ID {id}). No se ha enviado nada.',
   '{doc} ({side} {no}) is applied twice in the selected transactions. Nothing has been sent.': '{doc} ({side} {no}) se liquida dos veces en los movimientos elegidos. No se ha enviado nada.',
-  'Customer receipts that apply several invoices were sent as one line per invoice: BC does not allow marking customer entries yet (custom API custLedgerEntries is read-only).': 'Los cobros de cliente que liquidan varias facturas se han enviado con una línea por factura: BC aún no deja marcar los movimientos de cliente (custLedgerEntries de la API propia es de solo lectura).',
+  '{party}: sent as one line, but NOT applied, because BC does not let the app mark customer entries yet. Before posting, open Apply Entries on that line and mark: {docs}': '{party}: enviado en una sola línea, pero SIN liquidar, porque BC aún no deja a la app marcar los movimientos de cliente. Antes de registrar, abre Apply Entries en esa línea y marca: {docs}',
   '{doc}: the line was created but its {n} documents could not be marked ({error}). Apply them in BC (Apply Entries) before posting.': '{doc}: la línea se ha creado, pero no se han podido marcar sus {n} documentos ({error}). Liquídalos en BC (Liquidar movimientos) antes de registrar.',
   'Cash discount': 'Dto. pronto pago',
   'Cash discount expired': 'Descuento por pronto pago vencido',

@@ -1,7 +1,7 @@
 import { bcFetchAll, odataUrl, type BcContext } from '@/lib/bcClient';
 import { bcRequest } from '@/lib/bcWrite';
 import * as XLSX from 'xlsx';
-import { customerApplyAllowed, entriesToApply, isMulti, markEntries, mergeApplied, splitByDocument, type EntryToApply } from '@/lib/bancoApply';
+import { customerApplyAllowed, entriesToApply, markEntries, mergeApplied, type EntryToApply } from '@/lib/bancoApply';
 import { discAt, discLate, exactDiscounts } from '@/lib/pmtDisc';
 
 // BANCO: extracto del banco en CSV (CSV-CAMT de Sparkasse…) o Excel (.xls/.xlsx: Sabadell…) → movimientos que aún no están en las Bank Account Ledger
@@ -773,19 +773,22 @@ function accountOfParty(m: Movement, type: string, no: string, names?: Map<strin
 }
 // Cobro o pago neto: líneas de cliente Y de proveedor de la misma contrapartida que suman justo el importe. Entre las 14
 // más cercanas en fecha, el grupo con menos líneas (como mucho 6) y, a igualdad, el más cercano
-function mixedNet(m: Movement, entries: LedgerEntry[], dist: (m: Movement, d: string) => number, party?: PartyCheck, names?: Map<string, string>) {
+// tolerance (céntimos): cuánto puede diferir la suma; con ella, todas las líneas son del mismo día
+function mixedNet(m: Movement, entries: LedgerEntry[], dist: (m: Movement, d: string) => number, party?: PartyCheck, names?: Map<string, string>, tolerance = 0) {
   const group = entries.filter(e => (e.balType === 'Customer' || e.balType === 'Vendor')
     && (accountOfParty(m, e.balType, e.balNo, names) || party?.entry(m, e) === 'yes'))
     .sort((a, b) => dist(m, a.date) - dist(m, b.date)).slice(0, 14);
   if (!group.some(e => e.balType === 'Customer') || !group.some(e => e.balType === 'Vendor')) return null;
   const target = cents(m.amount);
-  let best: { es: LedgerEntry[]; d: number } | null = null;
+  let best: { es: LedgerEntry[]; d: number; off: number } | null = null;
   for (let mask = 3; mask < (1 << group.length); mask++) {
     const es = group.filter((_, i) => mask & (1 << i));
     if (es.length < 2 || es.length > 6 || (best && es.length > best.es.length)) continue;
-    if (es.reduce((t, e) => t + cents(e.amount), 0) !== target || new Set(es.map(e => e.balType)).size < 2) continue;
+    const off = Math.abs(es.reduce((t, e) => t + cents(e.amount), 0) - target);
+    if (off > tolerance || new Set(es.map(e => e.balType)).size < 2) continue;
+    if (tolerance && new Set(es.map(e => e.date)).size > 1) continue;
     const d = Math.max(...es.map(e => dist(m, e.date)));
-    if (!best || es.length < best.es.length || d < best.d) best = { es, d };
+    if (!best || es.length < best.es.length || off < best.off || (off === best.off && d < best.d)) best = { es, d, off };
   }
   return best?.es || null;
 }
@@ -865,6 +868,17 @@ export function matchLoose(movements: Movement[], entries: LedgerEntry[], result
     const s = r2(es.reduce((t, e) => t + e.amount, 0));
     result.set(m.idx, es); es.forEach(e => used.add(e.entryNo));
     notes.set(m.idx, { kind: 'amount', bcAmount: s, bcDate: es.reduce((a, e) => (Math.abs(e.amount) > Math.abs(a.amount) ? e : a), es[0]).date, diff: r2(s - m.amount), others: 0 });
+  }
+
+  // 5. Cobro neto de cliente y proveedor (mixedNet) registrado con céntimos de diferencia, las líneas el mismo día y hasta 7
+  // días del movimiento (≤ 1,00 y ≤ 1 %): EDEKA 28/12/2026 34.358,11 = cliente 191195 35.006,92 (CRZ-GJ26-03631) − proveedor
+  // 7300087 648,79 (CRZ-GJ26-03632) = 34.358,13 (feedback 29.12.2026)
+  for (const m of pending()) {
+    const es = mixedNet(m, free().filter(e => days(m.date, e.date) <= WINDOW_DAYS), (x, d) => days(x.date, d), party, accountNames, Math.min(100, Math.floor(Math.abs(cents(m.amount)) / 100)));
+    if (!es) continue;
+    const s = r2(es.reduce((t, e) => t + e.amount, 0));
+    result.set(m.idx, es); es.forEach(e => used.add(e.entryNo));
+    notes.set(m.idx, { kind: 'amount', bcAmount: s, bcDate: es[0].date, diff: r2(s - m.amount), others: 0 });
   }
   return notes;
 }
@@ -1471,6 +1485,11 @@ export function suggest(
         out.set(m.idx, { documentNo, source: 'Invoice', note: `Invoices ${cited.map(c => c.docNo).join(', ')} less ${other.docNo} from ${other.name} match the amount`, lines: [...cited.map(applied), otherLine] });
       } else if (cited.length === 1) {
         out.set(m.idx, { documentNo, source: 'Invoice', note: `Outstanding on ${o.docNo}: ${r2(o.remaining).toFixed(2)}; check the difference (Skonto, fee…)`, lines: [{ ...applied(o), amount: r2(m.amount) }] });
+      } else if (Math.sign(total) === Math.sign(m.amount) && Math.abs(total) > Math.abs(cents(m.amount)) && Math.abs(total) - Math.abs(cents(m.amount)) <= Math.abs(total) * 0.02) {
+        // Paga las citadas menos una deducción pequeña (dm 29.12.2026: 3 facturas, 29.156,05, menos 105,00 de "WE2026/27-194"):
+        // una línea por lo cobrado que las liquida todas; el resto queda pendiente en la última
+        out.set(m.idx, { documentNo, source: 'Invoice', note: `Cited invoices ${cited.map(c => `${c.docNo} (${r2(c.remaining).toFixed(2)})`).join(', ')}: ${(Math.abs(total - cents(m.amount)) / 100).toFixed(2)} less was paid; check the deduction`,
+          lines: [{ ...line(o.side, o.no, name), accountName: name, applies: cited.map(c => ({ docType: docType(c.docType), docNo: c.docNo, amount: r2(c.remaining) })) }] });
       } else {
         out.set(m.idx, { documentNo, source: 'Invoice', note: `Cited invoices ${cited.map(c => `${c.docNo} (${r2(c.remaining).toFixed(2)})`).join(', ')} do not add up to the amount: apply them in BC`, lines: [{ ...line(o.side, o.no, name), accountName: name }] });
       }
@@ -1668,8 +1687,13 @@ export async function sendToBatch(ctx: BcContext, journal: { id: string; code: s
   const { entries: toApply, taken } = await entriesToApply(ctx, movements.flatMap(mv => mv.lines));
   const firstCustomer = [...toApply].find(([l]) => l.accountType === 'Customer')?.[1][0];
   if (firstCustomer && !(await customerApplyAllowed(ctx, firstCustomer.entryNo))) {
-    movements = movements.map(mv => ({ ...mv, lines: mv.lines.flatMap(l => (isMulti(l) && l.accountType === 'Customer' ? splitByDocument(l) || [l] : [l])) }));
-    warnings.push('Customer receipts that apply several invoices were sent as one line per invoice: BC does not allow marking customer entries yet (custom API custLedgerEntries is read-only).');
+    // Un cobro de un cliente es SIEMPRE una sola línea (petición del usuario, 29.12.2026; antes se partía en una por factura):
+    // mientras BC no deje marcar sus movimientos, va sin liquidar y se dice qué facturas marcar en Apply Entries
+    for (const [l, entries] of [...toApply]) {
+      if (l.accountType !== 'Customer') continue;
+      toApply.delete(l);
+      warnings.push(`${l.accountName || l.accountNo} ${r2(l.amount).toFixed(2)}: sent as one line, but NOT applied, because BC does not let the app mark customer entries yet. Before posting, open Apply Entries on that line and mark: ${entries.map(e => e.docNo).join(', ')}`);
+    }
   }
   const nextNo = movements.some(mv => !mv.documentNo.trim()) ? await seriesNumbers(ctx, journal) : null;
   try {

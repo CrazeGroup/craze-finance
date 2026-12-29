@@ -165,6 +165,7 @@ const es: Record<string, string> = {
   'Invoices {docs} match the amount': 'Cuadra con {docs}',
   'Invoices {docs} less {doc} from {name} match the amount': 'Cuadra con {docs} menos {doc} de {name}',
   'Outstanding on {doc}: {amount}; check the difference (Skonto, fee…)': '{doc} tiene pendiente {amount}: revisa la diferencia (Skonto, comisión…)',
+  'Cited invoices {list}: {diff} less was paid; check the deduction': 'Facturas citadas {list}: han pagado {diff} menos; revisa la deducción',
   'Cited invoices {list} do not add up to the amount: apply them in BC': 'Facturas citadas {list}: no suman el importe, liquídalas en BC',
   'Same as the {date} posting': 'Como el {date}',
   '{name} is named in the statement and {doc} is open for this amount': '{name} aparece en el extracto y {doc} está abierta por este importe',

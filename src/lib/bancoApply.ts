@@ -6,7 +6,8 @@ import type { AppliedDoc, SuggestedLine } from '@/lib/banco';
 // BC: la línea del diario lleva un Applies-to ID y cada movimiento abierto el mismo ID y su Amount to Apply.
 // - Proveedores: custom API vendorLedgerEntries (appliesToID, amountToApply).
 // - Clientes: custom API custLedgerEntries, mismos campos, pero de solo lectura el 28.12.2026 ("Entity does not support
-//   modifying data"): la tiene que abrir el desarrollador de BC. Hasta entonces, una línea por documento, como antes.
+//   modifying data"): la tiene que abrir el desarrollador de BC. Hasta entonces, una sola línea sin liquidar
+//   y un aviso con las facturas que marcar (nunca una por documento: petición del usuario, 29.12.2026).
 //   La página 232 "Apply Customer Entries" no sirve como servicio web: al abrirse busca el cliente del cobro ("The
 //   Customer does not exist. No.=''") con cualquier filtro o clave.
 
@@ -86,18 +87,6 @@ export async function customerApplyAllowed(ctx: BcContext, entryNo: number): Pro
   } catch {
     return false;
   }
-}
-
-// Una línea por documento (clientes, si BC no deja marcar sus movimientos). La diferencia con el importe de la línea va a la última; si eso
-// la dejara a cero o con el signo cambiado, null
-export function splitByDocument(l: SuggestedLine): SuggestedLine[] | null {
-  const docs = l.applies!;
-  const lines = docs.map((d): SuggestedLine => ({ ...l, applies: undefined, appliesToDocType: d.docType, appliesToDocNo: d.docNo, amount: d.amount }));
-  const last = lines[lines.length - 1];
-  const amount = (cents(last.amount) + cents(l.amount) - docs.reduce((t, d) => t + cents(d.amount), 0)) / 100;
-  if (!amount || Math.sign(amount) !== Math.sign(last.amount)) return null;
-  last.amount = amount;
-  return lines;
 }
 
 // Marca los movimientos con el ID de la línea y lo comprueba leyéndolos otra vez; si algo falla, los desmarca y da el error
