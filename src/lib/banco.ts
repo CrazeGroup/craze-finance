@@ -51,7 +51,7 @@ export type MovementResult = Movement & {
   alternatives?: { docNo: string; date: string; description: string; balNo: string; amount: number }[];
 };
 export type OpenEntry = { side: 'Customer' | 'Vendor'; no: string; name: string; docType: string; docNo: string; extDocNo: string; remaining: number;
-  description?: string;
+  description?: string; dueDate?: string;
   // Partida en otra divisa: lo pendiente en la moneda de la empresa (al cambio de la factura)
   currency?: string; remainingLCY?: number;
   // Descuento por pronto pago aún posible y hasta cuándo (Pmt. Disc. Tolerance Date, si no Pmt. Discount Date)
@@ -535,8 +535,8 @@ export async function openEntries(ctx: BcContext): Promise<OpenEntry[]> {
   const foreign = (r: any) => (r.currencyCode && Number(r.amount)
     ? { currency: String(r.currencyCode), remainingLCY: r2((Number(r.remainingAmount) || 0) * Number(r.amountLCY) / Number(r.amount)) } : {});
   const [cust, vend] = await Promise.all([
-    bcFetchAll(odataUrl(`${ctx.customApiBase}/custLedgerEntries`, { $filter: 'open eq true', $select: 'customerNo,customerName,documentType,documentNo,externalDocumentNo,description,remainingAmount,remainingPmtDiscPossible,pmtDiscountDate,pmtDiscToleranceDate' }), ctx.token),
-    bcFetchAll(odataUrl(`${ctx.customApiBase}/vendorLedgerEntries`, { $filter: 'open eq true', $select: 'vendorNo,vendorName,documentType,documentNo,externalDocumentNo,description,currencyCode,amount,amountLCY,remainingAmount,remainingPmtDiscPossible,pmtDiscountDate,pmtDiscToleranceDate' }), ctx.token),
+    bcFetchAll(odataUrl(`${ctx.customApiBase}/custLedgerEntries`, { $filter: 'open eq true', $select: 'customerNo,customerName,documentType,documentNo,externalDocumentNo,description,dueDate,remainingAmount,remainingPmtDiscPossible,pmtDiscountDate,pmtDiscToleranceDate' }), ctx.token),
+    bcFetchAll(odataUrl(`${ctx.customApiBase}/vendorLedgerEntries`, { $filter: 'open eq true', $select: 'vendorNo,vendorName,documentType,documentNo,externalDocumentNo,description,dueDate,currencyCode,amount,amountLCY,remainingAmount,remainingPmtDiscPossible,pmtDiscountDate,pmtDiscToleranceDate' }), ctx.token),
   ]);
   const docType = (t: string) => String(t || '').replace(/_x0020_/g, ' ');
   const realDate = (d: any) => (d && !String(d).startsWith('0001') ? String(d).slice(0, 10) : '');
@@ -546,8 +546,8 @@ export async function openEntries(ctx: BcContext): Promise<OpenEntry[]> {
     return pmtDisc && pmtDiscDate ? { pmtDisc, pmtDiscDate } : {};
   };
   return [
-    ...cust.map((r: any) => ({ side: 'Customer' as const, no: r.customerNo, name: r.customerName, description: String(r.description || ''), docType: docType(r.documentType), docNo: String(r.documentNo || ''), extDocNo: String(r.externalDocumentNo || ''), remaining: Number(r.remainingAmount) || 0, ...disc(r) })),
-    ...vend.map((r: any) => ({ side: 'Vendor' as const, no: r.vendorNo, name: r.vendorName, description: String(r.description || ''), docType: docType(r.documentType), docNo: String(r.documentNo || ''), extDocNo: String(r.externalDocumentNo || ''), remaining: Number(r.remainingAmount) || 0, ...foreign(r), ...disc(r) })),
+    ...cust.map((r: any) => ({ side: 'Customer' as const, no: r.customerNo, name: r.customerName, description: String(r.description || ''), docType: docType(r.documentType), docNo: String(r.documentNo || ''), extDocNo: String(r.externalDocumentNo || ''), remaining: Number(r.remainingAmount) || 0, dueDate: realDate(r.dueDate), ...disc(r) })),
+    ...vend.map((r: any) => ({ side: 'Vendor' as const, no: r.vendorNo, name: r.vendorName, description: String(r.description || ''), docType: docType(r.documentType), docNo: String(r.documentNo || ''), extDocNo: String(r.externalDocumentNo || ''), remaining: Number(r.remainingAmount) || 0, dueDate: realDate(r.dueDate), ...foreign(r), ...disc(r) })),
   ];
 }
 
@@ -965,14 +965,19 @@ const amazonPaymentNo = (purpose: string) => purpose.match(/PAYMENT-NUM\s+([\d ]
 const ownAccount = (m: Movement) => !!m.iban && !!m.account && (m.account === m.iban || m.account.endsWith(m.iban));
 
 type Rule = {
-  accountType: AccountType; accountNo: string; description: string; usesPurpose: boolean; date: string; text: string; amount: number;
+  accountType: AccountType; accountNo: string; description: string; usesPurpose: boolean; date: string; text: string; amount: number; obo: string;
   lines: { accountType: AccountType; accountNo: string; description: string; amount: number }[];
 };
+
+// En nombre de quién se cobra o paga ("/OBO/DHL PAKET GMBH/KD …"): DHL AG carga desde el mismo IBAN los recibos de DHL
+// Paket (7030900) y de Deutsche Post (7300113); feedback 28.12.2026
+const onBehalfOf = (m: Movement) => normName(m.purpose.match(/\/OBO\/([^/]+)/)?.[1] || '');
 
 // Lo que se hizo con cada contrapartida (IBAN y nombre) en los movimientos ya registrados
 function learnRules(movements: Movement[], matched: Map<number, LedgerEntry[]>, bankNo: string) {
   const byIban = new Map<string, Rule[]>();
   const byName = new Map<string, Rule[]>();
+  const byObo = new Map<string, Rule[]>();
   for (const m of movements) {
     const entries = (matched.get(m.idx) || []).filter(e => e.balNo !== bankNo);
     if (!entries.length) continue;
@@ -985,20 +990,44 @@ function learnRules(movements: Movement[], matched: Map<number, LedgerEntry[]>, 
       const t = toAccountType(e.balType);
       return t && e.balNo ? [{ accountType: t, accountNo: e.balNo, description: e.description, amount: e.amount }] : [];
     });
-    const rule: Rule = { accountType, accountNo: main.balNo, description: main.description, usesPurpose, date: m.date, text: m.text, amount: m.amount, lines };
+    const rule: Rule = { accountType, accountNo: main.balNo, description: main.description, usesPurpose, date: m.date, text: m.text, amount: m.amount, obo: onBehalfOf(m), lines };
     const keep = (map: Map<string, Rule[]>, key: string) => { if (key) map.set(key, [...(map.get(key) || []), rule]); };
     // Las remesas y traspasos llevan la propia cuenta como contrapartida: no identifican a nadie
     if (!ownAccount(m)) keep(byIban, m.iban);
     keep(byName, normName(m.name));
+    keep(byObo, rule.obo);
   }
-  return { byIban, byName };
+  return { byIban, byName, byObo };
+}
+
+// Contrapartida → cuentas a las que se ha registrado, aprendido de cada extracto y guardado (ApiConfig
+// banco:iban-accounts:<empresa>:<cuenta>) para los extractos cortos, sin movimientos anteriores de donde copiar: el CSV de
+// un solo día daba 6855 00 para un cobro de REWE International (feedback 28.12.2026). Clave: en nombre de quién (/OBO/) o
+// el IBAN. Solo se usa si siempre ha ido a la misma cuenta
+export type KnownAccounts = Record<string, Record<string, string>>;
+const knownKey = (m: Movement) => { const o = onBehalfOf(m); return o ? `obo:${o}` : ownAccount(m) ? '' : m.iban; };
+export function learnAccounts(known: KnownAccounts, movements: Movement[], matched: Map<number, LedgerEntry[]>, bankNo: string) {
+  let changed = false;
+  for (const m of movements) {
+    const k = knownKey(m);
+    const entries = (matched.get(m.idx) || []).filter(e => e.balNo && e.balNo !== bankNo && toAccountType(e.balType));
+    if (!k || !entries.length) continue;
+    const main = entries.reduce((a, b) => (Math.abs(b.amount) > Math.abs(a.amount) ? b : a));
+    const account = `${toAccountType(main.balType)}|${main.balNo}`;
+    if ((known[k]?.[account] || '') >= m.date) continue;
+    known[k] = { ...known[k], [account]: m.date };
+    changed = true;
+  }
+  return changed;
 }
 
 // De lo hecho con la contrapartida: el mismo importe (cuota, alquiler, comisión); si no, el mismo tipo de movimiento
 // (p. ej. la transferencia y su comisión), y si no, lo más reciente
 function pickRule(m: Movement, rules: Rule[] | undefined) {
   if (!rules?.length) return null;
-  const recent = [...rules].sort((a, b) => b.date.localeCompare(a.date));
+  const obo = onBehalfOf(m);
+  const sameObo = obo ? rules.filter(r => r.obo === obo) : [];
+  const recent = [...(sameObo.length ? sameObo : rules)].sort((a, b) => b.date.localeCompare(a.date));
   return recent.find(r => cents(r.amount) === cents(m.amount)) || recent.find(r => r.text === m.text) || recent[0];
 }
 
@@ -1018,7 +1047,9 @@ const GENERIC = new Set(['compra', 'compras', 'tarj', 'tarjeta', 'card', 'transf
   'aktiengesellschaft', 'company', 'unlimited', 'spain', 'espana', 'services', 'servicios', 'international', 'group', 'holding', 'gutschrift',
   'lastschrift', 'ueberweisung', 'uberweisung', 'folgelastschrift', 'erstlastschrift', 'kartenzahlung', 'girocard', 'sabadell', 'santander',
   // Sammelüberweisung del online banking ("DATUM 23.11.2026, 18.01 UHR ANZAHL 11"): no dice a quién se paga
-  'datum', 'uhr', 'anzahl', 'conto', 'online', 'term']);
+  'datum', 'uhr', 'anzahl', 'conto', 'online', 'term',
+  // "Siehe Avis …" / "siehe Anlage": un cobro de REWE International salía como "Entgeltabrechnung siehe Anlage" (28.12.2026)
+  'siehe', 'anlage']);
 const PLACES = new Set(['barcelona', 'madrid', 'valencia', 'sevilla', 'bilbao', 'palma', 'malaga', 'zaragoza', 'terrassa', 'badalona', 'hospitalet',
   'karlsruhe', 'berlin', 'hamburg', 'munchen', 'muenchen', 'frankfurt', 'koln', 'koeln', 'stuttgart', 'dusseldorf', 'london', 'zurich', 'wien', 'paris']);
 const words = (s: string, own: Set<string>) => new Set(normName(s).split(' ').filter(w => w.length >= 3 && !/\d/.test(w) && !GENERIC.has(w) && !own.has(w)));
@@ -1215,7 +1246,8 @@ function citedEntries(m: Movement, open: OpenEntry[], side: 'Customer' | 'Vendor
     if (o.docNo.length >= 6 && text.includes(` ${o.docNo.toUpperCase()} `)) return true;
     // Nº de factura escrito como año + número: CRZ-SI26-03170 = "Nr. 2603170" (REWE, feedback 10.12.2026)
     const yn = o.docNo.match(/(\d{2})-(\d{4,6})$/);
-    if (yn && runs.has(yn[1] + yn[2])) return true;
+    // y desde diciembre con un 1 delante: CRZ-SI26-03558 = "Nr. 12603558" (REWE, feedback 28.12.2026)
+    if (yn && (runs.has(yn[1] + yn[2]) || runs.has(`1${yn[1]}${yn[2]}`))) return true;
     const ext = o.extDocNo.toUpperCase().replace(/[^A-Z0-9]/g, '');
     return ext.length >= 6 && compact.includes(ext);
   });
@@ -1276,6 +1308,32 @@ function applyWithinAccount(m: Movement, side: 'Customer' | 'Vendor', no: string
     const taken = [discAt(m.date, net[0])];
     return { lines: withDisc([net[0]], taken), note: `Document ${net[0].docNo} ${discText(taken)} matches the amount${net.length > 1 ? ` (and ${net.length - 1} more)` : ''}${lateDiscNote(m, [net[0]], taken)}` };
   }
+  const invoices = own.filter(o => /invoice|credit/i.test(o.docType));
+  // Las que vencen el mismo día, hasta 10 días antes o 3 después del movimiento (feedback 28.12.2026): REWE International
+  // paga juntas las 3 del vencimiento, con su descuento; el Zollaufschub, las 14 del mes, con pequeñas diferencias por
+  // declaraciones de DHL aún sin registrar (23,61 de 228.553,78): hasta el 0,05 % y 100, solo con 5 o más facturas
+  const gap = (d: string) => (Date.parse(d) - Date.parse(m.date)) / 86400000;
+  const dues = [...new Set(invoices.map(o => o.dueDate || ''))].filter(d => d && gap(d) >= -10 && gap(d) <= 3).sort((a, b) => Math.abs(gap(a)) - Math.abs(gap(b)));
+  let nearly: { docs: OpenEntry[]; diff: number; due: string } | null = null;
+  for (const due of dues) {
+    const docs = invoices.filter(o => o.dueDate === due);
+    if (docs.length < 2) continue;
+    const when = due.split('-').reverse().join('.');
+    const taken = exactDiscounts(m.date, docs, m.amount);
+    if (taken) return { lines: withDisc(docs, taken), note: `The ${docs.length} documents due on ${when} ${taken.some(Boolean) ? `${discText(taken)} ` : ''}add up to the amount${lateDiscNote(m, docs, taken)}` };
+    const diff = target - docs.reduce((t, o) => t + cents(o.remaining), 0);
+    if (!nearly && docs.length >= 5 && Math.abs(diff) <= Math.min(10000, Math.abs(target) * 0.0005)) nearly = { docs, diff: diff / 100, due: when };
+  }
+  if (nearly) {
+    const line: SuggestedLine = {
+      accountType: side, accountNo: no, accountName: name, description: `${name} ${m.purpose}`.substring(0, 100), amount: r2(m.amount),
+      applies: nearly.docs.map(o => ({ docType: docType(o.docType), docNo: o.docNo, amount: r2(o.remaining) })),
+    };
+    return { lines: [line], note: `The ${nearly.docs.length} documents due on ${nearly.due} add up to the amount except ${nearly.diff.toFixed(2)}: check the difference` };
+  }
+  // Una sola con unos céntimos de diferencia (HENNER: factura 132,32, recibo 132,31): la que antes vence
+  const almost = invoices.filter(o => Math.abs(target) >= 2000 && Math.abs(cents(o.remaining) - target) <= 5).sort((a, b) => String(a.dueDate || '').localeCompare(String(b.dueDate || '')))[0];
+  if (almost) return { lines: [lineFor(almost, m.amount)], note: `Document ${almost.docNo} has ${r2(almost.remaining).toFixed(2)} outstanding, ${Math.abs(r2(almost.remaining - m.amount)).toFixed(2)} of difference` };
   // Varias que suman el importe: solo facturas / abonos (sin pagos sueltos), como mucho 4, y en una cuenta con pocas
   // partidas abiertas (en el proveedor de tickets VE-00078, con decenas, 7 partidas mezcladas sumaban por casualidad
   // los 73,08 de un ticket de CONSUM; feedback 10.12.2026)
@@ -1333,9 +1391,9 @@ function matchParty(m: Movement, parties: Party[]) {
 // CRAZE IBERIA S.L." no es un cobro de CRAZE GmbH)
 export function suggest(
   movements: Movement[], matched: Map<number, LedgerEntry[]>, bankNo: string, open: OpenEntry[], parties: Party[],
-  history: LedgerEntry[] = [], ownName = '', owners?: IbanOwners,
+  history: LedgerEntry[] = [], ownName = '', owners?: IbanOwners, known: KnownAccounts = {},
 ): Map<number, Suggestion> {
-  const { byIban, byName } = learnRules(movements, matched, bankNo);
+  const { byIban, byName, byObo } = learnRules(movements, matched, bankNo);
   const books = bookings(history, bankNo);
   const own = new Set(normName(ownName).split(' '));
   const partyName = new Map(parties.map(p => [`${p.side}|${p.no}`, p.name]));
@@ -1420,7 +1478,14 @@ export function suggest(
     }
 
     // Misma contrapartida en movimientos ya registrados
-    let rule = pickRule(m, (m.iban && !ownAccount(m) && byIban.get(m.iban)) || byName.get(normName(m.name)));
+    let rule = pickRule(m, byObo.get(onBehalfOf(m)) || (m.iban && !ownAccount(m) && byIban.get(m.iban)) || byName.get(normName(m.name)));
+    if (!rule) {
+      const accounts = Object.entries(known[knownKey(m)] || {});
+      if (accounts.length === 1) {
+        const [accountType, accountNo] = accounts[0][0].split('|') as [AccountType, string];
+        rule = { accountType, accountNo, description: '', usesPurpose: true, date: accounts[0][1], text: m.text, amount: m.amount, obo: '', lines: [] };
+      }
+    }
     // La misma contrapartida a veces se registra en cuentas distintas según el concepto (Bundeskasse: ZOLL o EUST;
     // Stadt Karlsruhe: Gewerbesteuer 3035 o Grundsteuer 7680): si lo copiado no tiene nada que ver con este concepto y
     // el histórico encuentra una cuenta por la referencia o por una palabra del concepto, gana el histórico
@@ -1430,6 +1495,12 @@ export function suggest(
       const related = !ruleWords.length || ruleWords.some(w => compact.includes(w));
       const hist = related ? null : fromHistory(m, books, own);
       if (hist && (hist.ref || hist.purposeHit) && hist.key !== `${rule.accountType}|${rule.accountNo}`) rule = null;
+    }
+    // La misma referencia (≥ 8 cifras, siempre en una sola cuenta) registrada antes en otra cuenta manda sobre lo último de
+    // la contrapartida: "ZOLLAUFSCHUB 700080055857" es EUST 7300185 y "ZOLLAUFSCHUB 700160948752" ZOLL 7300184 (28.12.2026)
+    if (rule?.usesPurpose) {
+      const hist = fromHistory(m, books, own);
+      if (hist?.ref && hist.key !== `${rule.accountType}|${rule.accountNo}`) rule = null;
     }
     if (rule) {
       const when = `Same as the ${rule.date.split('-').reverse().join('.')} posting`;
@@ -1620,8 +1691,13 @@ export async function sendToBatch(ctx: BcContext, journal: { id: string; code: s
         ...(c.applies ? { Applies_to_Doc_Type: c.applies.type, Applies_to_Doc_No: c.applies.no } : {}),
       });
     } catch (e: any) {
-      warnings.push(`Could not set the document type or the application on the lines (${String(e?.message || e).substring(0, 160)}): check it in BC.`);
-      break;
+      // Que BC rechace una línea no deja sin liquidar las siguientes (feedback 28.12.2026: un Applies-to a una devolución
+      // con fecha posterior dejó sin aplicar las 15 líneas de detrás). Esa se queda con su tipo de documento y se avisa
+      const msg = String(e?.message || e).replace(/^BC PATCH [^:]*: /, '').substring(0, 240);
+      if (c.applies) {
+        await bcRequest('PATCH', key(c.lineNumber), ctx.token, { Document_Type: c.docType }).catch(() => {});
+        warnings.push(`${c.documentNumber || c.lineNumber}: the line was created but not applied to ${c.applies.type} ${c.applies.no} (${msg}). Apply it in BC before posting.`);
+      } else warnings.push(`${c.documentNumber || c.lineNumber}: could not set the document type (${msg}): check it in BC.`);
     }
   }
   // Una línea que liquida varios documentos: el Applies-to ID es el nº de documento de la línea, como en BC (con sufijo si

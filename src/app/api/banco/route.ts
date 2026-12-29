@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import prisma from '@/lib/prisma';
 import { bcFetchAll, getBcContext, odataUrl } from '@/lib/bcClient';
+import { learnAccounts, type KnownAccounts } from '@/lib/banco';
 import {
   bankBalanceBefore, balanceCutoff, statementOpensAt, bankLedgerEntries, glLedgerEntries, cardCatchAll, normName, batchLines, journalByCode, matchBatch, matchLoose, matchMovements, accountNamesOf, openEntries, partyChecker, ibanOwners, parseBankFile, collapseGroups, suggest,
   type Movement, type MovementResult, type Party, type Suggestion,
@@ -184,7 +185,11 @@ export async function POST(req: Request) {
     const diffs = Array.from(loose.entries()).filter(([, n]) => n.kind === 'amount')
       .map(([i, n]) => ({ date: [parsed[i].date, n.bcDate].sort()[1], diff: n.diff }));
     const cutoff = opening == null ? null : balanceCutoff(parsed, history, opening, start, diffs);
-    const suggestions = suggest(movements, matched, bankNo, open, parties, history, companyId, owners);
+    // Cuenta de cada contrapartida aprendida de este y de los extractos anteriores
+    const knownCfg = `banco:iban-accounts:${companyId}:${bankNo}`;
+    const known: KnownAccounts = JSON.parse((await prisma.apiConfig.findUnique({ where: { key: knownCfg } }))?.config || '{}');
+    if (learnAccounts(known, movements, matched, bankNo)) await prisma.apiConfig.upsert({ where: { key: knownCfg }, update: { config: JSON.stringify(known) }, create: { key: knownCfg, url: '', config: JSON.stringify(known) } });
+    const suggestions = suggest(movements, matched, bankNo, open, parties, history, companyId, owners, known);
     const cardDoubt = new Set<number>();
     // Tarjeta: la descripción de cada línea es el texto del extracto ("FREENOW*ED52KT-2 FREE-NOW.COM"), para que el
     // siguiente extracto lo encuentre en el historial (las de antes llevaban "MyTaxi Iberia S.L." o "C.C. Aschen")

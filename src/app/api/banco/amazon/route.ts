@@ -122,12 +122,18 @@ export async function POST(req: Request) {
       if (!base) return null;
       const same = paidOpen.filter(o => Math.sign(o.remaining) === Math.sign(amount) && carriesNumber(base, o.extDocNo, o.description || ''));
       const o = same.find(x => cents(x.remaining) === cents(amount)) || same.find(x => Math.abs(x.remaining) > Math.abs(amount));
-      if (o) return { side: o.side, no: o.no, open: o };
+      if (o) return { side: o.side, no: o.no, open: o, orig: true };
       const orig = entries.find(e => (e.balType === 'Customer' || e.balType === 'Vendor') && Math.sign(e.amount) === -Math.sign(amount) && carriesNumber(base, '', e.description));
       const [side, no] = orig ? [orig.balType, orig.balNo]
         : /^\d{8,}$/.test(base) ? (Array.from(backs.get(country)?.entries() || []).sort((a, b) => b[1] - a[1])[0]?.[0] || '|').split('|') : ['', ''];
-      return no ? { side: side as 'Customer' | 'Vendor', no, open: null } : null;
+      return no ? { side: side as 'Customer' | 'Vendor', no, open: null, orig: !!orig } : null;
     };
+    // Sin documento en BC: devolución de un descuento que no se encuentra ("…R1") o pedido sin factura ("ES_MISSING_PO_…"):
+    // a la provisión 3070 01 Rückstellungen Amazon Payment/Refund, como se registran (feedback 28.12.2026: 34,80, 174,30
+    // y 52,56). La cuenta contable del último registrado así en AMAVEN; en CRAZE GmbH, 3070 01 si no hay ninguno
+    const noDocument = (no: string) => /^\d{8,}R\d*$/.test(no) || /MISSING_PO/i.test(no);
+    const provision = entries.filter(e => e.balType === 'G/L Account' && noDocument(e.description.split(/\s/)[0]))
+      .sort((a, b) => b.date.localeCompare(a.date))[0]?.balNo || (company === 'CRAZE' ? '3070 01' : '');
     const nameOf = new Map(open.map(o => [`${o.side}|${o.no}`, o.name]));
     // Solo facturas y abonos (no pagos abiertos que lleven ese nº como documento externo)
     const docs = open.filter(o => /invoice|credit/i.test(o.docType));
@@ -144,7 +150,7 @@ export async function POST(req: Request) {
         items = await remittanceItems(r);
         store.items[r.uniquePaymentId] = items;
       }
-      let applied = 0, returned = 0, byCountry = 0, empty = 0;
+      let applied = 0, returned = 0, provisioned = 0, byCountry = 0, empty = 0;
       const lines: SuggestedLine[] = items.map(i => {
         const amount = r2(i.netPaid);
         // Factura abierta con ese nº: de cliente (nuestras facturas de venta) o de proveedor (notas de cargo de Amazon)
@@ -152,7 +158,7 @@ export async function POST(req: Request) {
         const v = vendByDoc.get(i.invoiceNumber);
         const o = c && (!v || amount > 0) ? c : v;
         // Nº de factura primero y luego la descripción de Amazon (p. ej. "5801993443 - SPA-111711130-5801993443")
-        const description = ([i.invoiceNumber, i.description].filter(Boolean).join(' - ') || 'AMAZON VENDOR').substring(0, 100);
+        const description = ([i.invoiceNumber, i.description].filter(Boolean).join(' - ') || 'AMAZON VENDOR').replace(/\s+/g, ' ').substring(0, 100);
         if (o) {
           applied++;
           return {
@@ -161,6 +167,10 @@ export async function POST(req: Request) {
           } as SuggestedLine;
         }
         const back = reversal(r.country, i.invoiceNumber, amount);
+        if (provision && amount > 0 && noDocument(i.invoiceNumber) && !back?.orig) {
+          provisioned++;
+          return { accountType: 'G/L Account', accountNo: provision, accountName: '', description, amount } as SuggestedLine;
+        }
         if (back) {
           returned++;
           return {
@@ -181,6 +191,7 @@ export async function POST(req: Request) {
         items.length === 1 ? 'Remittance with 1 invoice' : `Remittance with ${items.length} invoices`,
         applied ? `Open invoices applied for ${applied} items` : '',
         returned ? `Refunds of earlier deductions for ${returned} items (account of the deduction, applied when still open)` : '',
+        provisioned ? `Account ${provision} (Amazon refund provision) for ${provisioned} items with no document in BC` : '',
         byCountry ? `Usual ${r.country} account for ${byCountry} items (no open invoice with that no.)` : '',
         empty ? `No account for ${empty} items` : '',
         Math.abs(diff) >= 0.01 ? `The detail does not add up to the payment (${diff.toFixed(2)})` : '',
