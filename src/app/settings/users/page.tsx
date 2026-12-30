@@ -28,6 +28,7 @@ const MODULES = [
   { id: 'customer_margin', label: 'Customer Margin (CRAZE GmbH)' },
   { id: 'costs_increase', label: 'Costs Increase Revision (CRAZE GmbH)' },
   { id: 'cost_plus', label: 'Cost Plus Calculation (Craze Iberia SL)' },
+  { id: 'containers', label: 'Containers (CRAZE GmbH)' },
   { id: 'intrastat', label: 'Intrastat (CRAZE GmbH)' },
   { id: 'intercompany', label: 'Intercompany' },
   { id: 'payment_proposal', label: 'Payment Proposal' },

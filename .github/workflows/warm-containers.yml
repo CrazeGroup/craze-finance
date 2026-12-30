@@ -1,0 +1,33 @@
+# Containers: cada hora busca las facturas nuevas registradas en BC y lee sus PDF (una vez cada uno), para que la página
+# las reconozca sin esperar. Se repite hasta que no quede ninguna (pending = 0). De enero a junio también el año anterior.
+name: Containers - facturas nuevas
+
+on:
+  schedule:
+    - cron: '27 * * * *'
+  workflow_dispatch:
+
+jobs:
+  warm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Leer facturas nuevas
+        env:
+          APP_URL: ${{ vars.APP_URL || 'https://craze-finance-iota.vercel.app' }}
+          INTERNAL_API_TOKEN: ${{ secrets.INTERNAL_API_TOKEN }}
+        run: |
+          fail=0
+          years="$(date -u +%Y)"
+          [ "$(date -u +%-m)" -le 6 ] && years="$years $(( $(date -u +%Y) - 1 ))"
+          for year in $years; do
+            for i in $(seq 1 10); do
+              code=$(curl -s -o out.json -w '%{http_code}' -m 290 -H "Authorization: Bearer $INTERNAL_API_TOKEN" \
+                -b "craze_selected_company=CRAZE" "$APP_URL/api/containers?year=$year&force=1" || echo 000)
+              pending=$(jq -r '.pending // "?"' out.json 2>/dev/null || echo "?")
+              echo "$year · vuelta $i → $code, pendientes $pending"
+              if [ "$code" != "200" ]; then head -c 300 out.json; echo; fail=1; break; fi
+              [ "$pending" = "0" ] && break
+            done
+          done
+          exit $fail
