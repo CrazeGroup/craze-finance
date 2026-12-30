@@ -199,6 +199,7 @@ const es: Record<string, string> = {
   'Choose the bank account.': 'Elige la cuenta de banco.',
   'The file has no transactions.': 'El fichero no tiene movimientos.',
   'The file only has vorgemerkt transactions ({n}, held and not yet charged to the account): there is nothing to post.': 'El fichero solo tiene movimientos vorgemerkt ({n}, retenidos y aún no cargados en la cuenta): no hay nada que registrar.',
+  'Posted in BC with the opposite sign: {entry}. Reverse that entry in BC before sending this one': 'Registrado en BC con el signo contrario: {entry}. Anula ese movimiento en BC antes de enviar este',
   'Already posted? {list} unmatched on this account': '¿Ya registrado? {list} sin cuadrar con esta cuenta',
   'The statement is for account {file}, but BC account {bank} has IBAN {iban}.': 'El extracto es de la cuenta {file} y la cuenta {bank} de BC tiene el IBAN {iban}.',
   // src/app/api/banco/amazon/route.ts

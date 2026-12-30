@@ -25,7 +25,7 @@ const cardKey = (purpose: string) => normName(purpose.split(/[*#]/)[0]).replace(
 // (feedback Jordi Osorio 22.12.2026)
 const AMAZON_TLR_DAYS = 5;
 async function amazonPaymentNumbers(
-  companyId: string, movements: Movement[], matched: Map<number, unknown>, suggestions: Map<number, Suggestion>, history: { docNo: string }[],
+  companyId: string, movements: Movement[], matched: Map<number, unknown>, suggestions: Map<number, Suggestion>, history: { docNo: string; amount: number; reversed?: boolean }[],
 ) {
   const pending = movements.filter(m => !matched.has(m.idx) && m.amount > 0 && /amazon/i.test(m.name) && !/PAYMENT-NUM/i.test(m.purpose) && suggestions.has(m.idx) && !suggestions.get(m.idx)!.documentNo);
   if (!pending.length) return;
@@ -48,7 +48,9 @@ async function amazonPaymentNumbers(
     const live = await vendorRemittances(from, to, companyId).catch((e: any) => { apiError = e.message; return [] as Remittance[]; });
     for (const r of live) byId.set(r.uniquePaymentId, r);
   }
-  const used = new Set([...history.map(e => e.docNo), ...movements.map(m => m.purpose.match(/PAYMENT-NUM\s+([\d ]{6,})/i)?.[1].replace(/\s/g, '')).filter(Boolean) as string[]]);
+  // Solo ocupan su nº los cobros registrados: uno anulado, o registrado con el signo contrario, no (feedback 29.12.2026: el nº
+  // 100000134001101 no se proponía y el cobro acabó en AMAVEN con el nº de la serie del lote)
+  const used = new Set([...history.filter(e => !e.reversed && e.amount > 0).map(e => e.docNo), ...movements.map(m => m.purpose.match(/PAYMENT-NUM\s+([\d ]{6,})/i)?.[1].replace(/\s/g, '')).filter(Boolean) as string[]]);
   const cents = (v: number) => Math.round(v * 100);
   const pairs = pending.flatMap(m => [...byId.values()]
     .filter(r => r.paymentNumber && !used.has(r.paymentNumber) && cents(r.amount) === cents(m.amount) && r.date <= m.date && r.date >= new Date(Date.parse(m.date) - AMAZON_TLR_DAYS * day).toISOString().slice(0, 10))
@@ -274,6 +276,7 @@ export async function POST(req: Request) {
     const usedEntries = new Set(Array.from(matched.values()).flat().map(e => e.entryNo));
     const freeEntries = entries.filter(e => !usedEntries.has(e.entryNo));
 
+    const firstDate = movements.reduce((a, m) => (m.date < a ? m.date : a), movements[0].date);
     const results: MovementResult[] = movements.map(m => {
       const es = matched.get(m.idx);
       const alt = info.alternatives.get(m.idx);
@@ -290,10 +293,16 @@ export async function POST(req: Request) {
       // Movimientos de banco sin cuadrar de la misma cuenta y fechas cercanas: puede que ya esté registrado con otro importe
       const accounts = new Set(s?.lines.map(l => l.accountNo).filter(Boolean));
       const near = freeEntries.filter(e => accounts.has(e.balNo) && Math.abs(Date.parse(e.date) - Date.parse(m.date)) <= 7 * 86400000);
-      if (s && near.length) {
+      // El mismo importe con el signo contrario, sin cuadrar, en las fechas del extracto y contra la misma cuenta (o con el mismo
+      // nº de documento): se registró al revés. Se dice claramente: hay que anularlo antes de enviar este (feedback 29.12.2026)
+      const wrongSign = s ? freeEntries.find(e => Math.round(e.amount * 100) === -Math.round(m.amount * 100) && e.date >= firstDate
+        && Math.abs(Date.parse(e.date) - Date.parse(m.date)) <= 7 * 86400000 && (accounts.has(e.balNo) || (!!s.documentNo && e.docNo === s.documentNo))) : undefined;
+      if (s && wrongSign) {
+        s.note = [`Posted in BC with the opposite sign: ${wrongSign.docNo} ${wrongSign.date.split('-').reverse().join('.')} ${wrongSign.amount.toFixed(2)}. Reverse that entry in BC before sending this one`, s.note].filter(Boolean).join(' · ');
+      } else if (s && near.length) {
         s.note = [s.note, `Already posted? ${near.map(e => `${e.docNo} ${e.date.split('-').reverse().join('.')} ${e.amount.toFixed(2)}`).join(', ')} unmatched on this account`].filter(Boolean).join(' · ');
       }
-      return { ...m, status: 'new', matched: [], suggestion: s, doubtful: near.length > 0 || cardDoubt.has(m.idx) };
+      return { ...m, status: 'new', matched: [], suggestion: s, doubtful: near.length > 0 || !!wrongSign || cardDoubt.has(m.idx) };
     });
 
     const bank = await bcFetchAll(odataUrl(`${ctx.apiBase}/bankAccounts`, { $filter: `number eq '${bankNo.replace(/'/g, "''")}'`, $select: 'iban' }), ctx.token).catch(() => []);
