@@ -150,7 +150,7 @@ export default function ContainersView() {
   };
 
   const btn = (on: boolean) => `px-3 py-1.5 rounded-md text-sm font-semibold ${on ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-900'}`;
-  const th = 'px-2 py-2 text-right whitespace-nowrap';
+  const th = 'px-2 py-2 text-right';
   const totals = (rows: Row[]) => (
     <>
       {KINDS.map(k => <td key={k.id} className="px-2 py-2 text-right whitespace-nowrap">{money(rows.reduce((a, r) => a + sum(r, k.id), 0))}</td>)}
@@ -212,7 +212,7 @@ export default function ContainersView() {
                 <thead className="text-gray-600">
                   <tr>
                     <SortTh k="container" className="px-3 py-2 text-left whitespace-nowrap">{t('Container')}</SortTh>
-                    <SortTh k="refs" className="px-2 py-2 text-left whitespace-nowrap">{t('China invoice')}</SortTh>
+                    <SortTh k="refs" className="px-2 py-2 text-left">{t('China invoice')}</SortTh>
                     <SortTh k="vessel" className="px-2 py-2 text-left">{t('Vessel')}</SortTh>
                     <SortTh k="etd" className="px-2 py-2 text-left">ETD</SortTh>
                     <SortTh k="eta" className="px-2 py-2 text-left">ETA</SortTh>
@@ -220,7 +220,7 @@ export default function ContainersView() {
                     {KINDS.map(k => <SortTh key={k.id} k={k.id} right className={th}><span title={t(k.hint)}>{t(k.label)}</span></SortTh>)}
                     <SortTh k="logistics" right className={th}><span title={t('China handling + China freight + Import Germany + Customs duty')}>{t('Logistics cost')}</span></SortTh>
                     <SortTh k="pct" right className={th}>{t('% of goods value')}</SortTh>
-                    <SortTh k="done" className="px-2 py-2 text-center whitespace-nowrap">{t('Invoices received')}</SortTh>
+                    <SortTh k="done" className="px-2 py-2 text-center">{t('Invoices received')}</SortTh>
                   </tr>
                 </thead>
                 <tbody>
@@ -238,7 +238,7 @@ export default function ContainersView() {
                           <React.Fragment key={r.id}>
                             <tr className="border-t border-gray-100 hover:bg-gray-50 cursor-pointer" onClick={() => setOpen(p => { const x = new Set(p); if (x.has(r.id)) x.delete(r.id); else x.add(r.id); return x; })}>
                               <td className="px-3 py-2 font-semibold whitespace-nowrap">{isOpen ? <ChevronDown size={13} className="inline mr-1 text-gray-400" /> : <ChevronRight size={13} className="inline mr-1 text-gray-400" />}{r.container || <span className="font-normal text-gray-400">{t('No container no.')}</span>}</td>
-                              <td className="px-2 py-2 whitespace-nowrap">{r.refs.join(', ')}</td>
+                              <td className="px-2 py-2">{r.refs.map(x => <span key={x} className="block whitespace-nowrap">{x}</span>)}</td>
                               <td className="px-2 py-2 text-gray-500">{r.vessel}</td>
                               <td className="px-2 py-2 whitespace-nowrap">{day(r.etd)}</td>
                               <td className="px-2 py-2 whitespace-nowrap">{day(r.eta)}</td>
