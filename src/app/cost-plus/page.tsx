@@ -148,7 +148,7 @@ export default function CostPlusPage() {
       if (!c && view.payroll[m]) return null;
       const rows = [
         ...CONCEPTS.map((k, i) => row(k.key, t(k.label), 'concept', c?.[i] || 0, t('Payroll'))),
-        row('other', t('Other expenses'), 'concept', view.other[m], t('Group 6 without 640/642')),
+        row('other', t('Other expenses'), 'concept', view.other[m], t('Group 6 without 640/642/6300')),
       ];
       const sumOf = (k: 'amount' | 'gmbh' | 'ag') => r2(sum(rows.map(r => r[k])));
       const base: InvRow = { key: 'base', label: t('Cost base'), kind: 'base', amount: sumOf('amount'), gmbh: sumOf('gmbh'), ag: sumOf('ag') };
@@ -236,7 +236,7 @@ export default function CostPlusPage() {
               {saveError && <ErrorBox message={t('Could not save: {msg}', { msg: tx(saveError) })} />}
 
               {/* 1. Gastos mensuales */}
-              <Section title={`1. ${t('Monthly expenses')}`} source={t('G/L entries of the group 6 accounts, without year-end closing entries · payroll = 640 Salaries and wages + 642 Social security paid by the company · click a row to see its accounts (click a column header to sort them)')}>
+              <Section title={`1. ${t('Monthly expenses')}`} source={t('G/L entries of the group 6 accounts, without year-end closing entries or corporate income tax (6300) · payroll = 640 Salaries and wages + 642 Social security paid by the company · click a row to see its accounts (click a column header to sort them)')}>
                 <div className="bg-white rounded-xl border border-gray-200 table-scroll">
                   <table className="w-full text-sm">
                     <thead className="bg-gray-50 border-b border-gray-200">
@@ -265,7 +265,7 @@ export default function CostPlusPage() {
                         </Fragment>
                       ))}
                       <tr className="border-t-2 border-gray-900 font-bold bg-gray-50">
-                        <td className="py-2 px-2">{t('Total group 6')}</td>
+                        <td className="py-2 px-2">{t('Total group 6 without 6300')}</td>
                         {view.months.map(m => <td key={m} className={td}>{money(view.payroll[m] + view.other[m])}</td>)}
                         <td className={td}>{money(sum(view.payroll) + sum(view.other))}</td>
                       </tr>

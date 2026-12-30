@@ -6,12 +6,12 @@ const costPlus: Record<string, string> = {
   'Cost Plus Calculation is only available for Craze Iberia SL.': 'El cálculo cost plus solo está disponible para Craze Iberia SL.',
   'Reading the G/L entries of group 6…': 'Leyendo los movimientos contables del grupo 6…',
   'Monthly expenses': 'Gastos mensuales',
-  'G/L entries of the group 6 accounts, without year-end closing entries · payroll = 640 Salaries and wages + 642 Social security paid by the company · click a row to see its accounts (click a column header to sort them)':
-    'Movimientos contables de las cuentas del grupo 6, sin los asientos de cierre · nóminas = 640 Sueldos y salarios + 642 S.S. cargo empresa · clic en una fila para ver sus cuentas (clic en la cabecera de una columna para ordenarlas)',
+  'G/L entries of the group 6 accounts, without year-end closing entries or corporate income tax (6300) · payroll = 640 Salaries and wages + 642 Social security paid by the company · click a row to see its accounts (click a column header to sort them)':
+    'Movimientos contables de las cuentas del grupo 6, sin los asientos de cierre ni el impuesto sobre beneficios (6300) · nóminas = 640 Sueldos y salarios + 642 S.S. cargo empresa · clic en una fila para ver sus cuentas (clic en la cabecera de una columna para ordenarlas)',
   'Expenses / account': 'Gasto / cuenta',
   'Payroll expenses (640 + 642)': 'Gastos de nóminas (640 + 642)',
   'Other expenses': 'Resto de gastos',
-  'Total group 6': 'Total grupo 6',
+  'Total group 6 without 6300': 'Total grupo 6 sin 6300',
   'Payroll split by month': 'Desglose de nóminas por mes',
   'BC posts the payroll as one entry, so each month is split with the % entered here (yellow, saved for everyone); months without their own % use the default % · the amounts add up to 640 + 642 to the cent':
     'BC contabiliza la nómina en un solo asiento, así que cada mes se reparte con el % que se introduce aquí (amarillo, se guarda para todos); los meses sin % propio usan el % por defecto · los importes cuadran al céntimo con 640 + 642',
@@ -45,7 +45,7 @@ const costPlus: Record<string, string> = {
   'Total group sales': 'Total ventas grupo',
   'OECD benefit split base': 'Base de reparto beneficio OCDE',
   'Payroll': 'Nóminas',
-  'Group 6 without 640/642': 'Grupo 6 sin 640/642',
+  'Group 6 without 640/642/6300': 'Grupo 6 sin 640/642/6300',
   'Cost base': 'Base de coste',
   'Total to invoice': 'Total a facturar',
   'Invalid month': 'Mes no válido',

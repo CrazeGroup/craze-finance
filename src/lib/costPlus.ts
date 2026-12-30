@@ -7,11 +7,13 @@ import { cached, HOUR, readSetting, writeSetting } from '@/lib/reporting/cache';
 // por mes que se edita en la página (BC contabiliza la nómina en un solo asiento, sin departamento), y el total + markup
 // se reparte entre CRAZE GmbH y CRAZE Group AG por su facturación de grupo (fija, editable por año).
 // Datos: General_Ledger_Entries_Excel de las cuentas 6xxxxxx, sin los asientos de cierre (Source Code CLSINCOME y sus
-// reversiones, mismo nº de documento).
+// reversiones, mismo nº de documento) y sin el impuesto sobre beneficios (6300).
 
 export const COST_PLUS_COMPANY = 'Craze Iberia SL';
 export const FIRST_YEAR = 2025;
 export const PAYROLL_PREFIXES = ['640', '642'];
+// Impuesto sobre beneficios: no es un gasto que se refacture, queda fuera de toda la base de costes
+export const EXCLUDED_PREFIXES = ['6300'];
 export const isPayroll = (account: string) => PAYROLL_PREFIXES.some(p => account.startsWith(p));
 export const CONCEPTS = ['core', 'recurring', 'sales'] as const;
 export type Concept = typeof CONCEPTS[number];
@@ -49,7 +51,7 @@ export async function costPlusYear(ctx: BcContext, year: number, force = false):
   const from = `${year}-01-01`;
   const to = `${year}-12-31` < today ? `${year}-12-31` : today;
   const closed = `${year}-12-31` < today;
-  return cached(`costPlus1:${ctx.companyName}:${year}`, closed ? 12 * HOUR : HOUR, async () => {
+  return cached(`costPlus2:${ctx.companyName}:${year}`, closed ? 12 * HOUR : HOUR, async () => {
     const rows = await bcFetchAll(odataUrl(`${ctx.odataCompanyBase}/General_Ledger_Entries_Excel`, {
       $select: 'Posting_Date,Document_No,G_L_Account_No,G_L_Account_Name,Amount,Source_Code',
       $filter: `Posting_Date ge ${from} and Posting_Date le ${year}-12-31 and G_L_Account_No ge '6' and G_L_Account_No lt '7'`,
@@ -59,6 +61,7 @@ export async function costPlusYear(ctx: BcContext, year: number, force = false):
     for (const r of rows) {
       if (closing.has(String(r.Document_No))) continue;
       const no = String(r.G_L_Account_No);
+      if (EXCLUDED_PREFIXES.some(p => no.startsWith(p))) continue;
       const m = Number(String(r.Posting_Date).slice(5, 7)) - 1;
       if (!acc.has(no)) acc.set(no, [no, String(r.G_L_Account_Name || ''), Array(12).fill(0)]);
       acc.get(no)![2][m] += Number(r.Amount) || 0;
