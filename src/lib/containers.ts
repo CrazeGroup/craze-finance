@@ -342,6 +342,8 @@ export function assemble(raw: ContainersRaw, manual: Manual): { rows: ContainerR
   const absorb = (g: G, f: Facts) => {
     f.refs.forEach(r => g.refset.add(r)); f.bls.forEach(b => g.bls.add(b));
     g.vessel = g.vessel || f.vessel || ''; g.forwarder = g.forwarder || f.forwarder || ''; g.etd = g.etd || f.etd || ''; g.eta = g.eta || f.eta || '';
+    // Errata de la factura en el cambio de año: sale el 03/12/26 y llega el "05/01/26"
+    if (g.etd && g.eta && g.eta < g.etd) { const next = `${Number(g.eta.substring(0, 4)) + 1}${g.eta.substring(4)}`; if (days(g.etd, next) < 120) g.eta = next; }
   };
   const put = (g: G, d: ContainerDoc, share: number, of: number) =>
     (g.docs[d.kind] = g.docs[d.kind] || []).push({ no: d.no, type: d.type, vendor: d.vendor, extNo: d.extNo, date: d.date, amount: r2(d.amount * share), total: d.amount, of });
