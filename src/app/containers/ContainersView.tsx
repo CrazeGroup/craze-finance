@@ -6,12 +6,13 @@ import { Check, ChevronDown, ChevronRight, Download, RefreshCw } from 'lucide-re
 import DocPdfLink from '@/components/DocPdfLink';
 import { useSortable } from '@/components/useSortable';
 import { useT } from '@/contexts/LanguageContext';
+import type { StockAtRevaluation } from '@/lib/containersRevaluation';
 
 type Kind = 'goods' | 'china' | 'freight' | 'import' | 'zoll' | 'eust';
 type Doc = { no: string; type: 'invoice' | 'creditMemo'; vendor: string; extNo: string; date: string; amount: number; total: number; of: number };
 type Row = {
   id: string; container: string; refs: string[]; bl: string; vessel: string; forwarder: string; etd: string; eta: string; month: string;
-  received: string; receivedAt: string; docs: Partial<Record<Kind, Doc[]>>;
+  received: string; receivedAt: string; stock: StockAtRevaluation; docs: Partial<Record<Kind, Doc[]>>;
 };
 type Loose = { no: string; type: Doc['type']; kind: Kind; vendor: string; extNo: string; date: string; amount: number; facts: { refs: string[]; containers: string[]; problem?: string } };
 type Data = { year: number; computedAt: string; pending: number; rows: Row[]; unassigned: Loose[]; notExpected: Record<string, { by?: string; at: string }>; manual: Record<string, { container: string }> };
@@ -25,6 +26,13 @@ const KINDS: { id: Kind; label: string; hint: string }[] = [
   { id: 'zoll', label: 'Customs duty', hint: 'Zoll invoice. With import VAT and no Zoll invoice, the goods pay no duty' },
   { id: 'eust', label: 'Import VAT', hint: 'EUSt invoice: checked, but recoverable and so not a cost' },
 ];
+// Situación en la revalorización del 31/12/2026
+const STOCK: Record<Exclude<StockAtRevaluation, ''>, { label: string; hint: string; cls: string }> = {
+  transit: { label: 'TRANSIT', hint: 'In TRANSIT on 31/12/2026: not revalued in BC, its import cost was only booked in the G/L', cls: 'bg-amber-100 text-amber-800' },
+  partial: { label: 'Part TRANSIT', hint: 'Partly received on 31/12/2026: the received part was revalued, the rest was still in TRANSIT', cls: 'bg-amber-50 text-amber-800 border border-amber-300' },
+  revalued: { label: 'Revalued', hint: 'Already in the warehouse on 31/12/2026: its remaining stock was revalued in BC by unit cost, import cost included', cls: 'bg-emerald-50 text-emerald-800' },
+};
+const inTransit = (r: Row) => r.stock === 'transit' || r.stock === 'partial';
 const COSTS: Kind[] = ['china', 'freight', 'import', 'zoll'];
 const sum = (r: Row, k: Kind) => (r.docs[k] || []).reduce((a, d) => a + d.amount, 0);
 const logistics = (r: Row) => COSTS.reduce((a, k) => a + sum(r, k), 0);
@@ -38,6 +46,7 @@ export default function ContainersView() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [filter, setFilter] = useState<'all' | 'incomplete' | 'complete'>('all');
+  const [stock, setStock] = useState<'all' | 'transit' | 'revalued' | 'none'>('all');
   const [missing, setMissing] = useState<Kind | ''>('');
   const [query, setQuery] = useState('');
   const [groupBy, setGroupBy] = useState<'none' | 'month' | 'vendor'>('none');
@@ -96,12 +105,13 @@ export default function ContainersView() {
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
     return all.filter(r => (filter === 'all' || (done(r) === KINDS.length) === (filter === 'complete'))
+      && (stock === 'all' || (stock === 'transit' ? inTransit(r) : stock === 'revalued' ? r.stock === 'revalued' : !r.stock))
       && (!missing || ['missing', 'pending'].includes(state(r, missing)))
       && (!q || [r.container, r.bl, r.vessel, ...r.refs, ...Object.values(r.docs).flatMap(l => l!.flatMap(d => [d.no, d.extNo]))].some(x => x.toLowerCase().includes(q))));
-  }, [all, filter, missing, query, done, state]);
+  }, [all, filter, stock, missing, query, done, state]);
 
   const { sorted, SortTh } = useSortable(visible, {
-    container: r => r.container, refs: r => r.refs[0], vessel: r => r.vessel, etd: r => r.etd, eta: r => r.eta, received: r => r.received,
+    container: r => r.container, refs: r => r.refs[0], vessel: r => r.vessel, etd: r => r.etd, eta: r => r.eta, received: r => r.received, stock: r => r.stock,
     goods: r => (r.docs.goods ? sum(r, 'goods') : null), china: r => (r.docs.china ? sum(r, 'china') : null), freight: r => (r.docs.freight ? sum(r, 'freight') : null),
     import: r => (r.docs.import ? sum(r, 'import') : null), zoll: r => (r.docs.zoll ? sum(r, 'zoll') : null), eust: r => (r.docs.eust ? sum(r, 'eust') : null),
     logistics: r => logistics(r), pct: r => (sum(r, 'goods') ? logistics(r) / sum(r, 'goods') : null), done: r => done(r),
@@ -114,13 +124,15 @@ export default function ContainersView() {
   }, [sorted, groupBy]);
 
   const complete = all.filter(r => done(r) === KINDS.length).length;
-  const COLS = 15;
+  const COLS = 16;
+  const transit = all.filter(inTransit), revalued = all.filter(r => r.stock === 'revalued').length;
 
   const exportXlsx = () => {
     const label: Record<State, string> = { ok: '', noDuty: t('No duty'), notExpected: t('Not expected'), missing: t('Missing'), pending: t('Pending') };
     const rows = sorted.map(r => ({
       [t('Container')]: r.container, [t('China invoice')]: r.refs.join(', '), [t('B/L')]: r.bl, [t('Vessel')]: r.vessel, [t('Vendor')]: vendorOf(r),
       ETD: r.etd, ETA: r.eta, [t('Received')]: r.received,
+      [t('Stock 31/12/26')]: r.stock ? t(STOCK[r.stock].label) : '',
       ...Object.fromEntries(KINDS.map(k => [t(k.label), r.docs[k.id] ? Math.round(sum(r, k.id) * 100) / 100 : label[state(r, k.id)]])),
       [t('Logistics cost')]: Math.round(logistics(r) * 100) / 100, [t('% of goods value')]: sum(r, 'goods') ? Math.round(logistics(r) / sum(r, 'goods') * 1000) / 10 : '',
       [t('Invoices received')]: `${done(r)}/${KINDS.length}`,
@@ -175,6 +187,12 @@ export default function ContainersView() {
             <option value="none">{t('No grouping')}</option><option value="month">{t('Month of departure')}</option><option value="vendor">{t('Vendor')}</option>
           </select>
         </label>
+        <label className="text-sm text-gray-600 flex items-center gap-2">{t('Stock 31/12/26')}
+          <select value={stock} onChange={e => setStock(e.target.value as typeof stock)} className="border border-gray-300 rounded-lg px-2 py-2 text-sm bg-white text-gray-900" title={t('Inventory revaluation of 31/12/2026')}>
+            <option value="all">{t('All')}</option><option value="transit">{t('TRANSIT, not revalued ({n})', { n: transit.length })}</option><option value="revalued">{t('Revalued ({n})', { n: revalued })}</option>
+            {transit.length + revalued < all.length && <option value="none">{t('Not in stock yet ({n})', { n: all.length - transit.length - revalued })}</option>}
+          </select>
+        </label>
         <input value={query} onChange={e => setQuery(e.target.value)} placeholder={t('Container, China invoice, B/L, invoice no.…')} className="border border-gray-300 rounded-lg px-3 py-2 text-sm w-72 bg-white text-gray-900" />
         <div className="ml-auto flex items-center gap-2">
           {data && <span className="text-xs text-gray-500">{t('Data from {date}', { date: new Date(data.computedAt).toLocaleString(locale, { dateStyle: 'short', timeStyle: 'short' }) })}</span>}
@@ -206,6 +224,8 @@ export default function ContainersView() {
             })}
           </div>
 
+          {stock === 'transit' && <p className="mb-4 rounded-lg border border-amber-200 bg-amber-50 text-amber-900 text-sm px-4 py-3">{t('In TRANSIT on 31/12/2026: BC has them without import cost, which was booked only in the G/L.')}</p>}
+
           <div className="bg-white border border-gray-200 rounded-xl overflow-hidden">
             <div className="table-scroll">
               <table className="w-full text-xs text-gray-800">
@@ -217,6 +237,7 @@ export default function ContainersView() {
                     <SortTh k="etd" className="px-2 py-2 text-left">ETD</SortTh>
                     <SortTh k="eta" className="px-2 py-2 text-left">ETA</SortTh>
                     <SortTh k="received" className="px-2 py-2 text-left whitespace-nowrap"><span title={t('First transfer receipt of the container in BC')}>{t('Received')}</span></SortTh>
+                    <SortTh k="stock" className="px-2 py-2 text-left"><span title={t('Inventory revaluation of 31/12/2026')}>{t('Stock 31/12/26')}</span></SortTh>
                     {KINDS.map(k => <SortTh key={k.id} k={k.id} right className={th}><span title={t(k.hint)}>{t(k.label)}</span></SortTh>)}
                     <SortTh k="logistics" right className={th}><span title={t('China handling + China freight + Import Germany + Customs duty')}>{t('Logistics cost')}</span></SortTh>
                     <SortTh k="pct" right className={th}>{t('% of goods value')}</SortTh>
@@ -228,7 +249,7 @@ export default function ContainersView() {
                     <React.Fragment key={g.key || 'all'}>
                       {groupBy !== 'none' && (
                         <tr className="bg-gray-100 font-bold border-t border-gray-300">
-                          <td colSpan={6} className="px-3 py-2">{groupBy === 'month' ? `${g.key.substring(5)}/${g.key.substring(2, 4)}` : g.key || '—'} <span className="font-normal text-gray-500">({g.rows.length})</span></td>
+                          <td colSpan={7} className="px-3 py-2">{groupBy === 'month' ? `${g.key.substring(5)}/${g.key.substring(2, 4)}` : g.key || '—'} <span className="font-normal text-gray-500">({g.rows.length})</span></td>
                           {totals(g.rows)}
                         </tr>
                       )}
@@ -243,6 +264,7 @@ export default function ContainersView() {
                               <td className="px-2 py-2 whitespace-nowrap">{day(r.etd)}</td>
                               <td className="px-2 py-2 whitespace-nowrap">{day(r.eta)}</td>
                               <td className="px-2 py-2 whitespace-nowrap" title={r.receivedAt}>{day(r.received)}</td>
+                              <td className="px-2 py-2">{r.stock && <span title={t(STOCK[r.stock].hint)} className={`px-1.5 py-0.5 rounded text-[11px] font-bold whitespace-nowrap ${STOCK[r.stock].cls}`}>{t(STOCK[r.stock].label)}</span>}</td>
                               {KINDS.map(k => <td key={k.id} className="px-2 py-2 text-right whitespace-nowrap">{cell(r, k.id)}</td>)}
                               <td className="px-2 py-2 text-right whitespace-nowrap font-semibold">{money(logistics(r))}</td>
                               <td className="px-2 py-2 text-right whitespace-nowrap">{goods ? `${(logistics(r) / goods * 100).toLocaleString(locale, { maximumFractionDigits: 1, minimumFractionDigits: 1 })} %` : ''}</td>
@@ -256,7 +278,7 @@ export default function ContainersView() {
                   ))}
                   {!sorted.length && <tr><td colSpan={COLS} className="px-3 py-6 text-center text-gray-500">{t('No containers with these filters.')}</td></tr>}
                 </tbody>
-                {!!sorted.length && <tfoot><tr className="border-t-2 border-gray-300 bg-gray-50 font-bold"><td colSpan={6} className="px-3 py-2">TOTAL ({sorted.length})</td>{totals(sorted)}</tr></tfoot>}
+                {!!sorted.length && <tfoot><tr className="border-t-2 border-gray-300 bg-gray-50 font-bold"><td colSpan={7} className="px-3 py-2">TOTAL ({sorted.length})</td>{totals(sorted)}</tr></tfoot>}
               </table>
             </div>
           </div>
@@ -276,6 +298,7 @@ function Invoices({ row, money, day }: { row: Row; money: (v: number) => string;
   return (
     <div>
       {(row.bl || row.forwarder) && <p className="text-gray-600 mb-2">{row.bl && <>{t('B/L')}: <b>{row.bl}</b></>}{row.bl && row.forwarder ? ' · ' : ''}{row.forwarder && <>{t('Forwarder')}: <b>{row.forwarder}</b></>}</p>}
+      {row.stock && <p className="text-gray-600 mb-2">{t(STOCK[row.stock].hint)}.</p>}
       <table className="w-full max-w-full">
         <thead className="text-gray-500"><tr>
           <SortTh k="kind" className="py-1 pr-3 text-left">{t('Type')}</SortTh><SortTh k="no" className="py-1 pr-3 text-left">{t('Document No.')}</SortTh><SortTh k="vendor" className="py-1 pr-3 text-left">{t('Vendor')}</SortTh>

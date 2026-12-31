@@ -38,6 +38,13 @@ const containers: Record<string, string> = {
   'Its PDF names no container': 'Su PDF no cita ningún contenedor', 'Not found: {what}': 'No encontrado: {what}',
   'Invoices without container': 'Facturas sin contenedor',
   'Posted invoices whose container could not be recognised. Type the container no. to assign them, or mark that they belong to none.': 'Facturas registradas cuyo contenedor no se ha podido reconocer. Escribe el nº de contenedor para asignarlas, o marca que no son de ninguno.',
+  'Stock 31/12/26': 'Stock 31/12/26', 'Revalued': 'Revalorizado', 'Part TRANSIT': 'Parte TRANSIT',
+  'Inventory revaluation of 31/12/2026': 'Revalorización del inventario del 31/12/2026',
+  'In TRANSIT on 31/12/2026: not revalued in BC, its import cost was only booked in the G/L': 'En TRANSIT el 31/12/2026: no se revalorizó en BC, su coste de importación solo se contabilizó en el mayor',
+  'Partly received on 31/12/2026: the received part was revalued, the rest was still in TRANSIT': 'Recibido en parte el 31/12/2026: lo recibido se revalorizó y el resto seguía en TRANSIT',
+  'Already in the warehouse on 31/12/2026: its remaining stock was revalued in BC by unit cost, import cost included': 'Ya en el almacén el 31/12/2026: el stock que quedaba se revalorizó en BC por coste unitario, con el coste de importación incluido',
+  'TRANSIT, not revalued ({n})': 'TRANSIT, sin revalorizar ({n})', 'Revalued ({n})': 'Revalorizados ({n})', 'Not in stock yet ({n})': 'Aún no en stock ({n})',
+  'In TRANSIT on 31/12/2026: BC has them without import cost, which was booked only in the G/L.': 'En TRANSIT el 31/12/2026: BC los tiene sin coste de importación, que solo se contabilizó en el mayor.',
   'No container': 'De ninguno', 'Invalid container number': 'Nº de contenedor no válido',
 };
 export default containers;

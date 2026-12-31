@@ -4,6 +4,7 @@ import { cached, HOUR, readSetting, writeSetting } from '@/lib/reporting/cache';
 import { vendorCancelPairs } from '@/lib/controlling/cancelledDocs';
 import { parseCustomsPdf } from '@/lib/customs';
 import { pdfText } from '@/lib/ocr';
+import { stockAtRevaluation, StockAtRevaluation } from '@/lib/containersRevaluation';
 
 // Containers (/containers, CRAZE GmbH): cada contenedor comprado en China y qué facturas suyas están ya registradas en BC:
 // mercancía, handling de Macao, flete de China (Meyers Shenzhen), importación (Meyer's Sohn), Zoll y EUSt.
@@ -321,6 +322,7 @@ export type DocShare = { no: string; type: ContainerDoc['type']; vendor: string;
 export type ContainerRow = {
   id: string; container: string; refs: string[]; bl: string; vessel: string; forwarder: string; etd: string; eta: string; month: string;
   received: string; receivedAt: string;
+  stock: StockAtRevaluation;   // revalorización del 31/12/2026: containersRevaluation.ts
   docs: Partial<Record<Kind, DocShare[]>>;
 };
 export type Manual = Record<string, { container: string; by?: string; at: string }>;     // nº documento → contenedor ('-' = de ninguno)
@@ -333,7 +335,7 @@ export function assemble(raw: ContainersRaw, manual: Manual): { rows: ContainerR
   const groups: G[] = [];
   const make = (d: ContainerDoc, container: string): G => {
     const g: G = {
-      id: '', container, refs: [], bl: '', vessel: '', forwarder: '', etd: '', eta: '', month: '', received: '', receivedAt: '', docs: {},
+      id: '', container, refs: [], bl: '', vessel: '', forwarder: '', etd: '', eta: '', month: '', received: '', receivedAt: '', stock: '', docs: {},
       base: d.date, bls: new Set(), refset: new Set(),
     };
     groups.push(g);
@@ -421,7 +423,7 @@ export function assemble(raw: ContainersRaw, manual: Manual): { rows: ContainerR
     const rec = raw.receipts.filter(r => g.container && r[0] === g.container && r[1] >= start && days(r[1], start) < 200).sort((a, b) => a[1].localeCompare(b[1]))[0];
     const refs = [...g.refset].map(showRef).sort();
     const { base: _b, bls, refset: _r, ...x } = g;
-    return { ...x, refs, bl: [...bls].join(', '), id: g.container ? `${g.container}|${refs[0] || start.substring(0, 7)}` : refs[0] || s(g.docs.goods?.[0]?.no), month: start.substring(0, 7), received: rec?.[1] || '', receivedAt: rec?.[2] || '' };
+    return { ...x, refs, bl: [...bls].join(', '), id: g.container ? `${g.container}|${refs[0] || start.substring(0, 7)}` : refs[0] || s(g.docs.goods?.[0]?.no), month: start.substring(0, 7), received: rec?.[1] || '', receivedAt: rec?.[2] || '', stock: stockAtRevaluation(refs, (g.docs.goods || []).map(d => d.date), rec?.[1] || '') };
   });
   const y = String(raw.year);
   return { rows: rows.filter(r => r.month.startsWith(y)).sort((a, b) => (b.etd || b.month).localeCompare(a.etd || a.month)), unassigned: unassigned.filter(d => d.date.startsWith(y)).sort((a, b) => b.date.localeCompare(a.date)) };
