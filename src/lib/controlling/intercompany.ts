@@ -111,7 +111,7 @@ export async function intercompanyReport(source: string, from: string, requested
   const to = open ? today() : requestedTo;
   const old = to < shift(today(), -60);
   const maxAge = old ? 30 * 24 * HOUR : open ? HOUR : 12 * HOUR;
-  return cached(`intercompany18:${source}:${from}:${open ? 'hoy' : to}`, maxAge, async () => {
+  return cached(`intercompany19:${source}:${from}:${open ? 'hoy' : to}`, maxAge, async () => {
     const ctx = await getBcContext(source);
     const sales = (await bcFetchAll(odataUrl(`${ctx.apiBase}/salesInvoices`, {
       $filter: `postingDate ge ${from} and postingDate le ${to}`,
@@ -285,6 +285,7 @@ export async function intercompanyReport(source: string, from: string, requested
     const netLines = (plus: (Line[] | undefined)[], minus: (Line[] | undefined)[] = []) =>
       [...plus.flatMap(l => l || []), ...minus.flatMap(l => (l || []).map(x => ({ ...x, quantity: -x.quantity, amount: -x.amount })))];
 
+    const takenFinals = new Set<string>();
     const rows: IcRow[] = ic.map(({ x, target }) => {
       const tg = byTarget.get(target);
       const no = s(x.number);
@@ -340,10 +341,21 @@ export async function intercompanyReport(source: string, from: string, requested
       let final: IcRow['final'] = null;
       if (source === 'CRAZE' && DROP_SHIP_TARGETS.includes(target) && tg) {
         const ext = s(x.externalDocumentNumber);
-        const f = tg.finals.get(norm(no));
+        let f = tg.finals.get(norm(no));
+        let cmp = compareLines(salesLines.get(no), f ? tg.finalLines.get(s(f.number)) : []);
+        // Pedido repartido en varias ventas finales con el mismo External Document No. (CRZ-SI26-04453: CGA-SI26-00353 y
+        // 00354): la suya es la que coincide en artículos y cantidades, no la primera. Cada una se asigna a una sola
+        // factura y las abonadas no cuentan
+        if (f && !cmp.ok && !cancel) {
+          for (const g of tg.finalGroups.get(norm(ext)) || []) {
+            const key = `${target}|${s(g.number)}`;
+            if (s(g.number) === s(f.number) || takenFinals.has(key) || tg.finalMemos.has(s(g.number))) continue;
+            const c = compareLines(salesLines.get(no), tg.finalLines.get(s(g.number)));
+            if (c.ok) { takenFinals.add(key); f = g; cmp = c; break; }
+          }
+        }
         if (!ext) issues.push('No External Document No. (final invoice of the drop shipment)');
         else if (!f) issues.push(`No final sales invoice in ${target} with no. or External Document No. ${ext}`);
-        const cmp = compareLines(salesLines.get(no), f ? tg.finalLines.get(s(f.number)) : []);
         final = {
           no: f ? s(f.number) : ext, customer: s(f?.customerName), postingDate: d10(f?.postingDate), currency: s(f?.currencyCode) || lcyOf(target),
           amount: n(f?.totalAmountExcludingTax), found: !!f, lines: cmp.rows,
