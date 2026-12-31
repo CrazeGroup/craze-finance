@@ -162,13 +162,13 @@ export default function ContainersView() {
   };
 
   const btn = (on: boolean) => `px-3 py-1.5 rounded-md text-sm font-semibold ${on ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-900'}`;
-  const th = 'px-2 py-2 text-right';
+  const th = 'px-[5px] py-2 text-right';
   const totals = (rows: Row[]) => (
     <>
-      {KINDS.map(k => <td key={k.id} className="px-2 py-2 text-right whitespace-nowrap">{money(rows.reduce((a, r) => a + sum(r, k.id), 0))}</td>)}
-      <td className="px-2 py-2 text-right whitespace-nowrap">{money(rows.reduce((a, r) => a + logistics(r), 0))}</td>
-      <td className="px-2 py-2" />
-      <td className="px-2 py-2 text-center whitespace-nowrap">{rows.filter(r => done(r) === KINDS.length).length}/{rows.length}</td>
+      {KINDS.map(k => <td key={k.id} className="px-[5px] py-2 text-right whitespace-nowrap">{money(rows.reduce((a, r) => a + sum(r, k.id), 0))}</td>)}
+      <td className="px-[5px] py-2 text-right whitespace-nowrap">{money(rows.reduce((a, r) => a + logistics(r), 0))}</td>
+      <td className="px-[5px] py-2" />
+      <td className="px-[5px] py-2 text-center whitespace-nowrap">{rows.filter(r => done(r) === KINDS.length).length}/{rows.length}</td>
     </>
   );
 
@@ -228,20 +228,20 @@ export default function ContainersView() {
 
           <div className="bg-white border border-gray-200 rounded-xl overflow-hidden">
             <div className="table-scroll">
-              <table className="w-full text-xs text-gray-800">
-                <thead className="text-gray-600">
+              <table className="w-full text-[11px] text-gray-800">
+                <thead className="text-gray-600 [&_button]:gap-0.5">
                   <tr>
-                    <SortTh k="container" className="px-3 py-2 text-left whitespace-nowrap">{t('Container')}</SortTh>
-                    <SortTh k="refs" className="px-2 py-2 text-left">{t('China invoice')}</SortTh>
-                    <SortTh k="vessel" className="px-2 py-2 text-left">{t('Vessel')}</SortTh>
-                    <SortTh k="etd" className="px-2 py-2 text-left">ETD</SortTh>
-                    <SortTh k="eta" className="px-2 py-2 text-left">ETA</SortTh>
-                    <SortTh k="received" className="px-2 py-2 text-left whitespace-nowrap"><span title={t('First transfer receipt of the container in BC')}>{t('Received')}</span></SortTh>
-                    <SortTh k="stock" className="px-2 py-2 text-left"><span title={t('Inventory revaluation of 31/12/2026')}>{t('Stock 31/12/26')}</span></SortTh>
+                    <SortTh k="container" className="px-[5px] py-2 text-left whitespace-nowrap">{t('Container')}</SortTh>
+                    <SortTh k="refs" className="px-[5px] py-2 text-left">{t('China invoice')}</SortTh>
+                    <SortTh k="vessel" className="px-[5px] py-2 text-left">{t('Vessel')}</SortTh>
+                    <SortTh k="etd" className="px-[5px] py-2 text-left">ETD</SortTh>
+                    <SortTh k="eta" className="px-[5px] py-2 text-left">ETA</SortTh>
+                    <SortTh k="received" className="px-[5px] py-2 text-left whitespace-nowrap"><span title={t('First transfer receipt of the container in BC')}>{t('Received')}</span></SortTh>
+                    <SortTh k="stock" className="px-[5px] py-2 text-left"><span title={t('Inventory revaluation of 31/12/2026')}>{t('Stock 31/12/26')}</span></SortTh>
                     {KINDS.map(k => <SortTh key={k.id} k={k.id} right className={th}><span title={t(k.hint)}>{t(k.label)}</span></SortTh>)}
                     <SortTh k="logistics" right className={th}><span title={t('China handling + China freight + Import Germany + Customs duty')}>{t('Logistics cost')}</span></SortTh>
                     <SortTh k="pct" right className={th}>{t('% of goods value')}</SortTh>
-                    <SortTh k="done" className="px-2 py-2 text-center">{t('Invoices received')}</SortTh>
+                    <SortTh k="done" className="px-[5px] py-2 text-center">{t('Invoices received')}</SortTh>
                   </tr>
                 </thead>
                 <tbody>
@@ -249,7 +249,7 @@ export default function ContainersView() {
                     <React.Fragment key={g.key || 'all'}>
                       {groupBy !== 'none' && (
                         <tr className="bg-gray-100 font-bold border-t border-gray-300">
-                          <td colSpan={7} className="px-3 py-2">{groupBy === 'month' ? `${g.key.substring(5)}/${g.key.substring(2, 4)}` : g.key || '—'} <span className="font-normal text-gray-500">({g.rows.length})</span></td>
+                          <td colSpan={7} className="px-[5px] py-2">{groupBy === 'month' ? `${g.key.substring(5)}/${g.key.substring(2, 4)}` : g.key || '—'} <span className="font-normal text-gray-500">({g.rows.length})</span></td>
                           {totals(g.rows)}
                         </tr>
                       )}
@@ -258,17 +258,17 @@ export default function ContainersView() {
                         return (
                           <React.Fragment key={r.id}>
                             <tr className="border-t border-gray-100 hover:bg-gray-50 cursor-pointer" onClick={() => setOpen(p => { const x = new Set(p); if (x.has(r.id)) x.delete(r.id); else x.add(r.id); return x; })}>
-                              <td className="px-3 py-2 font-semibold whitespace-nowrap">{isOpen ? <ChevronDown size={13} className="inline mr-1 text-gray-400" /> : <ChevronRight size={13} className="inline mr-1 text-gray-400" />}{r.container || <span className="font-normal text-gray-400">{t('No container no.')}</span>}</td>
-                              <td className="px-2 py-2">{r.refs.map(x => <span key={x} className="block whitespace-nowrap">{x}</span>)}</td>
-                              <td className="px-2 py-2 text-gray-500">{r.vessel}</td>
-                              <td className="px-2 py-2 whitespace-nowrap">{day(r.etd)}</td>
-                              <td className="px-2 py-2 whitespace-nowrap">{day(r.eta)}</td>
-                              <td className="px-2 py-2 whitespace-nowrap" title={r.receivedAt}>{day(r.received)}</td>
-                              <td className="px-2 py-2">{r.stock && <span title={t(STOCK[r.stock].hint)} className={`px-1.5 py-0.5 rounded text-[11px] font-bold whitespace-nowrap ${STOCK[r.stock].cls}`}>{t(STOCK[r.stock].label)}</span>}</td>
-                              {KINDS.map(k => <td key={k.id} className="px-2 py-2 text-right whitespace-nowrap">{cell(r, k.id)}</td>)}
-                              <td className="px-2 py-2 text-right whitespace-nowrap font-semibold">{money(logistics(r))}</td>
-                              <td className="px-2 py-2 text-right whitespace-nowrap">{goods ? `${(logistics(r) / goods * 100).toLocaleString(locale, { maximumFractionDigits: 1, minimumFractionDigits: 1 })} %` : ''}</td>
-                              <td className="px-2 py-2 text-center"><span className={`px-2 py-0.5 rounded-full font-bold ${n === KINDS.length ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-700'}`}>{n}/{KINDS.length}</span></td>
+                              <td className="px-[5px] py-2 font-semibold whitespace-nowrap">{isOpen ? <ChevronDown size={13} className="inline mr-1 text-gray-400" /> : <ChevronRight size={13} className="inline mr-1 text-gray-400" />}{r.container || <span className="font-normal text-gray-400">{t('No container no.')}</span>}</td>
+                              <td className="px-[5px] py-2">{r.refs.map(x => <span key={x} className="block whitespace-nowrap">{x}</span>)}</td>
+                              <td className="px-[5px] py-2 text-gray-500 max-w-[94px] truncate" title={r.vessel}>{r.vessel}</td>
+                              <td className="px-[5px] py-2 whitespace-nowrap">{day(r.etd)}</td>
+                              <td className="px-[5px] py-2 whitespace-nowrap">{day(r.eta)}</td>
+                              <td className="px-[5px] py-2 whitespace-nowrap" title={r.receivedAt}>{day(r.received)}</td>
+                              <td className="px-[5px] py-2">{r.stock && <span title={t(STOCK[r.stock].hint)} className={`px-1.5 py-0.5 rounded text-[11px] font-bold whitespace-nowrap ${STOCK[r.stock].cls}`}>{t(STOCK[r.stock].label)}</span>}</td>
+                              {KINDS.map(k => <td key={k.id} className="px-[5px] py-2 text-right whitespace-nowrap">{cell(r, k.id)}</td>)}
+                              <td className="px-[5px] py-2 text-right whitespace-nowrap font-semibold">{money(logistics(r))}</td>
+                              <td className="px-[5px] py-2 text-right whitespace-nowrap">{goods ? `${(logistics(r) / goods * 100).toLocaleString(locale, { maximumFractionDigits: 1, minimumFractionDigits: 1 })} %` : ''}</td>
+                              <td className="px-[5px] py-2 text-center"><span className={`px-2 py-0.5 rounded-full font-bold ${n === KINDS.length ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-700'}`}>{n}/{KINDS.length}</span></td>
                             </tr>
                             {isOpen && <tr className="bg-gray-50"><td colSpan={COLS} className="px-8 py-3"><Invoices row={r} money={money} day={day} /></td></tr>}
                           </React.Fragment>
@@ -278,7 +278,7 @@ export default function ContainersView() {
                   ))}
                   {!sorted.length && <tr><td colSpan={COLS} className="px-3 py-6 text-center text-gray-500">{t('No containers with these filters.')}</td></tr>}
                 </tbody>
-                {!!sorted.length && <tfoot><tr className="border-t-2 border-gray-300 bg-gray-50 font-bold"><td colSpan={7} className="px-3 py-2">TOTAL ({sorted.length})</td>{totals(sorted)}</tr></tfoot>}
+                {!!sorted.length && <tfoot><tr className="border-t-2 border-gray-300 bg-gray-50 font-bold"><td colSpan={7} className="px-[5px] py-2">TOTAL ({sorted.length})</td>{totals(sorted)}</tr></tfoot>}
               </table>
             </div>
           </div>
